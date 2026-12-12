@@ -4,7 +4,7 @@ All notable changes, including every change of the output and settings
 formats. ncpath is at an experimental stage: until 1.0, minor versions may
 change the formats (see [docs/output-format.md](docs/output-format.md)).
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-12)
 
 First public version.
 
