@@ -1,0 +1,419 @@
+//! Program syntax as settings: which codes mean what and which letters carry
+//! which words. Defaults are Fanuc for a milling machine.
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::borrow::Cow;
+use std::fmt;
+use std::str::FromStr;
+
+/// A G or M code: `"G43.4"`, `"M98"`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Code {
+    /// `G` or `M`.
+    pub letter: char,
+    pub number: f64,
+}
+
+impl Code {
+    pub const fn g(number: f64) -> Self {
+        Self {
+            letter: 'G',
+            number,
+        }
+    }
+
+    pub const fn m(number: f64) -> Self {
+        Self {
+            letter: 'M',
+            number,
+        }
+    }
+}
+
+impl fmt::Display for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = format!("{:.3}", self.number);
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        write!(f, "{}{s}", self.letter)
+    }
+}
+
+impl FromStr for Code {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let bad = || format!("code {s:?}: expected G or M and a number, for example \"G43.4\"");
+        let mut chars = s.chars();
+        let letter = chars
+            .next()
+            .map(|c| c.to_ascii_uppercase())
+            .ok_or_else(bad)?;
+        if letter != 'G' && letter != 'M' {
+            return Err(bad());
+        }
+        let rest = chars.as_str();
+        if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return Err(bad());
+        }
+        let number: f64 = rest.parse().map_err(|_| bad())?;
+        Ok(Self { letter, number })
+    }
+}
+
+impl Serialize for Code {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Code {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for Code {
+    fn schema_name() -> Cow<'static, str> {
+        "Code".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "pattern": "^[GMgm][0-9]+(\\.[0-9]+)?$",
+            "description": "A G or M code, for example \"G43.4\"."
+        })
+    }
+}
+
+fn codes(list: &[Code]) -> Vec<Code> {
+    list.to_vec()
+}
+
+/// Program codes and word letters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct GCode {
+    /// Linear axis letters [X, Y, Z].
+    pub linear_axes: [char; 3],
+    /// Arc centre letters for axes X Y Z.
+    pub arc_centre: [char; 3],
+    /// Arc radius letter.
+    pub arc_radius: char,
+    pub tcp: TcpCodes,
+    pub tilted_plane: TiltedPlaneCodes,
+    pub work_offsets: WorkOffsetCodes,
+    /// Program end: no lines are read after it.
+    pub program_end: Vec<Code>,
+    /// Subprogram or macro call: not expanded; positions after it are unknown.
+    pub subprogram_call: Vec<Code>,
+    /// Dwell: axis words in the block are time, not motion.
+    pub dwell: Vec<Code>,
+    /// Offset and parameter data setting.
+    pub data_setting: Vec<Code>,
+    /// Moves in machine coordinates and through a reference point.
+    pub machine_coordinates: Vec<Code>,
+    /// Probing move.
+    pub probe: Vec<Code>,
+    /// Coordinate transforms the builder does not track: while any of them is
+    /// active, motion blocks are skipped.
+    pub transforms: Vec<TransformRule>,
+}
+
+/// Tool centre point control (TCP).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct TcpCodes {
+    /// TCP with the axis given by the rotary axis angles.
+    pub angles: Vec<Code>,
+    /// TCP with the axis given by a vector.
+    pub vector: Vec<Code>,
+    /// TCP cancel.
+    pub cancel: Vec<Code>,
+    /// Tool axis vector letters.
+    pub vector_words: [char; 3],
+}
+
+/// Tilted working plane.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct TiltedPlaneCodes {
+    /// Sets the plane in part coordinates.
+    pub set: Vec<Code>,
+    /// Sets the plane inside the current one.
+    pub incremental: Vec<Code>,
+    pub cancel: Vec<Code>,
+    /// Turns the axes to the plane.
+    pub tool_axis_control: Vec<Code>,
+    /// Plane origin letters.
+    pub origin_words: [char; 3],
+    /// Euler angle letters.
+    pub angle_words: [char; 3],
+    /// Axes the angles rotate about, in order (Fanuc: Z X Z).
+    pub euler_order: [char; 3],
+    /// Definition method letter. A block where it is not 0 is not built: only
+    /// Euler angles are supported.
+    pub method_word: char,
+}
+
+/// Work coordinate systems.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkOffsetCodes {
+    pub codes: Vec<Code>,
+    /// Additional systems numbered by the `number_word` word.
+    pub extended: Vec<Code>,
+    pub number_word: char,
+}
+
+/// What is lost when a transform is set or cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum LostAxes {
+    /// X Y Z.
+    Linear,
+    /// All axes, rotary ones too.
+    All,
+}
+
+/// What to call blocks skipped under a transform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub enum ReportAs {
+    #[default]
+    Transform,
+    Subprogram,
+}
+
+/// A coordinate transform: which codes set and cancel it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TransformRule {
+    pub set: Vec<Code>,
+    #[serde(default)]
+    pub cancel: Vec<Code>,
+    pub lost: LostAxes,
+    /// Only a block with axis words sets it.
+    #[serde(default)]
+    pub needs_axes: bool,
+    /// A block with no non-zero linear axis words cancels the transform.
+    #[serde(default)]
+    pub zero_cancels: bool,
+    #[serde(default)]
+    pub report_as: ReportAs,
+}
+
+impl Default for GCode {
+    fn default() -> Self {
+        let g = Code::g;
+        let m = Code::m;
+        let rule = |set: &[Code], cancel: &[Code], lost| TransformRule {
+            set: codes(set),
+            cancel: codes(cancel),
+            lost,
+            needs_axes: false,
+            zero_cancels: false,
+            report_as: ReportAs::Transform,
+        };
+        Self {
+            linear_axes: ['X', 'Y', 'Z'],
+            arc_centre: ['I', 'J', 'K'],
+            arc_radius: 'R',
+            tcp: TcpCodes::default(),
+            tilted_plane: TiltedPlaneCodes::default(),
+            work_offsets: WorkOffsetCodes::default(),
+            program_end: codes(&[m(30.0), m(2.0), m(99.0)]),
+            subprogram_call: codes(&[m(98.0), m(198.0), g(65.0)]),
+            dwell: codes(&[g(4.0)]),
+            data_setting: codes(&[g(10.0), g(11.0)]),
+            machine_coordinates: codes(&[g(27.0), g(28.0), g(29.0), g(30.0), g(53.0)]),
+            probe: codes(&[g(31.0)]),
+            transforms: vec![
+                TransformRule {
+                    zero_cancels: true,
+                    ..rule(&[g(52.0)], &[], LostAxes::Linear)
+                },
+                TransformRule {
+                    needs_axes: true,
+                    ..rule(&[g(92.0)], &[g(92.1)], LostAxes::All)
+                },
+                rule(&[g(68.0)], &[g(69.0)], LostAxes::Linear),
+                rule(&[g(51.0)], &[g(50.0)], LostAxes::Linear),
+                rule(&[g(51.1)], &[g(50.1)], LostAxes::Linear),
+                rule(&[g(12.1)], &[g(13.1)], LostAxes::Linear),
+                TransformRule {
+                    report_as: ReportAs::Subprogram,
+                    ..rule(&[g(66.0), g(66.1)], &[g(67.0)], LostAxes::All)
+                },
+            ],
+        }
+    }
+}
+
+impl Default for TcpCodes {
+    fn default() -> Self {
+        Self {
+            angles: codes(&[Code::g(43.4)]),
+            vector: codes(&[Code::g(43.5)]),
+            cancel: codes(&[Code::g(49.0), Code::g(43.0), Code::g(44.0)]),
+            vector_words: ['I', 'J', 'K'],
+        }
+    }
+}
+
+impl Default for TiltedPlaneCodes {
+    fn default() -> Self {
+        Self {
+            set: codes(&[Code::g(68.2)]),
+            incremental: codes(&[Code::g(68.4)]),
+            cancel: codes(&[Code::g(69.0)]),
+            tool_axis_control: codes(&[Code::g(53.1)]),
+            origin_words: ['X', 'Y', 'Z'],
+            angle_words: ['I', 'J', 'K'],
+            euler_order: ['Z', 'X', 'Z'],
+            method_word: 'P',
+        }
+    }
+}
+
+impl Default for WorkOffsetCodes {
+    fn default() -> Self {
+        Self {
+            codes: [54.0, 55.0, 56.0, 57.0, 58.0, 59.0].map(Code::g).to_vec(),
+            extended: codes(&[Code::g(54.1)]),
+            number_word: 'P',
+        }
+    }
+}
+
+/// Addresses that cannot be axes or parameters: they mean something of their
+/// own in every program.
+const RESERVED: [char; 8] = ['G', 'M', 'N', 'O', 'F', 'S', 'T', 'H'];
+
+impl GCode {
+    /// Every G code in the settings, to register in the dialect.
+    pub fn all_codes(&self) -> Vec<Code> {
+        let mut v: Vec<Code> = [
+            &self.tcp.angles,
+            &self.tcp.vector,
+            &self.tcp.cancel,
+            &self.tilted_plane.set,
+            &self.tilted_plane.incremental,
+            &self.tilted_plane.cancel,
+            &self.tilted_plane.tool_axis_control,
+            &self.work_offsets.codes,
+            &self.work_offsets.extended,
+            &self.program_end,
+            &self.subprogram_call,
+            &self.dwell,
+            &self.data_setting,
+            &self.machine_coordinates,
+            &self.probe,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+        for r in &self.transforms {
+            v.extend(r.set.iter().chain(&r.cancel).copied());
+        }
+        v
+    }
+
+    /// Checks letters and codes; `rotary` are the machine's rotary axis letters.
+    pub fn validate(&self, rotary: [char; 2]) -> Result<(), String> {
+        let letter = |name: &str, c: char| {
+            if c.is_ascii_uppercase() && !RESERVED.contains(&c) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{name}: '{c}' - must be an uppercase Latin letter other than {RESERVED:?}"
+                ))
+            }
+        };
+        let axes: Vec<char> = self.linear_axes.iter().chain(&rotary).copied().collect();
+        for (i, &a) in axes.iter().enumerate() {
+            letter("axis", a)?;
+            if axes[..i].contains(&a) {
+                return Err(format!(
+                    "axis letter '{a}' appears twice (linear and rotary axes)"
+                ));
+            }
+        }
+        let words: [(&str, &[char]); 5] = [
+            ("arc_centre", &self.arc_centre),
+            ("arc_radius", std::slice::from_ref(&self.arc_radius)),
+            ("tcp.vector_words", &self.tcp.vector_words),
+            ("tilted_plane.angle_words", &self.tilted_plane.angle_words),
+            (
+                "tilted_plane.method_word",
+                std::slice::from_ref(&self.tilted_plane.method_word),
+            ),
+        ];
+        for (name, list) in words {
+            for &c in list {
+                letter(name, c)?;
+                if axes.contains(&c) {
+                    return Err(format!("{name}: '{c}' is an axis letter"));
+                }
+            }
+        }
+        for &c in &self.tilted_plane.origin_words {
+            letter("tilted_plane.origin_words", c)?;
+        }
+        letter("work_offsets.number_word", self.work_offsets.number_word)?;
+        for &c in &self.tilted_plane.euler_order {
+            if !['X', 'Y', 'Z'].contains(&c) {
+                return Err(format!(
+                    "tilted_plane.euler_order: '{c}' - must be X, Y or Z"
+                ));
+            }
+        }
+        for code in self.all_codes() {
+            if !(code.number.is_finite() && code.number >= 0.0) {
+                return Err(format!("code {code}: the number must not be negative"));
+            }
+        }
+        for (i, r) in self.transforms.iter().enumerate() {
+            if r.set.is_empty() {
+                return Err(format!("transforms[{i}].set: needs at least one code"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_parse_and_print() {
+        assert_eq!("G43.4".parse::<Code>().unwrap(), Code::g(43.4));
+        assert_eq!("m98".parse::<Code>().unwrap(), Code::m(98.0));
+        assert_eq!(Code::g(65.0).to_string(), "G65");
+        assert_eq!(Code::g(51.1).to_string(), "G51.1");
+        for bad in ["", "X1", "G", "G-1", "G1e3", "G4 "] {
+            assert!(bad.parse::<Code>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn defaults_validate_and_round_trip() {
+        let g = GCode::default();
+        g.validate(['B', 'C']).unwrap();
+        let text = serde_json::to_string(&g).unwrap();
+        assert_eq!(serde_json::from_str::<GCode>(&text).unwrap(), g);
+    }
+
+    #[test]
+    fn letter_conflicts_are_errors() {
+        let g = GCode::default();
+        assert!(g.validate(['B', 'X']).is_err());
+        assert!(g.validate(['I', 'C']).is_err());
+        assert!(g.validate(['B', 'F']).is_err());
+        let mut g2 = GCode::default();
+        g2.tilted_plane.euler_order = ['Z', 'Q', 'Z'];
+        assert!(g2.validate(['B', 'C']).is_err());
+    }
+}

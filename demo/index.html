@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ncpath demo</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.171.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.171.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <aside id="side">
+    <header>
+      <h1>ncpath <span class="tag">experimental</span></h1>
+      <p class="sub">G-code &rarr; tool path JSON, run in your browser as WebAssembly (WASI).</p>
+    </header>
+
+    <section>
+      <div class="row">
+        <select id="program" title="Example program">
+          <option value="mixed">Mixed: 3 axes, 3+2, 5-axis TCP</option>
+          <option value="helix-pocket">Helix pocket: 3 axes, arcs, cycle</option>
+          <option value="five-axis-ring">Five-axis ring: G43.4 TCP</option>
+        </select>
+        <button id="run" title="Run ncpath (Ctrl+Enter)">Run</button>
+      </div>
+      <div id="status" class="status"></div>
+    </section>
+
+    <details open>
+      <summary>G-code</summary>
+      <textarea id="gcode" spellcheck="false" wrap="off"></textarea>
+    </details>
+
+    <details>
+      <summary>Settings (JSON, passed with <code>-s</code>)</summary>
+      <textarea id="settings" spellcheck="false" wrap="off"></textarea>
+    </details>
+
+    <details open>
+      <summary>Summary</summary>
+      <dl id="summary"></dl>
+    </details>
+
+    <details open>
+      <summary>Findings <span id="findings-count" class="count"></span></summary>
+      <ul id="findings" class="list"></ul>
+    </details>
+
+    <details open>
+      <summary>Skipped blocks <span id="skipped-count" class="count"></span></summary>
+      <ul id="skipped" class="list"></ul>
+    </details>
+
+    <footer>
+      Drop a <code>.nc</code> program or an ncpath <code>.json</code> / <code>.ndjson</code> file anywhere.
+    </footer>
+  </aside>
+
+  <main id="view">
+    <div id="hud">
+      <div id="hud-line" class="mono"></div>
+      <div id="hud-state"></div>
+    </div>
+    <div id="legend"></div>
+    <div id="controls">
+      <button id="play" title="Play / pause (Space)">&#9654;</button>
+      <input id="scrub" type="range" min="0" max="0" value="0" title="Pose">
+      <label title="Poses per second">speed <input id="speed" type="range" min="1" max="400" value="60"></label>
+      <select id="color" title="Colour by">
+        <option value="kind">colour: kind</option>
+        <option value="mode">colour: mode</option>
+      </select>
+      <select id="space" title="Coordinates">
+        <option value="tip">part coordinates</option>
+        <option value="machine">machine coordinates</option>
+        <option value="table">table motion (machine)</option>
+      </select>
+      <label><input id="axes" type="checkbox" checked> tool axis</label>
+      <label><input id="frames" type="checkbox" checked> planes</label>
+    </div>
+  </main>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>

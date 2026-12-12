@@ -1,0 +1,180 @@
+# Settings
+
+Everything that depends on the machine or the control lives in the settings;
+nothing is hard-coded. Settings are a JSON file passed with `-s`:
+
+- missing fields take their defaults, so a file can be as small as `{}`;
+- an unknown field is an error (a typo never passes silently);
+- the whole file is validated before the program is read; the error names the
+  field, for example `gcode: arc_radius: 'X' is an axis letter`.
+
+`ncpath --print-settings` prints the complete effective settings;
+[`schema/settings.schema.json`](../schema/settings.schema.json) describes every
+field and works for editor completion.
+
+## Top level
+
+| field | default | meaning |
+|---|---|---|
+| `dialect` | `{"builtin": "fanuc-mill"}` | how nclex parses the program |
+| `gcode` | Fanuc milling | which codes mean what, which letters carry which words |
+| `initial` | see below | machine state before the first line |
+| `tol` | `0.01` | largest chord deviation from an arc, program units |
+| `angle_step` | `1.0` | degrees of rotary motion per pose |
+| `arc_radius_tolerance` | `0.0005` | how much R may be below half the chord before the arc is rejected |
+| `min_move` | `1e-9` | movements below this count as zero |
+| `max_poses_per_segment` | `100000` | a block needing more poses is skipped (`TooManyPoses`), never coarsened |
+| `rapid` | `{"type": "Linear"}` | how G0 is built |
+| `machine` | Doosan DVF 5000 | kinematics, limits and travel |
+| `checks` | see below | analysis thresholds |
+
+## `dialect`
+
+```json
+{ "dialect": { "builtin": "haas-mill" } }
+{ "dialect": { "file": "dialects/shop.json" } }
+```
+
+Built-in dialects: `fanuc-mill`, `fanuc-turn`, `haas-mill`, `siemens-iso`,
+`generic-iso`. A file is an [nclex](https://crates.io/crates/nclex) dialect file
+in JSON (format 2), for example one that extends a built-in:
+
+```json
+{ "format": 2, "name": "shop", "base": "fanuc-mill", "base_revision": 4 }
+```
+
+`base_revision` must match the nclex release ncpath is built with (4 for fanuc-mill in nclex 0.5); nclex reports
+the expected value if it does not. A relative path is resolved against the
+directory of the settings file. Codes named in `gcode` that the dialect does not
+know are added to it.
+
+## `gcode`
+
+Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
+
+| field | default | meaning |
+|---|---|---|
+| `linear_axes` | `["X","Y","Z"]` | linear axis letters |
+| `arc_centre`, `arc_radius` | `["I","J","K"]`, `"R"` | arc words |
+| `tcp.angles` | `["G43.4"]` | TCP, axis from rotary angles |
+| `tcp.vector` | `["G43.5"]` | TCP, axis from a vector |
+| `tcp.cancel` | `["G49","G43","G44"]` | leaves TCP |
+| `tcp.vector_words` | `["I","J","K"]` | tool axis vector letters |
+| `tilted_plane.set` | `["G68.2"]` | tilted plane in part coordinates |
+| `tilted_plane.incremental` | `["G68.4"]` | tilted plane inside the current one |
+| `tilted_plane.cancel` | `["G69"]` | leaves the tilted plane |
+| `tilted_plane.tool_axis_control` | `["G53.1"]` | turns the axes to the plane |
+| `tilted_plane.origin_words`, `angle_words` | `X Y Z`, `I J K` | plane origin and Euler angles |
+| `tilted_plane.euler_order` | `["Z","X","Z"]` | rotation axes of the Euler angles, in order |
+| `tilted_plane.method_word` | `"P"` | a block where it is not 0 is skipped: only Euler angles are supported |
+| `work_offsets.codes` | `G54`-`G59` | work coordinate systems |
+| `work_offsets.extended`, `number_word` | `["G54.1"]`, `"P"` | numbered systems |
+| `program_end` | `M30 M2 M99` | no lines are read after it |
+| `subprogram_call` | `M98 M198 G65` | not expanded; all positions are lost |
+| `dwell` | `G4` | axis words are time, not motion |
+| `data_setting` | `G10 G11` | offset data; skipped |
+| `machine_coordinates` | `G27 G28 G29 G30 G53` | moves outside the work system; the axes mentioned are lost |
+| `probe` | `G31` | probing; the axes mentioned are lost |
+| `transforms` | see below | coordinate transforms ncpath does not model |
+
+### `gcode.transforms`
+
+While a transform is active, motion blocks are skipped (reason `Transform` or
+`Subprogram`). Each rule:
+
+| field | meaning |
+|---|---|
+| `set`, `cancel` | codes that activate and cancel it |
+| `lost` | `Linear` or `All`: which positions are lost when it changes |
+| `needs_axes` | only a block with axis words activates it (G92) |
+| `zero_cancels` | a block whose linear axis words are all zero cancels it (G52 X0 Y0 Z0) |
+| `report_as` | `Transform` or `Subprogram` |
+
+Defaults: `G52`, `G92`/`G92.1`, `G68`/`G69`, `G51`/`G50`, `G51.1`/`G50.1`,
+`G12.1`/`G13.1`, and modal macros `G66`/`G66.1`/`G67`.
+
+Validation rejects letters used twice (an axis letter as an arc word, a rotary
+axis letter that clashes with X Y Z), reserved addresses (`G M N O F S T H`),
+Euler axes other than X Y Z, negative code numbers and transforms without a
+`set` code.
+
+## `initial`
+
+| field | default | meaning |
+|---|---|---|
+| `wcs` | `"G54"` | work coordinate system before the first line |
+| `position` | `[null, null, null, null, null]` | `[X, Y, Z, tilt, rotary]`; `null` is unknown |
+| `unused_axes_zero` | `true` | axes the program never mentions stand at 0 |
+
+With an unknown start, the first move of an axis is skipped (`UnknownPosition`):
+ncpath does not know where it starts. Give `position` when you know where the
+machine is, for example after a tool change at a fixed position.
+
+## `rapid`
+
+```json
+{ "rapid": { "type": "Linear" } }
+{ "rapid": { "type": "Dogleg", "rates": [36000, 36000, 36000, 3000, 3000], "tcp": false } }
+```
+
+`Linear` builds G0 as a straight line in program coordinates, like G1.
+`Dogleg` moves each machine axis at its own rapid rate (`[X, Y, Z, tilt,
+rotary]`, units and degrees per minute) until it arrives, like Fanuc
+non-linear positioning, without acceleration. `tcp: true` uses the dogleg
+under TCP too; many controls move G0 along a straight tip line under TCP.
+
+## `machine`
+
+```json
+{
+  "machine": {
+    "type": "TableTable",
+    "tilt":   { "letter": "B", "dir": [0, -1, 0], "centre": [0, 0, 50] },
+    "rotary": { "letter": "C", "dir": [0, 0, -1], "centre": [0, 0, 0] },
+    "tilt_range": [-30, 110],
+    "rotary_range": null,
+    "travel": [[-350, 275], [-225, 225], [-400, 0]]
+  }
+}
+```
+
+`dir` follows the right-hand rule for a positive angle; `centre` is a point on
+the axis in machine coordinates at zero angles. The centres matter only for
+blocks without TCP. See [Kinematics](kinematics.md) for the model and its
+requirements.
+
+## `checks`
+
+| field | default | meaning |
+|---|---|---|
+| `pole_zone` | `5` | \|tilt\| at most this counts as near the pole, degrees |
+| `pole_swing` | `20` | rotary swing per block near the pole that is reported |
+| `angle_change_limit` | `130` | largest rotation per block |
+| `frame_tolerance` | `0.01` | allowed tilted plane / rotary angle disagreement, degrees |
+| `dither_amplitude`, `dither_count` | `0.01`, `5` | reversals smaller than this, this many in a row |
+| `max_rotary_speed` | `null` | `[tilt, rotary]` degrees per minute; `null` turns the check off |
+| `max_linear_speed` | `null` | units per minute |
+| `work_offset` | `null` | G54 origin in machine coordinates; needed for `TravelLimit` |
+| `tool_length` | `0` | added to machine Z for travel checks |
+| `limit_tolerance` | `1e-6` | how far past a limit is still fine |
+
+## Example: a Haas with A/C trunnion
+
+```json
+{
+  "dialect": { "builtin": "haas-mill" },
+  "gcode": { "tcp": { "angles": ["G234"], "vector": [], "cancel": ["G49"], "vector_words": ["I", "J", "K"] } },
+  "machine": {
+    "type": "TableTable",
+    "tilt":   { "letter": "A", "dir": [1, 0, 0], "centre": [0, 0, 0] },
+    "rotary": { "letter": "C", "dir": [0, 0, 1], "centre": [0, 0, 0] },
+    "tilt_range": [-120, 30],
+    "travel": [[-300, 300], [-200, 200], [-400, 0]]
+  },
+  "initial": { "position": [0, 0, 0, 0, 0] }
+}
+```
+
+The axis directions, centres and limits here are placeholders: take them from
+the machine documentation. A wrong direction gives a path that looks plausible
+and is wrong.

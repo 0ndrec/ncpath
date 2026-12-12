@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ncpath-${{ runner.os }}
+          path: |
+            target/release/ncpath
+            target/release/ncpath.exe
+          if-no-files-found: ignore
+
+  wasi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - run: cargo build --release --target wasm32-wasip1
+      - name: Install wasmtime
+        run: curl -sSf https://wasmtime.dev/install.sh | bash
+      - name: WASI output equals native output
+        run: |
+          cargo build --release
+          ./target/release/ncpath tests/data/sample.nc > native.json
+          ~/.wasmtime/bin/wasmtime run --dir tests/data::/data \
+            target/wasm32-wasip1/release/ncpath.wasm /data/sample.nc > wasi.json
+          cmp native.json wasi.json
+          ~/.wasmtime/bin/wasmtime run target/wasm32-wasip1/release/ncpath.wasm - \
+            < tests/data/sample.nc | cmp - native.json
+      - name: Browser WASI host (demo/wasi.js) gives the native output
+        run: node demo/test-wasi.mjs target/wasm32-wasip1/release/ncpath.wasm demo/programs/mixed.nc demo/settings.json demo/data/mixed.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ncpath-wasi
+          path: target/wasm32-wasip1/release/ncpath.wasm

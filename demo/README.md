@@ -1,0 +1,57 @@
+# ncpath demo
+
+A small three.js page that runs **ncpath compiled to WebAssembly (WASI)** in
+the browser and shows its output: the tool path, the tool and its axis, tilted
+planes, findings and skipped blocks. Nothing is mocked: the page calls the same
+binary as the command line, through a minimal WASI host in [`wasi.js`](wasi.js).
+
+## Run
+
+```sh
+./demo/build.sh                     # or: pwsh demo/build.ps1
+python3 -m http.server -d demo      # any static file server works
+# open http://localhost:8000
+```
+
+`build.sh` / `build.ps1` build `ncpath.wasm` (needs
+`rustup target add wasm32-wasip1`), copy it next to `index.html` and regenerate
+the pre-built JSON in `data/`. Without `ncpath.wasm` the page still opens and
+shows the pre-built JSON, but cannot run edited programs.
+
+The page loads three.js from jsDelivr (pinned to 0.171.0), so it needs network
+access the first time.
+
+## What you can do
+
+- Pick an example or edit the G-code and the settings, then **Run**
+  (Ctrl+Enter). Errors from ncpath (bad settings, a missing file) show as they
+  would on the command line.
+- Play, pause and scrub the program pose by pose; the HUD shows the block, mode,
+  feed, rotary angles and tip position.
+- Colour by motion kind or by mode (Plain, Tilted, Tcp); switch between part
+  coordinates, machine coordinates and **table motion**.
+- **Table motion** builds the table-table machine from the `machine` settings:
+  a static base with the tilt bearings, a cradle turning about the tilt axis
+  and the rotary table on it, with the stock and the path on the table. During
+  playback the cradle and the table turn by the pose angles while the spindle
+  stays vertical and moves only in X Y Z, so you see how B/C carry the part
+  under the tool. The scene uses the same transform as ncpath
+  (machine = Tilt(t) · Rotary(r) · part); on load the page checks every pose
+  against ncpath's `machine` coordinates and shows the largest gap in the
+  status line, with a warning if it is larger than rounding. The view is
+  offered only for `TableTable` machines; the base, cradle and stock are
+  illustrative shapes sized to the program, not the real machine.
+- Click a finding or a skipped block to jump to that place in the program.
+- Drop a `.nc` file to run it, or an ncpath `.json` / `.ndjson` file to view
+  output produced elsewhere.
+
+## Files
+
+| file | what it is |
+|---|---|
+| `index.html`, `style.css`, `main.js` | the page |
+| `wasi.js` | WASI preview1 host: arguments, stdin, stdout/stderr, read-only `/w` directory |
+| `test-wasi.mjs` | runs `wasi.js` in Node and checks its output equals the native binary's |
+| `programs/*.nc` | example programs |
+| `settings.json` | settings the examples run with |
+| `data/*.json` | pre-built output; `tests/demo.rs` fails when it is stale |

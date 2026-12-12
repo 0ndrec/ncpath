@@ -1,0 +1,5 @@
+{
+  "initial": { "position": [0, 0, 100, 0, 0] },
+  "rapid": { "type": "Dogleg", "rates": [36000, 36000, 36000, 3000, 3000], "tcp": false },
+  "checks": { "max_rotary_speed": [3000, 6000] }
+}

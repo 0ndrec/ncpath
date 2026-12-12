@@ -1,0 +1,676 @@
+// ncpath demo: runs ncpath.wasm in the browser and shows the tool path with three.js.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { runWasi, WASI_DIR } from './wasi.js';
+
+const COLORS = {
+  kind: { Rapid: 0xf59e0b, Linear: 0x38bdf8, Arc: 0xa78bfa },
+  mode: { Plain: 0x94a3b8, Tilted: 0x34d399, Tcp: 0xf472b6 },
+};
+// Tool and axis whisker sizes are fractions of the path size.
+const AXIS_FRACTION = 0.06;
+const TOOL_FRACTION = 0.18;
+const TOOL_LENGTH = 30;
+const TOOL_RADIUS = 1.5;
+
+const $ = (id) => document.getElementById(id);
+const ui = {
+  program: $('program'), run: $('run'), status: $('status'),
+  gcode: $('gcode'), settings: $('settings'),
+  summary: $('summary'), findings: $('findings'), skipped: $('skipped'),
+  findingsCount: $('findings-count'), skippedCount: $('skipped-count'),
+  hudLine: $('hud-line'), hudState: $('hud-state'), legend: $('legend'),
+  play: $('play'), scrub: $('scrub'), speed: $('speed'),
+  color: $('color'), space: $('space'), axes: $('axes'), frames: $('frames'),
+  view: $('view'),
+};
+
+// ---------------------------------------------------------------- scene
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+ui.view.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0f1115);
+
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100000);
+camera.up.set(0, 0, 1); // machine convention: Z up
+camera.position.set(120, -160, 140);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+sun.position.set(1, -1, 2);
+scene.add(sun);
+
+const world = new THREE.Group(); // everything built from a document
+scene.add(world);
+
+const grid = new THREE.GridHelper(400, 40, 0x334155, 0x1e293b);
+grid.rotation.x = Math.PI / 2; // GridHelper lies in XZ; the machine table is XY
+scene.add(grid);
+scene.add(new THREE.AxesHelper(20));
+
+const tool = makeTool();
+scene.add(tool);
+
+function makeTool() {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: 0xe5e7eb, metalness: 0.6, roughness: 0.35 });
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(TOOL_RADIUS, TOOL_RADIUS, TOOL_LENGTH, 24), mat);
+  body.position.y = TOOL_LENGTH / 2; // the group's +Y is the tool axis, origin at the tip
+  const holder = new THREE.Mesh(
+    new THREE.CylinderGeometry(TOOL_RADIUS * 3, TOOL_RADIUS * 3, 12, 24),
+    new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.4, roughness: 0.5 }),
+  );
+  holder.position.y = TOOL_LENGTH + 6;
+  g.add(body, holder);
+  return g;
+}
+
+function resize() {
+  const { clientWidth: w, clientHeight: h } = ui.view;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------------------------------------------------------------- state
+
+let doc = null; // the ncpath document being shown
+let poses = []; // flat list: { seg, i } for every pose of every segment
+let pairsBefore = []; // line pairs drawn before pose k
+let paths = null; // { full, played } line objects
+let playing = false;
+let cursor = 0; // pose index, fractional while playing
+let wasm = null; // compiled ncpath.wasm, or null when not available
+let scale = 100; // size of the path's bounding box
+let table = null; // { machine, tilt, rotary } groups while the table moves
+let tableError = null; // largest gap between the table model and ncpath's machine coordinates
+
+// ---------------------------------------------------------------- building
+
+function vec(arr, i) {
+  return new THREE.Vector3(arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]);
+}
+
+/** Which coordinate array is drawn: the table view draws the part path on the moving table. */
+const coords = () => (ui.space.value === 'machine' ? 'machine' : 'tip');
+const tableView = () => ui.space.value === 'table';
+const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+const lerp = (a, b, f) => a + (b - a) * f;
+
+/** Rotation by `deg` about a table axis `{dir, centre}`, right-hand rule, as ncpath does it. */
+function aboutAxis(axis, deg) {
+  const c = v3(axis.centre);
+  return new THREE.Matrix4()
+    .makeTranslation(c.x, c.y, c.z)
+    .multiply(new THREE.Matrix4().makeRotationAxis(v3(axis.dir).normalize(), THREE.MathUtils.degToRad(deg)))
+    .multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z));
+}
+
+const steel = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, metalness: 0.5, roughness: 0.45, ...extra });
+
+/** A box spanning `size` along the basis (u, v, w), centred at `centre`. */
+function basisBox(size, centre, [u, v, w], material) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), material);
+  mesh.applyMatrix4(new THREE.Matrix4().makeBasis(u, v, w).setPosition(centre));
+  return mesh;
+}
+
+/** A cylinder of `radius` from point `a` to point `b`. */
+function rod(a, b, radius, material) {
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, a.distanceTo(b), 32), material);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  return mesh;
+}
+
+/**
+ * Builds a table-table machine from the document's settings: a static base
+ * with the tilt bearings, a cradle that turns about the tilt axis, and on it
+ * the rotary table that turns about the rotary axis. The part path is drawn on
+ * the rotary table, so machine = Tilt(t) * Rotary(r) * part, exactly the
+ * transform ncpath uses. Returns the group the part content goes into.
+ */
+function buildTable(machine) {
+  const tiltC = v3(machine.tilt.centre);
+  const rotDir = v3(machine.rotary.dir).normalize();
+  const rotC = v3(machine.rotary.centre);
+
+  // Table radius from the feed moves around the rotary axis; stock below Z0.
+  let reach = 0;
+  let zMin = 0;
+  const stockBox = new THREE.Box3();
+  for (const s of doc.segments) {
+    for (let i = 0; i < s.tip.length / 3; i++) {
+      const p = vec(s.tip, i);
+      if (s.kind === 'Rapid') continue;
+      const d = p.clone().sub(rotC);
+      reach = Math.max(reach, d.sub(rotDir.clone().multiplyScalar(d.dot(rotDir))).length());
+      zMin = Math.min(zMin, p.z);
+      stockBox.expandByPoint(p);
+    }
+  }
+  const R = Math.max(reach * 1.15, scale * 0.15, 20);
+  const stockHeight = R * 0.25;
+  const tableTop = zMin - stockHeight;
+  const disc = R * 0.08;
+
+  const u = v3(machine.tilt.dir).normalize();
+  const w = new THREE.Vector3(0, 0, 1);
+  const v = w.clone().cross(u);
+  const basis = [u, v, w];
+  // Where the tilt axis crosses the table centre line, and how high it is.
+  const across = tiltC.clone().sub(rotC).dot(v);
+  const at = (du, dv, z) => rotC.clone().setZ(0).addScaledVector(u, du).addScaledVector(v, dv).setZ(z);
+
+  const base = new THREE.Group();
+  const tilt = new THREE.Group();
+  const rotary = new THREE.Group();
+  tilt.matrixAutoUpdate = false;
+  rotary.matrixAutoUpdate = false;
+
+  // Cradle: a slab under the table and two cheeks reaching the tilt axis.
+  const slabTop = tableTop - disc;
+  const slabBottom = slabTop - R * 0.16;
+  const cheekTop = Math.max(tableTop, tiltC.z) + R * 0.3;
+  const half = R * 1.25;
+  // Translucent, so the part and the tool stay visible through it.
+  const cradleMat = steel(0x3b4a5e, { transparent: true, opacity: 0.45, depthWrite: false });
+  tilt.add(basisBox([half * 2 + R * 0.24, R * 1.5, slabTop - slabBottom], at(0, across, (slabTop + slabBottom) / 2), basis, cradleMat));
+  for (const sign of [-1, 1]) {
+    const du = sign * (half + R * 0.06);
+    tilt.add(basisBox([R * 0.12, R * 1.5, cheekTop - slabBottom], at(du, across, (cheekTop + slabBottom) / 2), basis, cradleMat));
+  }
+  // Trunnion shafts along the tilt axis, and the static bearings around them.
+  const axisPoint = (du) => tiltC.clone().addScaledVector(u, du - tiltC.clone().sub(rotC).dot(u));
+  const bearingMat = steel(0x1f2937);
+  const swing = Math.hypot(half + R * 0.12, R * 0.75, tiltC.z - slabBottom);
+  const floor = tiltC.z - swing - R * 0.1;
+  for (const sign of [-1, 1]) {
+    const inner = axisPoint(sign * (half + R * 0.12));
+    const outer = axisPoint(sign * (half + R * 0.42));
+    tilt.add(rod(inner, outer, R * 0.09, steel(0x94a3b8)));
+    base.add(rod(axisPoint(sign * (half + R * 0.22)), outer, R * 0.2, bearingMat));
+    const foot = outer.clone().add(axisPoint(sign * (half + R * 0.22))).multiplyScalar(0.5);
+    base.add(basisBox([R * 0.2, R * 0.4, foot.z - floor], foot.clone().setZ((foot.z + floor) / 2), basis, bearingMat));
+  }
+  base.add(basisBox([half * 2 + R * 1.2, R * 1.8, R * 0.08], at(0, across, floor - R * 0.04), basis, steel(0x1e293b)));
+
+  // Rotary table: a disc with slots and a rim marker, so the rotation shows.
+  const tableMat = steel(0x64748b);
+  const discMesh = new THREE.Mesh(new THREE.CylinderGeometry(R, R, disc, 64), tableMat);
+  discMesh.rotation.x = Math.PI / 2;
+  discMesh.position.copy(rotC).setZ(tableTop - disc / 2);
+  rotary.add(discMesh);
+  const slotMat = new THREE.MeshStandardMaterial({ color: 0x1e293b });
+  for (let k = 0; k < 3; k++) {
+    const slot = new THREE.Mesh(new THREE.BoxGeometry(R * 1.9, R * 0.04, disc * 0.2), slotMat);
+    slot.rotation.z = (k * Math.PI) / 3;
+    slot.position.copy(rotC).setZ(tableTop + disc * 0.05);
+    rotary.add(slot);
+  }
+  const marker = new THREE.Mesh(new THREE.BoxGeometry(R * 0.12, R * 0.06, disc * 1.05), steel(0xf59e0b));
+  marker.position.copy(rotC).setX(rotC.x + R * 0.94).setZ(tableTop - disc / 2);
+  rotary.add(marker);
+
+  // Stock: a translucent block under the cut.
+  if (!stockBox.isEmpty()) {
+    const size = stockBox.getSize(new THREE.Vector3());
+    const pad = Math.max(size.x, size.y) * 0.08 + 2;
+    const top = Math.max(0, stockBox.max.z);
+    const geom = new THREE.BoxGeometry(size.x + pad * 2, size.y + pad * 2, top - tableTop);
+    const stock = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.12, depthWrite: false }));
+    stock.position.set((stockBox.min.x + stockBox.max.x) / 2, (stockBox.min.y + stockBox.max.y) / 2, (top + tableTop) / 2);
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom), new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.35 }));
+    edges.position.copy(stock.position);
+    rotary.add(stock, edges);
+  }
+
+  tilt.add(rotary);
+  world.add(base, tilt);
+  table = { machine, tilt, rotary, floor, view: v.clone().multiplyScalar(0.9).addScaledVector(u, 0.35).setZ(0.55) };
+  return rotary;
+}
+
+/** Largest distance between Tilt * Rotary * tip and ncpath's machine coordinates, over all poses. */
+function checkTable() {
+  const { machine } = table;
+  let worst = 0;
+  for (const s of doc.segments) {
+    for (let i = 0; i < s.tip.length / 3; i++) {
+      const m = aboutAxis(machine.tilt, s.rotary[i * 2]).multiply(aboutAxis(machine.rotary, s.rotary[i * 2 + 1]));
+      worst = Math.max(worst, vec(s.tip, i).applyMatrix4(m).distanceTo(vec(s.machine, i)));
+    }
+  }
+  return worst;
+}
+
+function buildScene() {
+  world.clear();
+  poses = [];
+  pairsBefore = [];
+  table = null;
+  tableError = null;
+  grid.position.z = 0;
+  if (!doc) return;
+  const space = coords();
+  const palette = COLORS[ui.color.value];
+
+  const box = new THREE.Box3();
+  for (const s of doc.segments) {
+    for (let i = 0; i < s[space].length / 3; i++) box.expandByPoint(vec(s[space], i));
+  }
+  scale = box.isEmpty() ? 100 : box.getSize(new THREE.Vector3()).length() || 100;
+  const axisLength = scale * AXIS_FRACTION;
+  tool.scale.setScalar((scale * TOOL_FRACTION) / TOOL_LENGTH);
+
+  const parent = tableView() ? buildTable(doc.settings.machine) : world;
+  if (table) {
+    grid.position.z = table.floor;
+    tableError = checkTable();
+  }
+
+  const positions = [];
+  const colors = [];
+  const axisLines = [];
+  const color = new THREE.Color();
+  let pairs = 0;
+  let lastWhisker = null; // whiskers at least `gap` apart
+  const gap = scale * 0.025;
+
+  doc.segments.forEach((s, seg) => {
+    const pts = s[space];
+    const n = pts.length / 3;
+    color.setHex(palette[s[ui.color.value]] ?? 0xffffff);
+    const dim = s.kind === 'Rapid' ? 0.75 : 1;
+    for (let i = 0; i < n; i++) {
+      poses.push({ seg, i });
+      pairsBefore.push(pairs);
+      if (i > 0) {
+        positions.push(pts[i * 3 - 3], pts[i * 3 - 2], pts[i * 3 - 1], pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]);
+        for (let k = 0; k < 2; k++) colors.push(color.r * dim, color.g * dim, color.b * dim);
+        pairs++;
+      }
+      // Tool axis whiskers on feed moves where the axis is not plain vertical.
+      const a = vec(s.axis, i);
+      const p = vec(pts, i);
+      if (s.kind !== 'Rapid' && (s.mode !== 'Plain' || a.z < 0.9999) && !(lastWhisker && lastWhisker.distanceTo(p) < gap)) {
+        const q = p.clone().addScaledVector(a, axisLength);
+        axisLines.push(p.x, p.y, p.z, q.x, q.y, q.z);
+        lastWhisker = p;
+      }
+    }
+  });
+  pairsBefore.push(pairs);
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  const full = new THREE.LineSegments(
+    geometry,
+    new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.3 }),
+  );
+  const played = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true }));
+  parent.add(full, played);
+  paths = { full, played };
+
+  if (axisLines.length) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(axisLines, 3));
+    const whiskers = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.55 }));
+    whiskers.name = 'axes';
+    whiskers.visible = ui.axes.checked;
+    parent.add(whiskers);
+  }
+
+  // Tilted planes (G68.2): one axes helper per distinct frame, part view only.
+  const frames = new THREE.Group();
+  frames.name = 'frames';
+  frames.visible = ui.frames.checked && space === 'tip';
+  const seen = new Set();
+  for (const s of doc.segments) {
+    if (!s.frame) continue;
+    const key = JSON.stringify(s.frame);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const [o, r] = [s.frame.origin, s.frame.rot];
+    const m = new THREE.Matrix4().set(
+      r[0][0], r[0][1], r[0][2], o[0],
+      r[1][0], r[1][1], r[1][2], o[1],
+      r[2][0], r[2][1], r[2][2], o[2],
+      0, 0, 0, 1,
+    );
+    const helper = new THREE.AxesHelper(scale * 0.12);
+    helper.applyMatrix4(m);
+    const plane = new THREE.Mesh(
+      new THREE.PlaneGeometry(scale * 0.25, scale * 0.25),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.08, side: THREE.DoubleSide }),
+    );
+    plane.applyMatrix4(m);
+    frames.add(helper, plane);
+  }
+  parent.add(frames);
+
+  ui.scrub.max = Math.max(0, poses.length - 1);
+  renderLegend();
+}
+
+function fitCamera() {
+  if (!paths) return;
+  world.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(table ? world : paths.full);
+  if (box.isEmpty()) return;
+  const centre = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3()).length() || 100;
+  controls.target.copy(centre);
+  // The table view looks across the tilt axis, so the tilt is seen side-on.
+  const dir = table ? table.view.clone().normalize() : new THREE.Vector3(0.6, -0.9, 0.7);
+  camera.position.copy(centre).add(dir.multiplyScalar(size * (table ? 1.1 : 1)));
+  camera.near = size / 1000;
+  camera.far = size * 100;
+  camera.updateProjectionMatrix();
+}
+
+function renderLegend() {
+  const palette = COLORS[ui.color.value];
+  ui.legend.innerHTML = Object.entries(palette)
+    .map(([k, c]) => `<span><i style="background:#${c.toString(16).padStart(6, '0')}"></i>${k}</span>`)
+    .join('');
+}
+
+// ---------------------------------------------------------------- panels
+
+const fmt = (v, d = 2) => (v == null ? '-' : Number(v).toFixed(d));
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+function renderPanels() {
+  const s = doc.summary;
+  const letters = doc.settings?.machine ? [doc.settings.machine.tilt?.letter ?? 'tilt', doc.settings.machine.rotary?.letter ?? 'rotary'] : ['tilt', 'rotary'];
+  const rows = [
+    ['lines', s.lines],
+    ['segments', s.segments],
+    ['skipped', s.skipped],
+    ['poses', s.poses],
+    ['cutting length', fmt(s.cutting_length)],
+    ['rapid length', fmt(s.rapid_length)],
+    ['cutting time', `${fmt(s.cutting_time, 3)} min`],
+    [`${letters[0]} used`, s.tilt_used ? `${fmt(s.tilt_used[0], 1)} .. ${fmt(s.tilt_used[1], 1)} deg` : '-'],
+    [`${letters[1]} travel`, `${fmt(s.rotary_travel, 1)} deg`],
+    ['bounds', s.bounds ? `${s.bounds.min.map((v) => fmt(v, 1)).join(', ')} / ${s.bounds.max.map((v) => fmt(v, 1)).join(', ')}` : '-'],
+  ];
+  ui.summary.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+
+  ui.findingsCount.textContent = `(${doc.findings.length})`;
+  ui.findings.innerHTML = doc.findings
+    .map((f) => `<li data-line="${f.line}"><span class="ln">${f.line + 1}</span><span class="why">${esc(f.kind)}</span> ${esc(f.text)}</li>`)
+    .join('') || '<li>none</li>';
+
+  ui.skippedCount.textContent = `(${doc.skipped.length})`;
+  ui.skipped.innerHTML = doc.skipped
+    .map((k) => {
+      const extra = Object.entries(k)
+        .filter(([key]) => !['line', 'block', 'reason'].includes(key))
+        .map(([key, v]) => `${key}: ${JSON.stringify(v)}`)
+        .join(', ');
+      return `<li data-line="${k.line}"><span class="ln">${k.line + 1}</span><span class="why">${esc(k.reason)}</span> ${esc(extra)}<span class="block">${esc(k.block)}</span></li>`;
+    })
+    .join('') || '<li>none</li>';
+}
+
+for (const list of [ui.findings, ui.skipped]) {
+  list.addEventListener('click', (e) => {
+    const li = e.target.closest('li[data-line]');
+    if (!li) return;
+    const line = Number(li.dataset.line);
+    const k = poses.findIndex((p) => doc.segments[p.seg].line >= line);
+    if (k >= 0) seek(k);
+  });
+}
+
+// ---------------------------------------------------------------- playback
+
+function seek(k) {
+  cursor = Math.min(Math.max(0, k), Math.max(0, poses.length - 1));
+  update();
+}
+
+function update() {
+  if (!doc || !poses.length) {
+    tool.visible = false;
+    ui.hudLine.textContent = doc ? 'no segments' : '';
+    ui.hudState.textContent = '';
+    return;
+  }
+  const k = Math.floor(cursor);
+  const f = cursor - k;
+  const { seg, i } = poses[k];
+  const s = doc.segments[seg];
+  const pts = s[coords()];
+  const next = i + 1 < pts.length / 3 ? i + 1 : i;
+  const r = s.rotary;
+  let tip = vec(pts, i).lerp(vec(pts, next), f);
+  let axis = vec(s.axis, i).lerp(vec(s.axis, next), f).normalize();
+  if (table) {
+    // The table turns the part; the spindle only moves in X Y Z and stays vertical.
+    table.tilt.matrix.copy(aboutAxis(table.machine.tilt, lerp(r[i * 2], r[next * 2], f)));
+    table.rotary.matrix.copy(aboutAxis(table.machine.rotary, lerp(r[i * 2 + 1], r[next * 2 + 1], f)));
+    tip = vec(s.machine, i).lerp(vec(s.machine, next), f);
+    axis = new THREE.Vector3(0, 0, 1);
+  }
+  tool.visible = true;
+  tool.position.copy(tip);
+  tool.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
+
+  paths.played.geometry.setDrawRange(0, 2 * pairsBefore[k]);
+  ui.scrub.value = k;
+
+  const letters = doc.settings?.machine ? [doc.settings.machine.tilt?.letter, doc.settings.machine.rotary?.letter] : ['tilt', 'rotary'];
+  ui.hudLine.textContent = `N${s.line + 1}  ${s.block}`;
+  ui.hudState.textContent = [
+    `${s.kind} / ${s.mode}`,
+    s.feed != null ? `F${fmt(s.feed, 0)}` : 'rapid',
+    `${letters[0]}${fmt(r[i * 2], 2)} ${letters[1]}${fmt(r[i * 2 + 1], 2)}`,
+    `${table ? 'machine' : 'tip'} ${tip.toArray().map((v) => fmt(v, 2)).join(' ')}`,
+    s.modal?.tool != null ? `T${s.modal.tool}` : '',
+    s.modal?.wcs ?? '',
+  ].filter(Boolean).join('   ');
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = (now - last) / 1000;
+  last = now;
+  if (playing && poses.length) {
+    cursor += dt * Number(ui.speed.value);
+    if (cursor >= poses.length - 1) {
+      cursor = poses.length - 1;
+      setPlaying(false);
+    }
+    update();
+  }
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+function setPlaying(on) {
+  playing = on;
+  if (on && cursor >= poses.length - 1) cursor = 0;
+  ui.play.innerHTML = on ? '&#10074;&#10074;' : '&#9654;';
+}
+
+ui.play.addEventListener('click', () => setPlaying(!playing));
+ui.scrub.addEventListener('input', () => {
+  setPlaying(false);
+  seek(Number(ui.scrub.value));
+});
+for (const el of [ui.color, ui.space]) {
+  el.addEventListener('change', () => {
+    buildScene();
+    if (el === ui.space) {
+      fitCamera();
+      ui.status.textContent = ui.status.textContent.split('\n')[0] + tableNote();
+    }
+    update();
+  });
+}
+ui.axes.addEventListener('change', () => {
+  const o = world.getObjectByName('axes');
+  if (o) o.visible = ui.axes.checked;
+});
+ui.frames.addEventListener('change', () => {
+  const o = world.getObjectByName('frames');
+  if (o) o.visible = ui.frames.checked && coords() === 'tip';
+});
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'TEXTAREA') {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) run();
+    return;
+  }
+  if (e.code === 'Space') {
+    e.preventDefault();
+    setPlaying(!playing);
+  }
+});
+
+// ---------------------------------------------------------------- loading
+
+function setStatus(text, error = false) {
+  ui.status.textContent = text;
+  ui.status.classList.toggle('error', error);
+}
+
+function show(document, note) {
+  if (document.format !== 'ncpath') throw new Error('not an ncpath document (format field)');
+  doc = document;
+  const tableOption = ui.space.querySelector('option[value=table]');
+  tableOption.disabled = doc.settings?.machine?.type !== 'TableTable';
+  if (tableOption.disabled && tableView()) ui.space.value = 'tip';
+  setPlaying(false);
+  buildScene();
+  cursor = Math.max(0, poses.length - 1); // start with the whole path drawn
+  fitCamera();
+  renderPanels();
+  update();
+  setStatus(note + tableNote());
+}
+
+/** A warning when the drawn table does not reproduce ncpath's machine coordinates. */
+function tableNote() {
+  if (tableError == null) return '';
+  const limit = 1e-3 * scale + 1e-3;
+  return tableError > limit
+    ? `\nWarning: the table model is off ncpath's machine coordinates by ${tableError.toFixed(4)}.`
+    : `\nTable motion: matches ncpath's machine coordinates (max gap ${tableError.toFixed(4)}).`;
+}
+
+/** Turns NDJSON records into the same shape as a document. */
+function fromNdjson(text) {
+  const d = { findings: [], skipped: [], segments: [] };
+  let end = null;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const r = JSON.parse(line);
+    const { type, ...rest } = r;
+    if (type === 'header') Object.assign(d, rest);
+    else if (type === 'finding') d.findings.push(rest);
+    else if (type === 'skipped') d.skipped.push(rest);
+    else if (type === 'segment') d.segments.push(rest);
+    else if (type === 'end') end = rest;
+  }
+  if (!end || end.segments !== d.segments.length) throw new Error('NDJSON is incomplete: no matching end record');
+  return d;
+}
+
+async function loadWasm() {
+  try {
+    const res = await fetch('ncpath.wasm');
+    if (!res.ok) throw new Error(res.statusText);
+    wasm = await WebAssembly.compileStreaming(res).catch(async () => WebAssembly.compile(await (await fetch('ncpath.wasm')).arrayBuffer()));
+  } catch {
+    wasm = null;
+  }
+}
+
+async function run() {
+  if (!wasm) {
+    setStatus('ncpath.wasm is not here, so programs cannot be run in the browser.\nBuild it: demo/build.sh or demo/build.ps1. Showing the pre-built example instead.', true);
+    return;
+  }
+  const settings = ui.settings.value.trim();
+  const args = settings ? ['-s', `${WASI_DIR}/settings.json`, '-'] : ['-'];
+  const t0 = performance.now();
+  try {
+    const r = await runWasi(wasm, args, { stdin: ui.gcode.value, files: { 'settings.json': settings } });
+    const ms = (performance.now() - t0).toFixed(0);
+    if (r.code !== 0) {
+      setStatus(`ncpath exited with ${r.code}:\n${r.stderr.trim()}`, true);
+      return;
+    }
+    show(JSON.parse(r.stdout), `ncpath.wasm: ${ms} ms, ${(r.stdout.length / 1024).toFixed(0)} KiB of JSON`);
+  } catch (e) {
+    setStatus(`error: ${e.message}`, true);
+  }
+}
+
+async function loadExample(name) {
+  const [gcode, settings] = await Promise.all([
+    fetch(`programs/${name}.nc`).then((r) => r.text()),
+    fetch('settings.json').then((r) => r.text()),
+  ]);
+  ui.gcode.value = gcode;
+  ui.settings.value = settings;
+  if (wasm) {
+    await run();
+  } else {
+    const d = await fetch(`data/${name}.json`).then((r) => r.json());
+    show(d, 'Pre-built JSON (ncpath.wasm not found: build it to run edited programs in the browser).');
+  }
+}
+
+ui.run.addEventListener('click', run);
+ui.program.addEventListener('change', () => loadExample(ui.program.value));
+
+// Drag and drop: a program runs, a JSON or NDJSON document is shown as is.
+let depth = 0;
+window.addEventListener('dragenter', (e) => {
+  e.preventDefault();
+  depth++;
+  document.body.classList.add('dragging');
+});
+window.addEventListener('dragleave', () => {
+  if (--depth === 0) document.body.classList.remove('dragging');
+});
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  depth = 0;
+  document.body.classList.remove('dragging');
+  const file = e.dataTransfer.files[0];
+  if (!file) return;
+  const text = await file.text();
+  try {
+    if (/\.ndjson$/i.test(file.name)) show(fromNdjson(text), `${file.name} (NDJSON)`);
+    else if (/\.json$/i.test(file.name)) show(JSON.parse(text), file.name);
+    else {
+      ui.gcode.value = text;
+      await run();
+    }
+  } catch (err) {
+    setStatus(`${file.name}: ${err.message}`, true);
+  }
+});
+
+await loadWasm();
+await loadExample(ui.program.value);
+
+// For checks from the console or tests.
+window.ncpathDemo = { tableError: () => tableError, seek, doc: () => doc };

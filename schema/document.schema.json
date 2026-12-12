@@ -1,0 +1,2176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Document",
+  "description": "The whole result as one document.",
+  "type": "object",
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FindingOut"
+      }
+    },
+    "format": {
+      "type": "string"
+    },
+    "generator": {
+      "description": "Who built the document, and which version.",
+      "type": "string"
+    },
+    "segments": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SegmentOut"
+      }
+    },
+    "settings": {
+      "$ref": "#/$defs/Settings"
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SkippedOut"
+      }
+    },
+    "stride": {
+      "$ref": "#/$defs/Stride"
+    },
+    "summary": {
+      "$ref": "#/$defs/Summary"
+    },
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "generator",
+    "stride",
+    "settings",
+    "summary",
+    "findings",
+    "skipped",
+    "segments"
+  ],
+  "$defs": {
+    "Bounds": {
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "min": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ]
+    },
+    "Checks": {
+      "description": "Check thresholds. Defaults come from `Doosan_DVF_5000.vmid` where it has\nthem; it does not give speed limits or where G54 is on the machine, so\nthose checks are off until filled in.",
+      "type": "object",
+      "properties": {
+        "angle_change_limit": {
+          "description": "Largest axis rotation per block (`AngleChangeLimit` in .vmid), degrees.",
+          "type": "number",
+          "format": "double",
+          "default": 130.0
+        },
+        "dither_amplitude": {
+          "description": "Swing below which a rotary axis direction change counts as dither,\ndegrees.",
+          "type": "number",
+          "format": "double",
+          "default": 0.01
+        },
+        "dither_count": {
+          "description": "How many such changes in a row are a problem.",
+          "type": "integer",
+          "format": "uint",
+          "default": 5,
+          "minimum": 0
+        },
+        "frame_tolerance": {
+          "description": "Tolerance between the tilted plane axis and the axis from the angles, degrees.",
+          "type": "number",
+          "format": "double",
+          "default": 0.01
+        },
+        "limit_tolerance": {
+          "description": "How far an axis may go past its limit before it is a problem\n(degrees for rotary axes, units for linear ones).",
+          "type": "number",
+          "format": "double",
+          "default": 1e-6
+        },
+        "max_linear_speed": {
+          "description": "Speed limit of the machine linear axes, units per minute.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "max_rotary_speed": {
+          "description": "Speed limits [tilt, rotary], degrees per minute.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "pole_swing": {
+          "description": "Rotation per block within the pole zone that is a problem, degrees.",
+          "type": "number",
+          "format": "double",
+          "default": 20.0
+        },
+        "pole_zone": {
+          "description": "Pole zone: |tilt| at most this, degrees.",
+          "type": "number",
+          "format": "double",
+          "default": 5.0
+        },
+        "tool_length": {
+          "description": "Tool length: added to machine Z when checking travel.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "work_offset": {
+          "description": "G54 origin in machine coordinates: needed to check X Y Z travel.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        }
+      },
+      "additionalProperties": false
+    },
+    "Code": {
+      "description": "A G or M code, for example \"G43.4\".",
+      "type": "string",
+      "pattern": "^[GMgm][0-9]+(\\.[0-9]+)?$"
+    },
+    "CutterComp": {
+      "description": "Cutter radius compensation. The path does not apply it: with `Left` and\n`Right` the pose tips are the programmed contour, not the cutter centre.",
+      "oneOf": [
+        {
+          "description": "G40.",
+          "type": "string",
+          "const": "Off"
+        },
+        {
+          "description": "G41.",
+          "type": "string",
+          "const": "Left"
+        },
+        {
+          "description": "G42.",
+          "type": "string",
+          "const": "Right"
+        }
+      ]
+    },
+    "DialectSource": {
+      "description": "Where to take the nclex dialect from.",
+      "oneOf": [
+        {
+          "description": "Built-in: `fanuc-mill`, `fanuc-turn`, `haas-mill`, `siemens-iso`,\n`generic-iso`.",
+          "type": "object",
+          "properties": {
+            "builtin": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "builtin"
+          ]
+        },
+        {
+          "description": "An nclex dialect file in JSON. A relative path in a settings file is\nresolved against that file's directory.",
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "file"
+          ]
+        }
+      ]
+    },
+    "FindingOut": {
+      "description": "A problem: the line, the fields of [`Issue`] (with `kind`) and text for people.",
+      "type": "object",
+      "properties": {
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "A rotary axis goes outside its limits.",
+          "type": "object",
+          "properties": {
+            "axis": {
+              "type": "string",
+              "maxLength": 1,
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "const": "RotaryLimit"
+            },
+            "max": {
+              "type": "number",
+              "format": "double"
+            },
+            "min": {
+              "type": "number",
+              "format": "double"
+            },
+            "value": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "axis",
+            "value",
+            "min",
+            "max"
+          ]
+        },
+        {
+          "description": "A machine linear axis goes outside its travel (only with `work_offset` set).",
+          "type": "object",
+          "properties": {
+            "axis": {
+              "type": "string",
+              "maxLength": 1,
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "const": "TravelLimit"
+            },
+            "max": {
+              "type": "number",
+              "format": "double"
+            },
+            "min": {
+              "type": "number",
+              "format": "double"
+            },
+            "value": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "axis",
+            "value",
+            "min",
+            "max"
+          ]
+        },
+        {
+          "description": "Pass near the pole: at |tilt| `tilt` the table turns by `swing`\ndegrees in one block. `alternative`: the tilt may go negative, so this\naxis has a second solution without turning the table around.",
+          "type": "object",
+          "properties": {
+            "alternative": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "Pole"
+            },
+            "swing": {
+              "type": "number",
+              "format": "double"
+            },
+            "tilt": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "tilt",
+            "swing",
+            "alternative"
+          ]
+        },
+        {
+          "description": "Axis rotation in one block above `angle_change_limit`.",
+          "type": "object",
+          "properties": {
+            "axis": {
+              "type": "string",
+              "maxLength": 1,
+              "minLength": 1
+            },
+            "delta": {
+              "type": "number",
+              "format": "double"
+            },
+            "kind": {
+              "type": "string",
+              "const": "AngleJump"
+            }
+          },
+          "required": [
+            "kind",
+            "axis",
+            "delta"
+          ]
+        },
+        {
+          "description": "The G68.2 tilted plane axis differs from the axis given by B/C.",
+          "type": "object",
+          "properties": {
+            "degrees": {
+              "type": "number",
+              "format": "double"
+            },
+            "kind": {
+              "type": "string",
+              "const": "FrameMismatch"
+            }
+          },
+          "required": [
+            "kind",
+            "degrees"
+          ]
+        },
+        {
+          "description": "Axis speed above its limit.",
+          "type": "object",
+          "properties": {
+            "axis": {
+              "type": "string",
+              "maxLength": 1,
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "const": "Speed"
+            },
+            "max": {
+              "type": "number",
+              "format": "double"
+            },
+            "speed": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "axis",
+            "speed",
+            "max"
+          ]
+        },
+        {
+          "description": "Dither: the axis changes direction `reversals` times in a row by less\nthan `amplitude` degrees (rounding noise in CAM or the post), up to and\nincluding line `until`.",
+          "type": "object",
+          "properties": {
+            "amplitude": {
+              "type": "number",
+              "format": "double"
+            },
+            "axis": {
+              "type": "string",
+              "maxLength": 1,
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "const": "Dither"
+            },
+            "reversals": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "until": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "axis",
+            "reversals",
+            "amplitude",
+            "until"
+          ]
+        }
+      ],
+      "required": [
+        "line",
+        "text"
+      ]
+    },
+    "Frame": {
+      "description": "A coordinate frame: origin and rotation matrix (columns are the frame axes).",
+      "type": "object",
+      "properties": {
+        "origin": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "rot": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          },
+          "maxItems": 3,
+          "minItems": 3
+        }
+      },
+      "required": [
+        "origin",
+        "rot"
+      ]
+    },
+    "GCode": {
+      "description": "Program codes and word letters.",
+      "type": "object",
+      "properties": {
+        "arc_centre": {
+          "description": "Arc centre letters for axes X Y Z.",
+          "type": "array",
+          "default": [
+            "I",
+            "J",
+            "K"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "arc_radius": {
+          "description": "Arc radius letter.",
+          "type": "string",
+          "default": "R",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "data_setting": {
+          "description": "Offset and parameter data setting.",
+          "type": "array",
+          "default": [
+            "G10",
+            "G11"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "dwell": {
+          "description": "Dwell: axis words in the block are time, not motion.",
+          "type": "array",
+          "default": [
+            "G4"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "linear_axes": {
+          "description": "Linear axis letters [X, Y, Z].",
+          "type": "array",
+          "default": [
+            "X",
+            "Y",
+            "Z"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "machine_coordinates": {
+          "description": "Moves in machine coordinates and through a reference point.",
+          "type": "array",
+          "default": [
+            "G27",
+            "G28",
+            "G29",
+            "G30",
+            "G53"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "probe": {
+          "description": "Probing move.",
+          "type": "array",
+          "default": [
+            "G31"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "program_end": {
+          "description": "Program end: no lines are read after it.",
+          "type": "array",
+          "default": [
+            "M30",
+            "M2",
+            "M99"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "subprogram_call": {
+          "description": "Subprogram or macro call: not expanded; positions after it are unknown.",
+          "type": "array",
+          "default": [
+            "M98",
+            "M198",
+            "G65"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "tcp": {
+          "$ref": "#/$defs/TcpCodes",
+          "default": {
+            "angles": [
+              "G43.4"
+            ],
+            "cancel": [
+              "G49",
+              "G43",
+              "G44"
+            ],
+            "vector": [
+              "G43.5"
+            ],
+            "vector_words": [
+              "I",
+              "J",
+              "K"
+            ]
+          }
+        },
+        "tilted_plane": {
+          "$ref": "#/$defs/TiltedPlaneCodes",
+          "default": {
+            "angle_words": [
+              "I",
+              "J",
+              "K"
+            ],
+            "cancel": [
+              "G69"
+            ],
+            "euler_order": [
+              "Z",
+              "X",
+              "Z"
+            ],
+            "incremental": [
+              "G68.4"
+            ],
+            "method_word": "P",
+            "origin_words": [
+              "X",
+              "Y",
+              "Z"
+            ],
+            "set": [
+              "G68.2"
+            ],
+            "tool_axis_control": [
+              "G53.1"
+            ]
+          }
+        },
+        "transforms": {
+          "description": "Coordinate transforms the builder does not track: while any of them is\nactive, motion blocks are skipped.",
+          "type": "array",
+          "default": [
+            {
+              "cancel": [],
+              "lost": "Linear",
+              "needs_axes": false,
+              "report_as": "Transform",
+              "set": [
+                "G52"
+              ],
+              "zero_cancels": true
+            },
+            {
+              "cancel": [
+                "G92.1"
+              ],
+              "lost": "All",
+              "needs_axes": true,
+              "report_as": "Transform",
+              "set": [
+                "G92"
+              ],
+              "zero_cancels": false
+            },
+            {
+              "cancel": [
+                "G69"
+              ],
+              "lost": "Linear",
+              "needs_axes": false,
+              "report_as": "Transform",
+              "set": [
+                "G68"
+              ],
+              "zero_cancels": false
+            },
+            {
+              "cancel": [
+                "G50"
+              ],
+              "lost": "Linear",
+              "needs_axes": false,
+              "report_as": "Transform",
+              "set": [
+                "G51"
+              ],
+              "zero_cancels": false
+            },
+            {
+              "cancel": [
+                "G50.1"
+              ],
+              "lost": "Linear",
+              "needs_axes": false,
+              "report_as": "Transform",
+              "set": [
+                "G51.1"
+              ],
+              "zero_cancels": false
+            },
+            {
+              "cancel": [
+                "G13.1"
+              ],
+              "lost": "Linear",
+              "needs_axes": false,
+              "report_as": "Transform",
+              "set": [
+                "G12.1"
+              ],
+              "zero_cancels": false
+            },
+            {
+              "cancel": [
+                "G67"
+              ],
+              "lost": "All",
+              "needs_axes": false,
+              "report_as": "Subprogram",
+              "set": [
+                "G66",
+                "G66.1"
+              ],
+              "zero_cancels": false
+            }
+          ],
+          "items": {
+            "$ref": "#/$defs/TransformRule"
+          }
+        },
+        "work_offsets": {
+          "$ref": "#/$defs/WorkOffsetCodes",
+          "default": {
+            "codes": [
+              "G54",
+              "G55",
+              "G56",
+              "G57",
+              "G58",
+              "G59"
+            ],
+            "extended": [
+              "G54.1"
+            ],
+            "number_word": "P"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Initial": {
+      "description": "Machine state before the first program line.",
+      "type": "object",
+      "properties": {
+        "position": {
+          "description": "Axis positions [X, Y, Z, tilt, rotary] in program coordinates;\n`null` means unknown (the first move along such an axis is not built).",
+          "type": "array",
+          "default": [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "maxItems": 5,
+          "minItems": 5
+        },
+        "unused_axes_zero": {
+          "description": "Axes the program never mentions stand at 0 (typical for three-axis\nprograms). If false, they are unknown.",
+          "type": "boolean",
+          "default": true
+        },
+        "wcs": {
+          "description": "Work coordinate system.",
+          "type": "string",
+          "default": "G54"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Kind": {
+      "description": "Kind of motion.",
+      "oneOf": [
+        {
+          "description": "G0, rapid move.",
+          "type": "string",
+          "const": "Rapid"
+        },
+        {
+          "description": "G1, feed move.",
+          "type": "string",
+          "const": "Linear"
+        },
+        {
+          "description": "G2/G3, arc (helical too).",
+          "type": "string",
+          "const": "Arc"
+        }
+      ]
+    },
+    "LostAxes": {
+      "description": "What is lost when a transform is set or cancelled.",
+      "oneOf": [
+        {
+          "description": "X Y Z.",
+          "type": "string",
+          "const": "Linear"
+        },
+        {
+          "description": "All axes, rotary ones too.",
+          "type": "string",
+          "const": "All"
+        }
+      ]
+    },
+    "Machine": {
+      "description": "The machine from the settings. In JSON, an object with a `type` field.",
+      "oneOf": [
+        {
+          "description": "Table-table: a rotary table on a tilting axis, fixed spindle.",
+          "type": "object",
+          "properties": {
+            "rotary": {
+              "$ref": "#/$defs/RotaryAxis"
+            },
+            "rotary_range": {
+              "description": "Rotary axis limits, degrees; `None` means unlimited.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number",
+                  "format": "double"
+                },
+                {
+                  "type": "number",
+                  "format": "double"
+                }
+              ]
+            },
+            "tilt": {
+              "$ref": "#/$defs/RotaryAxis"
+            },
+            "tilt_range": {
+              "description": "Tilt axis limits, degrees.",
+              "type": "array",
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number",
+                  "format": "double"
+                },
+                {
+                  "type": "number",
+                  "format": "double"
+                }
+              ]
+            },
+            "travel": {
+              "description": "X Y Z travel in machine coordinates.",
+              "type": "array",
+              "items": {
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "number",
+                    "format": "double"
+                  },
+                  {
+                    "type": "number",
+                    "format": "double"
+                  }
+                ]
+              },
+              "maxItems": 3,
+              "minItems": 3
+            },
+            "type": {
+              "type": "string",
+              "const": "TableTable"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "tilt",
+            "rotary",
+            "tilt_range",
+            "travel"
+          ]
+        }
+      ]
+    },
+    "Modal": {
+      "description": "Machine modal state in the block: what a simulator needs besides the\ngeometry.",
+      "type": "object",
+      "properties": {
+        "coolant": {
+          "type": "boolean"
+        },
+        "cutter_comp": {
+          "$ref": "#/$defs/CutterComp"
+        },
+        "length_offset": {
+          "description": "Length offset (H).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "speed": {
+          "description": "Spindle speed (S).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "spindle": {
+          "$ref": "#/$defs/Spindle"
+        },
+        "tool": {
+          "description": "Tool number (T).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "units": {
+          "$ref": "#/$defs/Units"
+        },
+        "wcs": {
+          "description": "Work coordinate system: `G54` ... `G59`, `G54.1 P1` .... The offset\nvalues are unknown to the program: blocks of different systems each\nlie in their own.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "units",
+        "wcs",
+        "spindle",
+        "coolant",
+        "cutter_comp"
+      ]
+    },
+    "Mode": {
+      "description": "How block coordinates relate to the part.",
+      "oneOf": [
+        {
+          "description": "No TCP and no tilted plane: X Y Z are machine axes. With non-zero\nrotary axes the point is mapped through the machine kinematics.",
+          "type": "string",
+          "const": "Plain"
+        },
+        {
+          "description": "3+2: X Y Z are in the G68.2 tilted plane; the tool axis is its Z.",
+          "type": "string",
+          "const": "Tilted"
+        },
+        {
+          "description": "5 axes with TCP (G43.4/G43.5): X Y Z are the tool tip in part\ncoordinates; the axis comes from the rotary axes or the I J K vector.",
+          "type": "string",
+          "const": "Tcp"
+        }
+      ]
+    },
+    "Peak": {
+      "description": "The largest value and the line where it occurs.",
+      "type": "object",
+      "properties": {
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "value": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "value",
+        "line"
+      ]
+    },
+    "Rapid": {
+      "description": "The G0 path. In JSON, an object with a `type` field.",
+      "oneOf": [
+        {
+          "description": "A straight line in program coordinates (like G1).",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "Linear"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Dogleg: each machine axis moves at its own rapid rate and stops when it\narrives (Fanuc: non-linear positioning). No acceleration or\ndeceleration.",
+          "type": "object",
+          "properties": {
+            "rates": {
+              "description": "Rapid rates [X, Y, Z, tilt, rotary]: units and degrees per minute,\nall greater than zero.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 5,
+              "minItems": 5
+            },
+            "tcp": {
+              "description": "Use the dogleg under TCP too (G43.4/G43.5). Off by default: many\ncontrols move G0 along a straight tip line under TCP.",
+              "type": "boolean",
+              "default": false
+            },
+            "type": {
+              "type": "string",
+              "const": "Dogleg"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "rates"
+          ]
+        }
+      ]
+    },
+    "ReportAs": {
+      "description": "What to call blocks skipped under a transform.",
+      "type": "string",
+      "enum": [
+        "Transform",
+        "Subprogram"
+      ]
+    },
+    "RotaryAxis": {
+      "description": "A table rotary axis: direction (right-hand rule for a positive angle) and\na point on the axis, in machine coordinates at zero angles.",
+      "type": "object",
+      "properties": {
+        "centre": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "dir": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "letter": {
+          "type": "string",
+          "maxLength": 1,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "letter",
+        "dir",
+        "centre"
+      ]
+    },
+    "SegmentOut": {
+      "description": "A block.",
+      "type": "object",
+      "properties": {
+        "axis": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "block": {
+          "description": "Program line text.",
+          "type": "string"
+        },
+        "feed": {
+          "description": "Units per minute; `null` for G0 and an unknown feed.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "frame": {
+          "description": "Tilted plane G68.2/G68.4; `null` outside it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Frame"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "length": {
+          "description": "Tip path length in part coordinates.",
+          "type": "number",
+          "format": "double"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "linear_speed": {
+          "description": "Highest machine X Y Z speeds in the block.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "machine": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "modal": {
+          "$ref": "#/$defs/Modal"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "rotary": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "rotary_speed": {
+          "description": "Highest [tilt, rotary] speeds in the block, degrees per minute.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "time": {
+          "description": "Minutes; `null` for G0 and an unknown feed.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "tip": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "required": [
+        "line",
+        "block",
+        "kind",
+        "mode",
+        "modal",
+        "length",
+        "rotary_speed",
+        "linear_speed",
+        "tip",
+        "axis",
+        "machine",
+        "rotary"
+      ]
+    },
+    "Settings": {
+      "description": "Build parameters.",
+      "type": "object",
+      "properties": {
+        "angle_step": {
+          "description": "Angle step of the rotary axes, degrees: a block that turns the axes\ngets one pose per step.",
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "arc_radius_tolerance": {
+          "description": "How much R may be less than half the chord before the arc counts as\nimpossible, in program units.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0005
+        },
+        "checks": {
+          "description": "Check thresholds for [`analyze`](crate::analysis::analyze).",
+          "$ref": "#/$defs/Checks",
+          "default": {
+            "angle_change_limit": 130.0,
+            "dither_amplitude": 0.01,
+            "dither_count": 5,
+            "frame_tolerance": 0.01,
+            "limit_tolerance": 1e-6,
+            "max_linear_speed": null,
+            "max_rotary_speed": null,
+            "pole_swing": 20.0,
+            "pole_zone": 5.0,
+            "tool_length": 0.0,
+            "work_offset": null
+          }
+        },
+        "dialect": {
+          "description": "The nclex dialect the program is parsed with.",
+          "$ref": "#/$defs/DialectSource",
+          "default": {
+            "builtin": "fanuc-mill"
+          }
+        },
+        "gcode": {
+          "description": "Which codes mean what, and which letters carry which words.",
+          "$ref": "#/$defs/GCode",
+          "default": {
+            "arc_centre": [
+              "I",
+              "J",
+              "K"
+            ],
+            "arc_radius": "R",
+            "data_setting": [
+              "G10",
+              "G11"
+            ],
+            "dwell": [
+              "G4"
+            ],
+            "linear_axes": [
+              "X",
+              "Y",
+              "Z"
+            ],
+            "machine_coordinates": [
+              "G27",
+              "G28",
+              "G29",
+              "G30",
+              "G53"
+            ],
+            "probe": [
+              "G31"
+            ],
+            "program_end": [
+              "M30",
+              "M2",
+              "M99"
+            ],
+            "subprogram_call": [
+              "M98",
+              "M198",
+              "G65"
+            ],
+            "tcp": {
+              "angles": [
+                "G43.4"
+              ],
+              "cancel": [
+                "G49",
+                "G43",
+                "G44"
+              ],
+              "vector": [
+                "G43.5"
+              ],
+              "vector_words": [
+                "I",
+                "J",
+                "K"
+              ]
+            },
+            "tilted_plane": {
+              "angle_words": [
+                "I",
+                "J",
+                "K"
+              ],
+              "cancel": [
+                "G69"
+              ],
+              "euler_order": [
+                "Z",
+                "X",
+                "Z"
+              ],
+              "incremental": [
+                "G68.4"
+              ],
+              "method_word": "P",
+              "origin_words": [
+                "X",
+                "Y",
+                "Z"
+              ],
+              "set": [
+                "G68.2"
+              ],
+              "tool_axis_control": [
+                "G53.1"
+              ]
+            },
+            "transforms": [
+              {
+                "cancel": [],
+                "lost": "Linear",
+                "needs_axes": false,
+                "report_as": "Transform",
+                "set": [
+                  "G52"
+                ],
+                "zero_cancels": true
+              },
+              {
+                "cancel": [
+                  "G92.1"
+                ],
+                "lost": "All",
+                "needs_axes": true,
+                "report_as": "Transform",
+                "set": [
+                  "G92"
+                ],
+                "zero_cancels": false
+              },
+              {
+                "cancel": [
+                  "G69"
+                ],
+                "lost": "Linear",
+                "needs_axes": false,
+                "report_as": "Transform",
+                "set": [
+                  "G68"
+                ],
+                "zero_cancels": false
+              },
+              {
+                "cancel": [
+                  "G50"
+                ],
+                "lost": "Linear",
+                "needs_axes": false,
+                "report_as": "Transform",
+                "set": [
+                  "G51"
+                ],
+                "zero_cancels": false
+              },
+              {
+                "cancel": [
+                  "G50.1"
+                ],
+                "lost": "Linear",
+                "needs_axes": false,
+                "report_as": "Transform",
+                "set": [
+                  "G51.1"
+                ],
+                "zero_cancels": false
+              },
+              {
+                "cancel": [
+                  "G13.1"
+                ],
+                "lost": "Linear",
+                "needs_axes": false,
+                "report_as": "Transform",
+                "set": [
+                  "G12.1"
+                ],
+                "zero_cancels": false
+              },
+              {
+                "cancel": [
+                  "G67"
+                ],
+                "lost": "All",
+                "needs_axes": false,
+                "report_as": "Subprogram",
+                "set": [
+                  "G66",
+                  "G66.1"
+                ],
+                "zero_cancels": false
+              }
+            ],
+            "work_offsets": {
+              "codes": [
+                "G54",
+                "G55",
+                "G56",
+                "G57",
+                "G58",
+                "G59"
+              ],
+              "extended": [
+                "G54.1"
+              ],
+              "number_word": "P"
+            }
+          }
+        },
+        "initial": {
+          "description": "Machine state before the first line.",
+          "$ref": "#/$defs/Initial",
+          "default": {
+            "position": [
+              null,
+              null,
+              null,
+              null,
+              null
+            ],
+            "unused_axes_zero": true,
+            "wcs": "G54"
+          }
+        },
+        "machine": {
+          "$ref": "#/$defs/Machine",
+          "default": {
+            "rotary": {
+              "centre": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "dir": [
+                0.0,
+                0.0,
+                -1.0
+              ],
+              "letter": "C"
+            },
+            "rotary_range": null,
+            "tilt": {
+              "centre": [
+                0.0,
+                0.0,
+                50.0
+              ],
+              "dir": [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "letter": "B"
+            },
+            "tilt_range": [
+              -30.0,
+              110.0
+            ],
+            "travel": [
+              [
+                -350.0,
+                275.0
+              ],
+              [
+                -225.0,
+                225.0
+              ],
+              [
+                -400.0,
+                0.0
+              ]
+            ],
+            "type": "TableTable"
+          }
+        },
+        "max_poses_per_segment": {
+          "description": "Largest number of poses in a block. A block that needs more at these\n`tol` and `angle_step` is not built (reason `TooManyPoses`).",
+          "type": "integer",
+          "format": "uint",
+          "default": 100000,
+          "minimum": 0
+        },
+        "min_move": {
+          "description": "A block in which neither the tip, nor the axis, nor the angles moved by\nmore than this is not output.",
+          "type": "number",
+          "format": "double",
+          "default": 1e-9
+        },
+        "rapid": {
+          "description": "How G0 is built.",
+          "$ref": "#/$defs/Rapid",
+          "default": {
+            "type": "Linear"
+          }
+        },
+        "tol": {
+          "description": "Largest deviation of a chord from an arc, in program units.",
+          "type": "number",
+          "format": "double",
+          "default": 0.01
+        }
+      },
+      "additionalProperties": false
+    },
+    "SkippedOut": {
+      "description": "A block that was not built: the line, its text and the fields of [`SkipReason`] (with `reason`).",
+      "type": "object",
+      "properties": {
+        "block": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "oneOf": [
+        {
+          "description": "The start or end along these axes is unknown: the axis has not been set\nyet or its position was lost (after a tilted plane, a machine coordinate\nmove, probing, a subprogram, a cycle, a coordinate transform).",
+          "type": "object",
+          "properties": {
+            "axes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 1,
+                "minLength": 1
+              }
+            },
+            "reason": {
+              "type": "string",
+              "const": "UnknownPosition"
+            }
+          },
+          "required": [
+            "reason",
+            "axes"
+          ]
+        },
+        {
+          "description": "A canned cycle (`G81` ...) is not expanded.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "CannedCycle"
+            }
+          },
+          "required": [
+            "reason",
+            "code"
+          ]
+        },
+        {
+          "description": "An arc with neither a radius nor a centre in its plane.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "ArcWithoutCentre"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The radius is less than half the chord by more than\n`arc_radius_tolerance`; the control would raise an alarm.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "ArcRadiusTooSmall"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The block needs `needed` poses, and `max_poses_per_segment` is `limit`.",
+          "type": "object",
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "needed": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "reason": {
+              "type": "string",
+              "const": "TooManyPoses"
+            }
+          },
+          "required": [
+            "reason",
+            "needed",
+            "limit"
+          ]
+        },
+        {
+          "description": "A move in machine coordinates or through a reference point (`G27`-`G30`,\n`G53`); the block's axes are unknown after it.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "MachineCoordinates"
+            }
+          },
+          "required": [
+            "reason",
+            "code"
+          ]
+        },
+        {
+          "description": "A probing move (`G31`): where it stops is unknown.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "Probe"
+            }
+          },
+          "required": [
+            "reason",
+            "code"
+          ]
+        },
+        {
+          "description": "A subprogram or macro call (`M98`, `G65`; motion blocks under `G66`)\nis not expanded; positions after it are unknown.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "Subprogram"
+            }
+          },
+          "required": [
+            "reason",
+            "code"
+          ]
+        },
+        {
+          "description": "A coordinate transform the builder does not track is active\n(`G52`, `G92`, `G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`).",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "Transform"
+            }
+          },
+          "required": [
+            "reason",
+            "code"
+          ]
+        },
+        {
+          "description": "Turning the axes to the tilted plane (`G53.1`). The turn itself is not\nbuilt; `angles` are the angles after it by inverse kinematics, `null`\nif there are none within the axis limits or the plane is unknown.",
+          "type": "object",
+          "properties": {
+            "angles": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "reason": {
+              "type": "string",
+              "const": "ToolAxisControl"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "Offset or parameter data setting (`G10`, `G11`) is not modelled.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "OffsetData"
+            }
+          },
+          "required": [
+            "reason",
+            "code"
+          ]
+        }
+      ],
+      "required": [
+        "line",
+        "block"
+      ]
+    },
+    "Spindle": {
+      "description": "Spindle direction.",
+      "oneOf": [
+        {
+          "description": "M3.",
+          "type": "string",
+          "const": "Cw"
+        },
+        {
+          "description": "M4.",
+          "type": "string",
+          "const": "Ccw"
+        },
+        {
+          "description": "M5, and also after M2/M19/M30.",
+          "type": "string",
+          "const": "Stopped"
+        }
+      ]
+    },
+    "Stride": {
+      "description": "Numbers per pose in the flat block arrays.",
+      "type": "object",
+      "properties": {
+        "axis": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "machine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "rotary": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "tip": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tip",
+        "axis",
+        "machine",
+        "rotary"
+      ]
+    },
+    "Summary": {
+      "description": "Program totals.",
+      "type": "object",
+      "properties": {
+        "bounds": {
+          "description": "Tool tip bounding box in part coordinates; `null` if there are no blocks.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cutting_length": {
+          "type": "number",
+          "format": "double"
+        },
+        "cutting_time": {
+          "description": "Minutes, without acceleration and deceleration, excluding G0.",
+          "type": "number",
+          "format": "double"
+        },
+        "lines": {
+          "description": "Lines in the program.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "max_linear_speed": {
+          "description": "Machine X Y Z, units per minute.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Peak"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "max_rotary_speed": {
+          "description": "[tilt, rotary], degrees per minute.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Peak"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "poses": {
+          "description": "Poses in all blocks.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "rapid_length": {
+          "type": "number",
+          "format": "double"
+        },
+        "rotary_travel": {
+          "description": "Total table rotation, degrees.",
+          "type": "number",
+          "format": "double"
+        },
+        "segments": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "skipped": {
+          "description": "Blocks that were not built (see `skipped`).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "tilt_used": {
+          "description": "Tilt range [min, max], degrees.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "required": [
+        "lines",
+        "segments",
+        "poses",
+        "skipped",
+        "cutting_length",
+        "rapid_length",
+        "cutting_time",
+        "tilt_used",
+        "rotary_travel",
+        "max_rotary_speed",
+        "max_linear_speed"
+      ]
+    },
+    "TcpCodes": {
+      "description": "Tool centre point control (TCP).",
+      "type": "object",
+      "properties": {
+        "angles": {
+          "description": "TCP with the axis given by the rotary axis angles.",
+          "type": "array",
+          "default": [
+            "G43.4"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "cancel": {
+          "description": "TCP cancel.",
+          "type": "array",
+          "default": [
+            "G49",
+            "G43",
+            "G44"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "vector": {
+          "description": "TCP with the axis given by a vector.",
+          "type": "array",
+          "default": [
+            "G43.5"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "vector_words": {
+          "description": "Tool axis vector letters.",
+          "type": "array",
+          "default": [
+            "I",
+            "J",
+            "K"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
+          },
+          "maxItems": 3,
+          "minItems": 3
+        }
+      },
+      "additionalProperties": false
+    },
+    "TiltedPlaneCodes": {
+      "description": "Tilted working plane.",
+      "type": "object",
+      "properties": {
+        "angle_words": {
+          "description": "Euler angle letters.",
+          "type": "array",
+          "default": [
+            "I",
+            "J",
+            "K"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "cancel": {
+          "type": "array",
+          "default": [
+            "G69"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "euler_order": {
+          "description": "Axes the angles rotate about, in order (Fanuc: Z X Z).",
+          "type": "array",
+          "default": [
+            "Z",
+            "X",
+            "Z"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "incremental": {
+          "description": "Sets the plane inside the current one.",
+          "type": "array",
+          "default": [
+            "G68.4"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "method_word": {
+          "description": "Definition method letter. A block where it is not 0 is not built: only\nEuler angles are supported.",
+          "type": "string",
+          "default": "P",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "origin_words": {
+          "description": "Plane origin letters.",
+          "type": "array",
+          "default": [
+            "X",
+            "Y",
+            "Z"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "set": {
+          "description": "Sets the plane in part coordinates.",
+          "type": "array",
+          "default": [
+            "G68.2"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "tool_axis_control": {
+          "description": "Turns the axes to the plane.",
+          "type": "array",
+          "default": [
+            "G53.1"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "TransformRule": {
+      "description": "A coordinate transform: which codes set and cancel it.",
+      "type": "object",
+      "properties": {
+        "cancel": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "lost": {
+          "$ref": "#/$defs/LostAxes"
+        },
+        "needs_axes": {
+          "description": "Only a block with axis words sets it.",
+          "type": "boolean",
+          "default": false
+        },
+        "report_as": {
+          "$ref": "#/$defs/ReportAs",
+          "default": "Transform"
+        },
+        "set": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "zero_cancels": {
+          "description": "A block with no non-zero linear axis words cancels the transform.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "set",
+        "lost"
+      ]
+    },
+    "Units": {
+      "description": "Program units.",
+      "oneOf": [
+        {
+          "description": "G21.",
+          "type": "string",
+          "const": "Mm"
+        },
+        {
+          "description": "G20.",
+          "type": "string",
+          "const": "Inch"
+        }
+      ]
+    },
+    "WorkOffsetCodes": {
+      "description": "Work coordinate systems.",
+      "type": "object",
+      "properties": {
+        "codes": {
+          "type": "array",
+          "default": [
+            "G54",
+            "G55",
+            "G56",
+            "G57",
+            "G58",
+            "G59"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "extended": {
+          "description": "Additional systems numbered by the `number_word` word.",
+          "type": "array",
+          "default": [
+            "G54.1"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "number_word": {
+          "type": "string",
+          "default": "P",
+          "maxLength": 1,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

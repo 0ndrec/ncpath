@@ -1,0 +1,13 @@
+#!/bin/sh
+# Builds ncpath.wasm for the demo and regenerates the pre-built example JSON.
+# Needs the wasm32-wasip1 target: rustup target add wasm32-wasip1
+set -eu
+cd "$(dirname "$0")/.."
+cargo build --release --target wasm32-wasip1
+cp target/wasm32-wasip1/release/ncpath.wasm demo/ncpath.wasm
+cargo build --release
+for p in demo/programs/*.nc; do
+  name=$(basename "$p" .nc)
+  ./target/release/ncpath -s demo/settings.json "$p" -o "demo/data/$name.json"
+done
+echo "demo ready: serve the demo directory, for example: python3 -m http.server -d demo"

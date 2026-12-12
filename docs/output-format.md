@@ -1,0 +1,134 @@
+# Output format
+
+ncpath writes either **one JSON document** (default) or **NDJSON** (`--ndjson`,
+one record per line). Both carry the same data. The JSON Schemas are in
+[`schema/`](../schema) and printed by `ncpath --print-schema <kind>`; tests
+check that the committed files match the binary and that the output validates.
+
+Current format: `"format": "ncpath"`, `"version": 1`. The version grows with
+any incompatible change; a consumer should check both fields.
+
+## Conventions
+
+| quantity | unit / convention |
+|---|---|
+| lengths, positions | program units (`modal.units`: `Mm` or `Inch`) |
+| angles | degrees; the rotary axis is not wrapped to 0-360 (full turns are kept) |
+| time | minutes |
+| feed, linear speed | program units per minute |
+| rotary speed | degrees per minute |
+| `line` | program line index **from zero** (add 1 for an editor line number) |
+| tool axis | unit vector from the tip towards the spindle, part coordinates |
+| numbers | rounded to `--digits` (default 4); `-0` is written as `0` |
+
+**Part coordinates** are the program's work coordinate system (G54 ... as
+active in the block), fixed to the part. **Machine coordinates** are the tool
+tip position along the machine X Y Z axes relative to the G54 origin at zero
+rotary angles. Without TCP and without a tilted plane, machine coordinates
+equal the program X Y Z.
+
+## Document
+
+```jsonc
+{
+  "format": "ncpath",
+  "version": 1,
+  "generator": "ncpath 0.1.0",
+  "stride": { "tip": 3, "axis": 3, "machine": 3, "rotary": 2 },
+  "settings": { /* the complete effective settings */ },
+  "summary": { ... },
+  "findings": [ ... ],
+  "skipped": [ ... ],
+  "segments": [ ... ]
+}
+```
+
+### `summary`
+
+| field | meaning |
+|---|---|
+| `lines` | lines in the program |
+| `segments`, `skipped`, `poses` | numbers of built blocks, skipped blocks, poses |
+| `cutting_length`, `rapid_length` | tip path length of feed moves and of G0 |
+| `cutting_time` | minutes of feed moves, without acceleration (G0 excluded) |
+| `tilt_used` | `[min, max]` tilt angle, or `null` |
+| `rotary_travel` | total rotary axis travel, degrees |
+| `max_rotary_speed` | `[tilt, rotary]`, each `{ "value", "line" }` or `null` |
+| `max_linear_speed` | `[x, y, z]`, each `{ "value", "line" }` or `null` |
+| `bounds` | `{ "min": [x,y,z], "max": [x,y,z] }` of the tip in part coordinates, or `null` |
+
+### `segments`
+
+One element per built block, in program order.
+
+| field | meaning |
+|---|---|
+| `line`, `block` | line index and its text |
+| `kind` | `Rapid` (G0), `Linear` (G1), `Arc` (G2/G3, helical too) |
+| `mode` | `Plain` (no TCP, no tilted plane), `Tilted` (3+2), `Tcp` (5-axis TCP) |
+| `feed` | units per minute (G95 converted through S); `null` for G0 or unknown |
+| `modal` | `units`, `wcs`, `tool`, `length_offset`, `speed`, `spindle` (`Cw`/`Ccw`/`Stopped`), `coolant`, `cutter_comp` (`Off`/`Left`/`Right`) |
+| `frame` | tilted plane `{ "origin": [3], "rot": [[3],[3],[3]] }` (columns are the plane axes), or `null` |
+| `length`, `time` | tip path length; minutes (`null` for G0 or unknown feed) |
+| `rotary_speed`, `linear_speed` | highest axis speeds within the block |
+| `tip` | flat `[x0, y0, z0, x1, y1, z1, ...]`, part coordinates |
+| `axis` | flat tool axis vectors, same layout |
+| `machine` | flat tip positions in machine coordinates |
+| `rotary` | flat `[tilt0, rotary0, tilt1, rotary1, ...]` |
+
+A segment has at least two poses: the first is the start of the block, the last
+its end. Poses in between come from arc chords (`tol`), rotary subdivision
+(`angle_step`) and dogleg rapids. The number of poses is `tip.length /
+stride.tip`. The flat arrays go straight into a `Float32Array` or a vertex
+buffer.
+
+Cutter radius compensation is **not** applied: with `cutter_comp` `Left` or
+`Right` the tip is the programmed contour, not the cutter centre.
+
+### `findings`
+
+Problems found by the kinematic analysis. Each has `line`, `kind`, a
+human-readable `text`, and fields that depend on `kind`:
+
+| kind | fields | meaning |
+|---|---|---|
+| `RotaryLimit` | `axis`, `value`, `min`, `max` | a rotary axis outside its limits |
+| `TravelLimit` | `axis`, `value`, `min`, `max` | a linear axis outside its travel (needs `checks.work_offset`) |
+| `Pole` | `tilt`, `swing`, `alternative` | large rotary swing near zero tilt; `alternative`: a negative-tilt solution avoids it |
+| `AngleJump` | `axis`, `delta` | rotation in one block above `checks.angle_change_limit` |
+| `FrameMismatch` | `degrees` | the tilted plane axis differs from the axis given by the rotary angles |
+| `Speed` | `axis`, `speed`, `max` | axis speed above `checks.max_*_speed` |
+| `Dither` | `axis`, `reversals`, `amplitude`, `until` | many tiny direction reversals up to line `until` |
+
+### `skipped`
+
+Blocks that could have moved the machine but were not built. Each has `line`,
+`block`, `reason`, and fields that depend on `reason`. See
+[Skipped blocks](skipped-blocks.md) for every reason.
+
+## NDJSON
+
+```
+{"type":"header","format":"ncpath","version":1,"generator":"…","stride":{…},"settings":{…},"summary":{…}}
+{"type":"finding","line":17,"kind":"Pole",…}
+{"type":"skipped","line":20,"block":"G0 X10. Y0 Z20.","reason":"UnknownPosition","axes":["X","Y","Z"]}
+{"type":"segment","line":9,"block":"G43 H1 Z5.",…}
+…
+{"type":"end","findings":2,"skipped":3,"segments":15}
+```
+
+- The first record is always `header`. It already contains the summary, so a
+  consumer can allocate buffers before the segments arrive.
+- Then all `finding`, then all `skipped`, then all `segment` records, each with
+  the same fields as in the document.
+- The last record is `end`. No `end`, or counts that differ from what was
+  received, means the stream was cut off.
+
+Validate one line with [`schema/record.schema.json`](../schema/record.schema.json).
+
+## Compatibility promise (until 1.0)
+
+While ncpath is experimental, `version` may grow between minor releases. Every
+change of the format is listed in the release notes. Adding a new `reason`,
+`kind` or field is treated as an incompatible change too, because consumers
+may match exhaustively.

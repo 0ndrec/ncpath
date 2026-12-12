@@ -1,0 +1,1194 @@
+//! Path building: G-code -> blocks of tool poses, and the list of blocks that
+//! were not built, with reasons.
+//!
+//! Rule: better to skip a block and say why than to build it wrong. Axis
+//! positions are tracked here from the motion words, not taken from nclex:
+//! nclex treats X Y Z in service blocks (G4, G10, G52, G65, G68, G92, ...)
+//! as motion.
+
+use crate::arc::{ArcError, ArcMove, ArcRules};
+use crate::gcode::{Code, GCode, LostAxes, ReportAs};
+use crate::geom::{Frame, V3, Z, dist, dot, lerp3, normalize, slerp};
+use crate::kinematics::Kinematics;
+use crate::rapid::{Joints, dogleg};
+use crate::settings::{Rapid, Settings};
+use crate::words::Words;
+use nclex::modal::{self, Distance, FeedMode, Motion};
+use nclex::program::{Line, Program};
+use nclex::state::{State, states};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Kind of motion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Kind {
+    /// G0, rapid move.
+    Rapid,
+    /// G1, feed move.
+    Linear,
+    /// G2/G3, arc (helical too).
+    Arc,
+}
+
+/// How block coordinates relate to the part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Mode {
+    /// No TCP and no tilted plane: X Y Z are machine axes. With non-zero
+    /// rotary axes the point is mapped through the machine kinematics.
+    Plain,
+    /// 3+2: X Y Z are in the G68.2 tilted plane; the tool axis is its Z.
+    Tilted,
+    /// 5 axes with TCP (G43.4/G43.5): X Y Z are the tool tip in part
+    /// coordinates; the axis comes from the rotary axes or the I J K vector.
+    Tcp,
+}
+
+/// Spindle direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Spindle {
+    /// M3.
+    Cw,
+    /// M4.
+    Ccw,
+    /// M5, and also after M2/M19/M30.
+    Stopped,
+}
+
+/// Program units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Units {
+    /// G21.
+    Mm,
+    /// G20.
+    Inch,
+}
+
+/// Cutter radius compensation. The path does not apply it: with `Left` and
+/// `Right` the pose tips are the programmed contour, not the cutter centre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum CutterComp {
+    /// G40.
+    Off,
+    /// G41.
+    Left,
+    /// G42.
+    Right,
+}
+
+/// Machine modal state in the block: what a simulator needs besides the
+/// geometry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Modal {
+    pub units: Units,
+    /// Work coordinate system: `G54` ... `G59`, `G54.1 P1` .... The offset
+    /// values are unknown to the program: blocks of different systems each
+    /// lie in their own.
+    pub wcs: String,
+    /// Tool number (T).
+    pub tool: Option<i64>,
+    /// Length offset (H).
+    pub length_offset: Option<i64>,
+    /// Spindle speed (S).
+    pub speed: Option<f64>,
+    pub spindle: Spindle,
+    pub coolant: bool,
+    pub cutter_comp: CutterComp,
+}
+
+impl Modal {
+    fn of(state: &State, wcs: &str) -> Self {
+        Self {
+            units: match state.units() {
+                modal::Units::Millimetre => Units::Mm,
+                modal::Units::Inch => Units::Inch,
+            },
+            wcs: wcs.to_string(),
+            tool: state.tool(),
+            length_offset: state.length_offset(),
+            speed: state.speed().map(|s| s.to_f64()),
+            spindle: match state.spindle() {
+                modal::Spindle::Clockwise => Spindle::Cw,
+                modal::Spindle::CounterClockwise => Spindle::Ccw,
+                modal::Spindle::Stopped => Spindle::Stopped,
+            },
+            coolant: state.coolant(),
+            cutter_comp: match state.compensation() {
+                modal::Compensation::Off => CutterComp::Off,
+                modal::Compensation::Left => CutterComp::Left,
+                modal::Compensation::Right => CutterComp::Right,
+            },
+        }
+    }
+}
+
+/// Tool position seen from the part and from the machine.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pose {
+    /// Tool tip in part coordinates.
+    pub tip: V3,
+    /// Unit tool axis vector in part coordinates, from the tip towards the spindle.
+    pub axis: V3,
+    /// Machine rotary axis angles [tilt, rotary], degrees. Rotary is not
+    /// wrapped to 0-360: full turns are kept.
+    pub rotary: [f64; 2],
+    /// Tool tip in machine coordinates at these angles. Without TCP and a
+    /// tilted plane it equals the program X Y Z.
+    pub machine: V3,
+}
+
+/// One program block, split into poses.
+#[derive(Debug, Clone)]
+pub struct Segment {
+    /// Program line index (from zero).
+    pub line: usize,
+    pub kind: Kind,
+    pub mode: Mode,
+    /// Feed in program units per minute (G95 is converted through S);
+    /// `None` for G0 and when the feed is unknown.
+    pub feed: Option<f64>,
+    pub modal: Modal,
+    /// The G68.2/G68.4 tilted plane active in the block.
+    pub frame: Option<Frame>,
+    /// Poses from the start to the end of the block (at least two).
+    pub poses: Vec<Pose>,
+}
+
+impl Segment {
+    /// Tool tip points.
+    pub fn tips(&self) -> impl Iterator<Item = V3> + '_ {
+        self.poses.iter().map(|p| p.tip)
+    }
+}
+
+/// Why a block was not built. In JSON, an object with a `reason` field. Codes
+/// in the descriptions are the defaults from [`GCode`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "reason")]
+pub enum SkipReason {
+    /// The start or end along these axes is unknown: the axis has not been set
+    /// yet or its position was lost (after a tilted plane, a machine coordinate
+    /// move, probing, a subprogram, a cycle, a coordinate transform).
+    UnknownPosition { axes: Vec<char> },
+    /// A canned cycle (`G81` ...) is not expanded.
+    CannedCycle { code: String },
+    /// An arc with neither a radius nor a centre in its plane.
+    ArcWithoutCentre,
+    /// The radius is less than half the chord by more than
+    /// `arc_radius_tolerance`; the control would raise an alarm.
+    ArcRadiusTooSmall,
+    /// The block needs `needed` poses, and `max_poses_per_segment` is `limit`.
+    TooManyPoses { needed: usize, limit: usize },
+    /// A move in machine coordinates or through a reference point (`G27`-`G30`,
+    /// `G53`); the block's axes are unknown after it.
+    MachineCoordinates { code: String },
+    /// A probing move (`G31`): where it stops is unknown.
+    Probe { code: String },
+    /// A subprogram or macro call (`M98`, `G65`; motion blocks under `G66`)
+    /// is not expanded; positions after it are unknown.
+    Subprogram { code: String },
+    /// A coordinate transform the builder does not track is active
+    /// (`G52`, `G92`, `G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`).
+    Transform { code: String },
+    /// Turning the axes to the tilted plane (`G53.1`). The turn itself is not
+    /// built; `angles` are the angles after it by inverse kinematics, `null`
+    /// if there are none within the axis limits or the plane is unknown.
+    ToolAxisControl { angles: Option<[f64; 2]> },
+    /// Offset or parameter data setting (`G10`, `G11`) is not modelled.
+    OffsetData { code: String },
+}
+
+/// A block that was not built.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Skipped {
+    pub line: usize,
+    pub reason: SkipReason,
+}
+
+/// Build result.
+#[derive(Debug, Clone, Default)]
+pub struct Toolpath {
+    pub segments: Vec<Segment>,
+    /// Blocks that could move the machine but were not built, in line order.
+    pub skipped: Vec<Skipped>,
+}
+
+/// TCP mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tcp {
+    Off,
+    Angles,
+    Vector,
+}
+
+/// An active transform the builder does not track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Active {
+    /// The rule from `gcode.transforms` with this index.
+    Rule(usize),
+    /// A tilted plane given other than by Euler angles.
+    TiltedOther,
+}
+
+/// State the builder tracks itself.
+struct Tracker {
+    tcp: Tcp,
+    frame: Option<Frame>,
+    /// Axis positions [X, Y, Z, tilt, rotary] in program coordinates;
+    /// `None` means unknown.
+    pos: [Option<f64>; 5],
+    /// Axes whose position can be lost (mentioned by the program or unknown
+    /// from the start). The others stay where they are.
+    tracked: [bool; 5],
+    vector: Option<V3>,
+    /// Last machine angles: for continuity of inverse kinematics.
+    angles: [f64; 2],
+    wcs: String,
+    /// Active transforms and their codes, for messages.
+    active: Vec<(Active, String)>,
+}
+
+impl Tracker {
+    fn forget(&mut self, axes: impl IntoIterator<Item = usize>) {
+        for k in axes {
+            if self.tracked[k] {
+                self.pos[k] = None;
+            }
+        }
+    }
+
+    fn forget_linear(&mut self) {
+        self.forget(0..3);
+    }
+
+    fn forget_all(&mut self) {
+        self.forget(0..5);
+    }
+
+    fn has(&self, a: Active) -> bool {
+        self.active.iter().any(|(b, _)| *b == a)
+    }
+}
+
+enum Outcome {
+    Segment(Box<Segment>),
+    Skip(SkipReason),
+    Nothing,
+}
+
+/// Builds the path. The settings must pass [`Settings::validate`].
+pub fn toolpath(program: &Program, settings: &Settings) -> Toolpath {
+    let m: &dyn Kinematics = &settings.machine;
+    let g = &settings.gcode;
+    let [tilt, rot] = m.letters();
+    let [x, y, z] = g.linear_axes;
+    let letters = [x, y, z, tilt, rot];
+
+    // Axes the program mentions. Turning to the plane sets the angles
+    // itself, so the rotary axes count as mentioned too.
+    let mut used = [false; 5];
+    for line in program.lines() {
+        let w = Words::of(&line);
+        for (k, a) in letters.into_iter().enumerate() {
+            used[k] |= w.get(a).is_some();
+        }
+        if w.any(&g.tilted_plane.tool_axis_control).is_some() {
+            used[3] = true;
+            used[4] = true;
+        }
+    }
+    let init = &settings.initial;
+    let pos: [Option<f64>; 5] = std::array::from_fn(|k| match init.position[k] {
+        Some(v) => Some(v),
+        None if !used[k] && init.unused_axes_zero => Some(0.0),
+        None => None,
+    });
+    let tracked: [bool; 5] = std::array::from_fn(|k| used[k] || pos[k].is_none());
+
+    let mut b = Builder {
+        m,
+        g,
+        settings,
+        arc: ArcRules {
+            centre: g.arc_centre,
+            radius: g.arc_radius,
+            absolute_centres: program.dialect().absolute_arc_centres(),
+            tol: settings.tol,
+            radius_tolerance: settings.arc_radius_tolerance,
+            min_move: settings.min_move,
+            max_points: settings.max_poses_per_segment,
+        },
+        letters,
+        t: Tracker {
+            tcp: Tcp::Off,
+            frame: None,
+            pos,
+            tracked,
+            vector: None,
+            angles: [pos[3].unwrap_or(0.0), pos[4].unwrap_or(0.0)],
+            wcs: init.wcs.clone(),
+            active: Vec::new(),
+        },
+    };
+    let mut out = Toolpath::default();
+    for (line, state) in states(program) {
+        let w = Words::of(&line);
+        match b.block(&line, &state, &w) {
+            Outcome::Segment(s) => out.segments.push(*s),
+            Outcome::Skip(reason) => out.skipped.push(Skipped {
+                line: line.index(),
+                reason,
+            }),
+            Outcome::Nothing => {}
+        }
+        if w.any(&g.program_end).is_some() {
+            break;
+        }
+    }
+    out
+}
+
+struct Builder<'a> {
+    m: &'a dyn Kinematics,
+    g: &'a GCode,
+    settings: &'a Settings,
+    arc: ArcRules,
+    letters: [char; 5],
+    t: Tracker,
+}
+
+impl Builder<'_> {
+    /// Axes mentioned in the line.
+    fn mentioned(&self, w: &Words) -> Vec<usize> {
+        (0..5)
+            .filter(|&k| w.get(self.letters[k]).is_some())
+            .collect()
+    }
+
+    /// How many pieces a turn of `turn` degrees needs (at least 1).
+    fn pieces(&self, turn: f64) -> usize {
+        if turn > 0.0 {
+            (turn / self.settings.angle_step)
+                .ceil()
+                .clamp(1.0, usize::MAX as f64) as usize
+        } else {
+            1
+        }
+    }
+
+    fn block(&mut self, line: &Line<'_>, state: &State, w: &Words) -> Outcome {
+        let m = self.m;
+        let g = self.g;
+
+        // Work coordinate system.
+        if let Some(code) = w.any(&g.work_offsets.extended) {
+            self.t.wcs = match w.get(g.work_offsets.number_word) {
+                Some(n) => format!("{code} {}{n}", g.work_offsets.number_word),
+                None => code.to_string(),
+            };
+        } else if let Some(code) = w.any(&g.work_offsets.codes) {
+            self.t.wcs = code.to_string();
+        }
+
+        // TCP.
+        if w.any(&g.tcp.angles).is_some() {
+            self.t.tcp = Tcp::Angles;
+        } else if w.any(&g.tcp.vector).is_some() {
+            self.t.tcp = Tcp::Vector;
+        } else if w.any(&g.tcp.cancel).is_some() {
+            self.t.tcp = Tcp::Off;
+        }
+
+        // Coordinate transforms the builder does not track.
+        let touched = self.update_transforms(w);
+
+        // Tilted plane.
+        let tp = &g.tilted_plane;
+        if w.any(&tp.cancel).is_some() {
+            let had = self.t.frame.is_some() || self.t.has(Active::TiltedOther);
+            self.t.frame = None;
+            self.t.active.retain(|(a, _)| *a != Active::TiltedOther);
+            if had {
+                self.t.forget_linear();
+            }
+            return Outcome::Nothing;
+        }
+        let set = w.any(&tp.set);
+        let incremental = w.any(&tp.incremental);
+        if let Some(code) = set.or(incremental) {
+            let method = w.get(tp.method_word).unwrap_or(0.0);
+            if method != 0.0 || (incremental.is_some() && self.t.has(Active::TiltedOther)) {
+                // Other definition methods are not supported; a plane inside
+                // an unknown one is unknown too.
+                self.t.frame = None;
+                if !self.t.has(Active::TiltedOther) {
+                    let label = format!("{code} {}{method}", tp.method_word);
+                    self.t.active.push((Active::TiltedOther, label));
+                }
+            } else {
+                let v = |a| w.get(a).unwrap_or(0.0);
+                let local = Frame::euler(
+                    tp.origin_words.map(v),
+                    tp.euler_order,
+                    tp.angle_words.map(v),
+                );
+                self.t.frame = Some(if incremental.is_some() && set.is_none() {
+                    self.t.frame.unwrap_or(Frame::IDENTITY).then(&local)
+                } else {
+                    local
+                });
+            }
+            self.t.forget_linear();
+            if w.any(&tp.tool_axis_control).is_some() {
+                return self.tool_axis_control();
+            }
+            return Outcome::Nothing; // the words here are plane parameters
+        }
+        if w.any(&tp.tool_axis_control).is_some() {
+            return self.tool_axis_control();
+        }
+        if touched {
+            return Outcome::Nothing;
+        }
+
+        // Service blocks nclex may treat as motion.
+        if let Some(code) = w.any(&g.subprogram_call) {
+            self.t.forget_all();
+            return Outcome::Skip(SkipReason::Subprogram {
+                code: code.to_string(),
+            });
+        }
+        if w.any(&g.dwell).is_some() {
+            return Outcome::Nothing; // the axis words here are time
+        }
+        if let Some(code) = w.any(&g.data_setting) {
+            return Outcome::Skip(SkipReason::OffsetData {
+                code: code.to_string(),
+            });
+        }
+        if let Some(code) = w.any(&g.machine_coordinates) {
+            let axes = self.mentioned(w);
+            if axes.is_empty() {
+                self.t.forget_all();
+            } else {
+                self.t.forget(axes);
+            }
+            return Outcome::Skip(SkipReason::MachineCoordinates {
+                code: code.to_string(),
+            });
+        }
+        if let Some(code) = w.any(&g.probe) {
+            let axes = self.mentioned(w);
+            self.t.forget(axes);
+            return Outcome::Skip(SkipReason::Probe {
+                code: code.to_string(),
+            });
+        }
+
+        // Tool axis vector in the block (TCP by vector).
+        let vector_start = self.t.vector;
+        if self.t.tcp == Tcp::Vector
+            && let [Some(i), Some(j), Some(k)] = g.tcp.vector_words.map(|a| w.get(a))
+        {
+            let v = [i, j, k];
+            if v.iter().all(|x| x.is_finite()) && dot(v, v) > 1e-18 {
+                self.t.vector = Some(normalize(v));
+            }
+        }
+
+        if !state.moves() {
+            return Outcome::Nothing;
+        }
+
+        // A line with no axis words (and no new vector) goes nowhere.
+        if self.mentioned(w).is_empty() && vector_start == self.t.vector {
+            return Outcome::Nothing;
+        }
+
+        if let Some((active, code)) = self.t.active.first().cloned() {
+            let (reason, lost) = match active {
+                Active::Rule(i) => {
+                    let rule = &g.transforms[i];
+                    let reason = match rule.report_as {
+                        ReportAs::Subprogram => SkipReason::Subprogram { code },
+                        ReportAs::Transform => SkipReason::Transform { code },
+                    };
+                    (reason, rule.lost)
+                }
+                Active::TiltedOther => (SkipReason::Transform { code }, LostAxes::Linear),
+            };
+            self.lose(lost);
+            return Outcome::Skip(reason);
+        }
+
+        let absolute = state.distance() == Distance::Absolute;
+        if let Some(Motion::Cycle(n)) = state.motion() {
+            // A cycle ends above the hole: X Y are known if given absolutely;
+            // Z depends on the return mode and R.
+            for k in 0..2 {
+                match w.get(self.letters[k]) {
+                    Some(v) if absolute => self.t.pos[k] = Some(v),
+                    Some(_) => self.t.forget([k]),
+                    None => {}
+                }
+            }
+            let rotary: Vec<usize> = self.mentioned(w).into_iter().filter(|&k| k >= 3).collect();
+            self.t.forget(rotary);
+            self.t.forget([2]);
+            return Outcome::Skip(SkipReason::CannedCycle {
+                code: Code::g(f64::from(n)).to_string(),
+            });
+        }
+
+        // Start and end along each axis.
+        let mut start = [0.0; 5];
+        let mut end = [0.0; 5];
+        let mut missing = Vec::new();
+        for k in 0..5 {
+            let s = self.t.pos[k];
+            let e = match w.get(self.letters[k]) {
+                Some(v) if absolute => Some(v),
+                Some(v) => s.map(|s| s + v),
+                None => s,
+            };
+            self.t.pos[k] = e;
+            match (s, e) {
+                (Some(s), Some(e)) => {
+                    start[k] = s;
+                    end[k] = e;
+                }
+                _ => missing.push(self.letters[k]),
+            }
+        }
+        if !missing.is_empty() {
+            return Outcome::Skip(SkipReason::UnknownPosition { axes: missing });
+        }
+
+        let mode = match (self.t.tcp, self.t.frame) {
+            (Tcp::Off, Some(_)) => Mode::Tilted,
+            (Tcp::Off, None) => Mode::Plain,
+            _ => Mode::Tcp,
+        };
+        let frame = self.t.frame.unwrap_or(Frame::IDENTITY);
+        let vectors = match (self.t.tcp, vector_start.or(self.t.vector), self.t.vector) {
+            (Tcp::Vector, Some(a), Some(b)) => Some((a, b)),
+            _ => None,
+        };
+        // Pose at program point `local` with program angles (b, c) at block
+        // fraction f. `prev` are the previous pose's angles, for inverse kinematics.
+        let pose = |local: V3, b: f64, c: f64, f: f64, prev: [f64; 2]| {
+            let (tip, axis, rotary) = match mode {
+                Mode::Tilted => (frame.point(local), frame.vector(Z), [b, c]),
+                Mode::Tcp => match vectors {
+                    Some((v0, v1)) => {
+                        let axis = slerp(v0, v1, f);
+                        let rotary = m.angles(axis, prev).unwrap_or(prev);
+                        (frame.point(local), axis, rotary)
+                    }
+                    None => (frame.point(local), m.tool_axis([b, c]), [b, c]),
+                },
+                Mode::Plain => (
+                    m.machine_to_part(local, [b, c]),
+                    m.tool_axis([b, c]),
+                    [b, c],
+                ),
+            };
+            let machine = match mode {
+                Mode::Plain => local,
+                _ => m.part_to_machine(tip, rotary),
+            };
+            Pose {
+                tip,
+                axis,
+                rotary,
+                machine,
+            }
+        };
+        let feed = match state.motion() {
+            Some(Motion::Rapid) => None,
+            _ => match state.feed_mode() {
+                FeedMode::PerMinute => state.feed().map(|f| f.to_f64()),
+                FeedMode::PerRevolution => state
+                    .feed()
+                    .zip(state.speed())
+                    .map(|(f, s)| f.to_f64() * s.to_f64()),
+            },
+        };
+
+        let (s3, e3) = ([start[0], start[1], start[2]], [end[0], end[1], end[2]]);
+        let (b0, b1, c0, c1) = (start[3], end[3], start[4], end[4]);
+        let mut turns = (b1 - b0).abs().max((c1 - c0).abs());
+        if let Some((v0, v1)) = vectors {
+            turns = turns.max(dot(v0, v1).clamp(-1.0, 1.0).acos().to_degrees());
+        }
+        let limit = self.settings.max_poses_per_segment;
+        let too_many = |needed: usize| Outcome::Skip(SkipReason::TooManyPoses { needed, limit });
+
+        let (kind, poses) = match state.motion() {
+            Some(Motion::Rapid) => {
+                let dogleg_rates = match self.settings.rapid {
+                    Rapid::Dogleg { rates, tcp } if mode != Mode::Tcp || tcp => Some(rates),
+                    _ => None,
+                };
+                let poses = match dogleg_rates {
+                    Some(rates) => {
+                        let p0 = pose(s3, b0, c0, 0.0, self.t.angles);
+                        let p1 = pose(e3, b1, c1, 1.0, p0.rotary);
+                        let joints = |p: &Pose| {
+                            [
+                                p.machine[0],
+                                p.machine[1],
+                                p.machine[2],
+                                p.rotary[0],
+                                p.rotary[1],
+                            ]
+                        };
+                        let (nodes, _) = dogleg(joints(&p0), joints(&p1), rates);
+                        let legs: Vec<usize> = nodes
+                            .windows(2)
+                            .map(|l| {
+                                self.pieces(
+                                    (l[1][3] - l[0][3]).abs().max((l[1][4] - l[0][4]).abs()),
+                                )
+                            })
+                            .collect();
+                        let needed = legs.iter().fold(1usize, |a, &n| a.saturating_add(n));
+                        if needed > limit {
+                            return too_many(needed);
+                        }
+                        let mut poses = vec![p0];
+                        for (leg, &n) in nodes.windows(2).zip(&legs) {
+                            for i in 1..=n {
+                                let j = lerp5(leg[0], leg[1], i as f64 / n as f64);
+                                let (machine, rotary) = ([j[0], j[1], j[2]], [j[3], j[4]]);
+                                let axis = match mode {
+                                    Mode::Tilted => frame.vector(Z),
+                                    _ => m.tool_axis(rotary),
+                                };
+                                poses.push(Pose {
+                                    tip: m.machine_to_part(machine, rotary),
+                                    axis,
+                                    rotary,
+                                    machine,
+                                });
+                            }
+                        }
+                        *poses.last_mut().expect("at least two poses") = p1;
+                        poses
+                    }
+                    None => {
+                        let n = self.pieces(turns);
+                        if n.saturating_add(1) > limit {
+                            return too_many(n.saturating_add(1));
+                        }
+                        self.straight(&pose, s3, e3, [b0, b1, c0, c1], n)
+                    }
+                };
+                (Kind::Rapid, poses)
+            }
+            Some(Motion::Linear) => {
+                let n = self.pieces(turns);
+                if n.saturating_add(1) > limit {
+                    return too_many(n.saturating_add(1));
+                }
+                (
+                    Kind::Linear,
+                    self.straight(&pose, s3, e3, [b0, b1, c0, c1], n),
+                )
+            }
+            Some(Motion::ArcClockwise) | Some(Motion::ArcCounterClockwise) => {
+                let arc = ArcMove {
+                    plane: state.plane(),
+                    clockwise: state.motion() == Some(Motion::ArcClockwise),
+                    start: s3,
+                    end: e3,
+                };
+                match arc.points(w, &self.arc) {
+                    Ok(local) => (Kind::Arc, self.along(&pose, &local, [b0, b1, c0, c1])),
+                    Err(ArcError::NoCentre) => return Outcome::Skip(SkipReason::ArcWithoutCentre),
+                    Err(ArcError::RadiusTooSmall) => {
+                        return Outcome::Skip(SkipReason::ArcRadiusTooSmall);
+                    }
+                    Err(ArcError::TooManyPoints { needed }) => return too_many(needed),
+                }
+            }
+            _ => return Outcome::Nothing,
+        };
+        self.t.angles = poses.last().expect("at least two poses").rotary;
+
+        let eps = self.settings.min_move;
+        let moved = poses.windows(2).any(|w| {
+            dist(w[0].tip, w[1].tip) > eps
+                || dist(w[0].axis, w[1].axis) > eps
+                || (w[0].rotary[0] - w[1].rotary[0]).abs() > eps
+                || (w[0].rotary[1] - w[1].rotary[1]).abs() > eps
+        });
+        if !moved {
+            return Outcome::Nothing;
+        }
+        Outcome::Segment(Box::new(Segment {
+            line: line.index(),
+            kind,
+            mode,
+            feed,
+            modal: Modal::of(state, &self.t.wcs),
+            frame: self.t.frame,
+            poses,
+        }))
+    }
+
+    /// A straight line in program coordinates in `n` pieces; when the axes turn,
+    /// the tip in part coordinates follows a curve, hence the angle subdivision.
+    fn straight(
+        &self,
+        pose: &dyn Fn(V3, f64, f64, f64, [f64; 2]) -> Pose,
+        s: V3,
+        e: V3,
+        angles: [f64; 4],
+        n: usize,
+    ) -> Vec<Pose> {
+        let local: Vec<V3> = (0..=n).map(|i| lerp3(s, e, i as f64 / n as f64)).collect();
+        self.along(pose, &local, angles)
+    }
+
+    /// Poses through program points; angles [b0, b1, c0, c1] go linearly with the point fraction.
+    fn along(
+        &self,
+        pose: &dyn Fn(V3, f64, f64, f64, [f64; 2]) -> Pose,
+        local: &[V3],
+        [b0, b1, c0, c1]: [f64; 4],
+    ) -> Vec<Pose> {
+        let last = (local.len() - 1).max(1) as f64;
+        let mut prev = self.t.angles;
+        local
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                let f = i as f64 / last;
+                let q = pose(p, b0 + (b1 - b0) * f, c0 + (c1 - c0) * f, f, prev);
+                prev = q.rotary;
+                q
+            })
+            .collect()
+    }
+
+    /// Turns the axes so the tool lies along the plane's Z.
+    fn tool_axis_control(&mut self) -> Outcome {
+        let angles = match self.t.frame {
+            Some(frame) => {
+                let near = match (self.t.pos[3], self.t.pos[4]) {
+                    (Some(b), Some(c)) => [b, c],
+                    _ => self.t.angles,
+                };
+                self.m.angles(frame.vector(Z), near)
+            }
+            None if self.t.has(Active::TiltedOther) => None,
+            None => return Outcome::Nothing, // does nothing without a plane
+        };
+        match angles {
+            Some(a) => {
+                self.t.pos[3] = Some(a[0]);
+                self.t.pos[4] = Some(a[1]);
+                self.t.angles = a;
+            }
+            None => self.t.forget([3, 4]),
+        }
+        Outcome::Skip(SkipReason::ToolAxisControl { angles })
+    }
+
+    fn lose(&mut self, lost: LostAxes) {
+        match lost {
+            LostAxes::Linear => self.t.forget_linear(),
+            LostAxes::All => self.t.forget_all(),
+        }
+    }
+
+    /// Sets and cancels the transforms from `gcode.transforms`. `true`: the
+    /// line touches them, and it is not motion.
+    fn update_transforms(&mut self, w: &Words) -> bool {
+        let mut touched = false;
+        for (i, rule) in self.g.transforms.iter().enumerate() {
+            let me = Active::Rule(i);
+            let active = self.t.has(me);
+            let cancel = |t: &mut Tracker| t.active.retain(|(a, _)| *a != me);
+            if w.any(&rule.cancel).is_some() {
+                touched = true;
+                if active {
+                    cancel(&mut self.t);
+                    self.lose(rule.lost);
+                }
+                continue;
+            }
+            let Some(code) = w.any(&rule.set) else {
+                continue;
+            };
+            touched = true;
+            let linear: Vec<f64> = self.letters[..3].iter().filter_map(|&a| w.get(a)).collect();
+            let any_axis = self.letters.iter().any(|&a| w.get(a).is_some());
+            if rule.zero_cancels && linear.iter().all(|&v| v == 0.0) {
+                if active {
+                    cancel(&mut self.t);
+                    self.lose(rule.lost);
+                }
+            } else if !rule.needs_axes || any_axis {
+                if !active {
+                    self.t.active.push((me, code.to_string()));
+                }
+                self.lose(rule.lost);
+            }
+        }
+        touched
+    }
+}
+
+fn lerp5(a: Joints, b: Joints, f: f64) -> Joints {
+    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::sub;
+    use crate::kinematics::{Machine, TableTable};
+    use crate::testutil::{close, run, run_with};
+
+    const M: TableTable = TableTable::DOOSAN_DVF_5000;
+
+    fn reasons(src: &str) -> Vec<(usize, SkipReason)> {
+        run_with(src, &Settings::default())
+            .skipped
+            .into_iter()
+            .map(|s| (s.line, s.reason))
+            .collect()
+    }
+
+    fn unknown(axes: &str) -> SkipReason {
+        SkipReason::UnknownPosition {
+            axes: axes.chars().collect(),
+        }
+    }
+
+    fn lines(segs: &[Segment]) -> Vec<usize> {
+        segs.iter().map(|s| s.line).collect()
+    }
+
+    #[test]
+    fn g68_2_line_is_not_a_move() {
+        let src = "G90G0G17\nG54B0C0\nG0B45.C90.\nG68.2X0Y50.Z-10.I180.J45.K0.\nG53.1\n\
+                   G90G0X10.Y0\nG43H1Z5.\nG1Z0F100\nG1X20.\nM30\n";
+        let segs = run(src);
+        // G0 X10 Y0: Z is unknown after G68.2, so the block is skipped.
+        assert_eq!(lines(&segs), [7, 8]);
+        assert!(segs.iter().all(|s| s.mode == Mode::Tilted));
+        // Tip at G1 X20: the frame maps (20,0,0) into part coordinates.
+        let f = Frame::euler_zxz([0.0, 50.0, -10.0], 180.0, 45.0, 0.0);
+        let last = segs[1].poses.last().unwrap();
+        assert!(close(last.tip, f.point([20.0, 0.0, 0.0])));
+        assert!(close(last.axis, f.vector(Z)));
+        assert_eq!(segs[1].frame, Some(f));
+        let r = reasons(src);
+        let at = |line: usize| r.iter().find(|x| x.0 == line).map(|x| &x.1);
+        assert!(matches!(
+            at(4),
+            Some(SkipReason::ToolAxisControl { angles: Some(_) })
+        ));
+        let xyz = SkipReason::UnknownPosition {
+            axes: vec!['X', 'Y', 'Z'],
+        };
+        assert_eq!(at(5), Some(&xyz));
+        assert_eq!(
+            at(6),
+            Some(&SkipReason::UnknownPosition { axes: vec!['Z'] })
+        );
+    }
+
+    #[test]
+    fn g53_1_turns_axes_to_the_plane() {
+        // Plane I0 J45: the tool along (0, -sin45, cos45) is B45 C270
+        // (nearer to C90 than C-90); B-45 is outside the limits.
+        let src = "G90G0G17\nG0X0Y0Z50.B45.C90.\nG68.2X0Y0Z0I0J45.K0\nG53.1\n\
+                   G0X0Y0Z10.\nG1Z0F100\nM30\n";
+        let segs = run(src);
+        let p = segs.last().unwrap().poses[0];
+        assert!(
+            (p.rotary[0] - 45.0).abs() < 1e-9 && (p.rotary[1] - 270.0).abs() < 1e-9,
+            "{:?}",
+            p.rotary
+        );
+        assert!(close(M.tool_axis(p.rotary), p.axis));
+    }
+
+    #[test]
+    fn arc_in_tilted_plane_stays_on_circle() {
+        let segs = run("G90G0G17\nG54B0C0\nG68.2X0Y0Z0I30.J60.K10.\nG0X10.Y0Z0\n\
+             G3X-10.Y0I-10.J0F100\nM30\n");
+        let f = Frame::euler_zxz([0.0; 3], 30.0, 60.0, 10.0);
+        let arc = segs.iter().find(|s| s.kind == Kind::Arc).unwrap();
+        for p in arc.tips() {
+            assert!((dist(p, f.origin) - 10.0).abs() < 1e-9);
+            assert!(dot(sub(p, f.origin), f.vector(Z)).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn tcp_interpolates_rotary_axes_linearly() {
+        let segs = run(
+            "G90G0G17\nG54\nG0X0Y0Z50.B0C0\nG43.4H1\nG1X10.Y0Z0B20.C350.F500\n\
+             G1X20.C370.\nG49\nM30\n",
+        );
+        let last = segs.last().unwrap();
+        assert_eq!(last.mode, Mode::Tcp);
+        assert_eq!(last.poses.len(), 21); // 20 deg of C at a 1 deg step
+        let mid = last.poses[10];
+        assert!(close(mid.tip, [15.0, 0.0, 0.0]));
+        assert!(close(mid.axis, M.tool_axis([20.0, 360.0])));
+    }
+
+    #[test]
+    fn plain_rotary_move_sweeps_an_arc() {
+        // Without TCP, C turns under a fixed tool: the tip in part
+        // coordinates follows a circle around the C axis.
+        let segs = run("G90G0G17\nG54\nG0X30.Y0Z0B0C0\nG1C90.F500\nM30\n");
+        let s = segs.last().unwrap();
+        assert_eq!(s.mode, Mode::Plain);
+        for p in s.tips() {
+            assert!((p[0].hypot(p[1]) - 30.0).abs() < 1e-9);
+        }
+        assert!(close(s.poses.last().unwrap().tip, [0.0, 30.0, 0.0]));
+    }
+
+    #[test]
+    fn poses_carry_angles_and_machine_coordinates() {
+        let segs = run("G90G0G17\nG54\nG0X0Y0Z50.B0C0\nG43.4H1\nG1X40.Y0Z0B25.C90.F500\nM30\n");
+        let end = *segs.last().unwrap().poses.last().unwrap();
+        assert_eq!(end.rotary, [25.0, 90.0]);
+        assert!(close(
+            end.machine,
+            M.part_to_machine([40.0, 0.0, 0.0], [25.0, 90.0])
+        ));
+        // Without TCP the machine coordinates are the program X Y Z.
+        let plain = run("G90G0G17X0Y0Z0\nG1X10.F100\nM30\n");
+        let p = plain[0].poses[1];
+        assert!(close(p.machine, [10.0, 0.0, 0.0]) && p.rotary == [0.0, 0.0]);
+    }
+
+    #[test]
+    fn g43_5_vector_gives_angles() {
+        let v = M.tool_axis([30.0, 45.0]);
+        let src = format!(
+            "G90G0G17\nG54\nG0X0Y0Z50.\nG43.5H1\nG1X10.Y0Z0I{:.9}J{:.9}K{:.9}F500\nG1X20.\nM30\n",
+            v[0], v[1], v[2]
+        );
+        let segs = run(&src);
+        let r = segs.last().unwrap().poses.last().unwrap().rotary;
+        assert!(
+            (r[0] - 30.0).abs() < 1e-6 && (r[1] - 45.0).abs() < 1e-6,
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn xy_arcs_by_radius_and_centre() {
+        let segs = run("G90G0G17X40.Y0Z0\nG3X60.Y20.I0J20.F100\nG2X80.Y40.R20.\nM30\n");
+        assert_eq!(segs.len(), 2);
+        for p in segs[1].tips() {
+            assert!((dist(p, [80.0, 20.0, 0.0]) - 20.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn incremental_moves_follow_own_positions() {
+        let segs = run("G90G0X0Y0Z0\nG91G1X10.F100\nY5.\nG90X0\nM30\n");
+        assert!(close(
+            *segs[0].tips().last().as_ref().unwrap(),
+            [10.0, 0.0, 0.0]
+        ));
+        assert!(close(segs[1].tips().last().unwrap(), [10.0, 5.0, 0.0]));
+        assert!(close(segs[2].tips().last().unwrap(), [0.0, 5.0, 0.0]));
+    }
+
+    #[test]
+    fn segments_carry_modal_state() {
+        let segs = run("G21G90G17\nT5M6\nS8000M3\nM8\nG55\nG0X0Y0Z0\nG43H5G41D5G1X10.F300\nM30\n");
+        let md = &segs.last().unwrap().modal;
+        assert_eq!(md.units, Units::Mm);
+        assert_eq!(md.wcs, "G55");
+        assert_eq!(md.tool, Some(5));
+        assert_eq!(md.length_offset, Some(5));
+        assert_eq!(md.speed, Some(8000.0));
+        assert_eq!(md.spindle, Spindle::Cw);
+        assert!(md.coolant);
+        assert_eq!(md.cutter_comp, CutterComp::Left);
+        let segs = run("G54.1P3\nG0X0Y0Z0\nG1X1.F10\nM30\n");
+        assert_eq!(segs[0].modal.wcs, "G54.1 P3");
+    }
+
+    #[test]
+    fn service_blocks_do_not_move_the_tool() {
+        // Dwell G4 X, macro argument X, G10: not motion and do not move the position.
+        let segs = run("G90G0X1.Y2.Z3.\nG4X5.\nG10L2P1X50.\nG0Y4.\nM30\n");
+        assert_eq!(lines(&segs), [3]);
+        assert!(close(segs[0].poses[0].tip, [1.0, 2.0, 3.0]));
+        assert!(close(segs[0].tips().last().unwrap(), [1.0, 4.0, 3.0]));
+    }
+
+    #[test]
+    fn subprogram_calls_are_reported_and_lose_position() {
+        let src = "G90G0X1.Y2.Z3.\nG0X2.\nM98P100\nG0X5.\nG65P9000X7.\nG0X1.Y1.Z1.\nG0X2.\nM30\n";
+        assert_eq!(
+            reasons(src),
+            [
+                (0, unknown("XYZ")),
+                (2, SkipReason::Subprogram { code: "M98".into() }),
+                (3, unknown("XYZ")),
+                (4, SkipReason::Subprogram { code: "G65".into() }),
+                (5, unknown("XYZ")),
+            ]
+        );
+        assert_eq!(lines(&run(src)), [1, 6]);
+    }
+
+    #[test]
+    fn machine_coordinate_moves_and_probing_lose_their_axes() {
+        let src = "G90G0X0Y0Z50.\nG0X1.\nG91G28Z0\nG90G0X10.\nG53G0Z0\nG0Z20.\nG0Z30.\n\
+                   G31X30.F100\nG0X0\nG0X5.\nM30\n";
+        assert_eq!(
+            reasons(src),
+            [
+                (0, unknown("XYZ")),
+                (2, SkipReason::MachineCoordinates { code: "G28".into() }),
+                (3, unknown("Z")),
+                (4, SkipReason::MachineCoordinates { code: "G53".into() }),
+                (5, unknown("Z")),
+                (7, SkipReason::Probe { code: "G31".into() }),
+                (8, unknown("X")),
+            ]
+        );
+        assert_eq!(lines(&run(src)), [1, 6, 9]);
+    }
+
+    #[test]
+    fn unsupported_transforms_skip_moves_until_cancelled() {
+        let src = "G90G0X0Y0Z0\nG0X1.\nG52X10.\nG1X5.F100\nG52X0Y0\nG0X0Y0Z0\nG0X2.\n\
+                   G68X0Y0R45.\nG1X5.\nG69\nG0X1.Y1.Z1.\nG51.1X0\nG1X2.\nG50.1\n\
+                   G0X0Y0Z0\nG0X3.\nM30\n";
+        let transform = |code: &str| SkipReason::Transform { code: code.into() };
+        assert_eq!(
+            reasons(src),
+            [
+                (0, unknown("XYZ")),
+                (3, transform("G52")),
+                (5, unknown("XYZ")),
+                (8, transform("G68")),
+                (10, unknown("XYZ")),
+                (12, transform("G51.1")),
+                (14, unknown("XYZ")),
+            ]
+        );
+        assert_eq!(lines(&run(src)), [1, 6, 15]);
+    }
+
+    #[test]
+    fn g68_2_with_p_is_not_guessed() {
+        let src = "G90G0X0Y0Z0B0C0\nG68.2P1X0Y0Z0I10.J20.K30.\nG0X1.Y1.Z1.\nG69\n\
+                   G0X2.Y2.Z2.\nG0X3.\nM30\n";
+        let r = reasons(src);
+        assert_eq!(
+            r[1],
+            (
+                2,
+                SkipReason::Transform {
+                    code: "G68.2 P1".into()
+                }
+            )
+        );
+        assert_eq!(r[2], (4, unknown("XYZ")));
+        assert_eq!(lines(&run(src)), [5]);
+    }
+
+    #[test]
+    fn modal_macro_call_skips_moves() {
+        let r = reasons("G90G0X0Y0Z0\nG66P9000\nX10.\nG67\nG0X1.Y1.Z1.\nM30\n");
+        assert_eq!(
+            r,
+            [
+                (0, unknown("XYZ")),
+                (2, SkipReason::Subprogram { code: "G66".into() }),
+                (4, unknown("XYZ")),
+            ]
+        );
+    }
+
+    #[test]
+    fn cycles_and_arcs_explain_themselves() {
+        let r = reasons(
+            "G90G0X0Y0Z10.\nG81X5.Y5.Z-2.R1.F100\nX10.\nG80\nG0Z10.\nG1X20.F100\n\
+             G2X30.Y0\nG2X40.Y0R2.\nM30\n",
+        );
+        let cycle = || SkipReason::CannedCycle { code: "G81".into() };
+        assert_eq!(
+            r,
+            [
+                (0, unknown("XYZ")),
+                (1, cycle()),
+                (2, cycle()),
+                (4, unknown("Z")),
+                (6, SkipReason::ArcWithoutCentre),
+                (7, SkipReason::ArcRadiusTooSmall),
+            ]
+        );
+    }
+
+    #[test]
+    fn after_a_cycle_xy_are_known() {
+        let segs = run("G90G0X0Y0Z10.\nG81X5.Y5.Z-2.R1.F100\nX10.\nG80\nG0Z10.\nG0Z20.\nM30\n");
+        assert_eq!(lines(&segs), [5]);
+        assert!(close(segs[0].poses[0].tip, [10.0, 5.0, 10.0]));
+    }
+
+    #[test]
+    fn dogleg_rapid_bends_at_the_shorter_axis() {
+        let mut settings = Settings::default();
+        settings.rapid = Rapid::Dogleg {
+            rates: [1000.0; 5],
+            tcp: false,
+        };
+        let tp = run_with("G90G0X0Y0Z0\nG0X10.Y4.\nG1X0F100\nM30\n", &settings);
+        let s = &tp.segments[0];
+        assert_eq!(s.kind, Kind::Rapid);
+        let tips: Vec<V3> = s.tips().collect();
+        assert_eq!(tips.len(), 3);
+        assert!(close(tips[1], [4.0, 4.0, 0.0]) && close(tips[2], [10.0, 4.0, 0.0]));
+        // G1 does not change.
+        assert_eq!(tp.segments[1].poses.len(), 2);
+    }
+
+    #[test]
+    fn dogleg_rapid_with_rotation_keeps_kinematics_consistent() {
+        let mut settings = Settings::default();
+        settings.rapid = Rapid::Dogleg {
+            rates: [10000.0, 10000.0, 10000.0, 1000.0, 1000.0],
+            tcp: false,
+        };
+        let tp = run_with("G90G0X30.Y0Z5.B0C0\nG0X0Y30.B20.C90.\nM30\n", &settings);
+        let s = &tp.segments[0];
+        let Machine::TableTable(m) = settings.machine;
+        for p in &s.poses {
+            assert!(close(m.machine_to_part(p.machine, p.rotary), p.tip));
+            assert!(close(m.tool_axis(p.rotary), p.axis));
+        }
+        let end = s.poses.last().unwrap();
+        assert_eq!(end.rotary, [20.0, 90.0]);
+        assert!(close(end.machine, [0.0, 30.0, 5.0]));
+    }
+
+    #[test]
+    fn dogleg_is_off_under_tcp_by_default() {
+        let mut settings = Settings::default();
+        settings.rapid = Rapid::Dogleg {
+            rates: [1000.0; 5],
+            tcp: false,
+        };
+        let tp = run_with("G90G0X0Y0Z0B0C0\nG43.4H1\nG0X10.Y4.\nM30\n", &settings);
+        assert_eq!(tp.segments.last().unwrap().poses.len(), 2);
+    }
+}
