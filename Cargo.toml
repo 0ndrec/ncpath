@@ -1,6 +1,6 @@
 [package]
 name = "ncpath"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "G-code → tool path (3 axes, 3+2, 5-axis TCP) with poses and kinematic metadata, as JSON for simulators"

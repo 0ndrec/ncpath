@@ -8,7 +8,7 @@ when its geometry is exact or its limits are reported as skipped blocks.
 Each milestone has a goal, the work, and exit criteria. Versions are targets,
 not dates.
 
-## Where we are: 0.1 (experimental)
+## Where we are: 0.2 (experimental)
 
 - Command-line pipeline tool for Windows, Linux and WASI; one JSON document or
   NDJSON; JSON Schemas checked by tests.
@@ -21,12 +21,15 @@ not dates.
 - Kinematic analysis: limits, pole, angle jumps, frame mismatch, dither, speeds,
   cutting time.
 - Browser demo running the WASI build with three.js.
+- No silent losses known (0.2): moves of axes the machine lacks are skipped
+  with a reason, the program end and the blocks after it are reported, and
+  turning programs are refused rather than built with milling kinematics.
 
 Known gaps: canned cycles, subprograms and coordinate transforms are skipped,
-not built; one machine type; time ignores acceleration; validated only against
-synthetic programs.
+not built; one machine type, milling only; time ignores acceleration;
+validated only against synthetic programs.
 
-## 0.2: Trust
+## 0.3: Trust
 
 Goal: evidence that what ncpath builds is right, and that it never crashes.
 
@@ -47,7 +50,7 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
 Exit criteria: corpus of at least 20 real programs passing; 24 h of fuzzing
 without a finding; release artifacts produced by CI only.
 
-## 0.3: Fewer gaps
+## 0.4: Fewer gaps
 
 Goal: build what is skipped today, where it can be built exactly.
 
@@ -67,7 +70,7 @@ Exit criteria: every new construct has golden tests from real controls;
 `summary.skipped` on the corpus drops measurably; nothing previously exact
 changes output.
 
-## 0.4: More machines
+## 0.5: More machines
 
 Goal: the common five-axis layouts.
 
@@ -85,7 +88,7 @@ Goal: the common five-axis layouts.
 Exit criteria: each kinematics passes `check` and matches documentation
 numbers for at least two real machines; presets load without warnings.
 
-## 0.5: Simulation-grade output
+## 0.6: Simulation-grade output
 
 Goal: what a simulator needs beyond geometry.
 

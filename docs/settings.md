@@ -43,7 +43,7 @@ in JSON (format 2), for example one that extends a built-in:
 { "format": 2, "name": "shop", "base": "fanuc-mill", "base_revision": 4 }
 ```
 
-`base_revision` must match the nclex release ncpath is built with (4 for fanuc-mill in nclex 0.5); nclex reports
+`base_revision` must match the nclex release ncpath is built with (4 for fanuc-mill in nclex 0.6); nclex reports
 the expected value if it does not. A relative path is resolved against the
 directory of the settings file. Codes named in `gcode` that the dialect does not
 know are added to it.
