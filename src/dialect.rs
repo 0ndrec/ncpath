@@ -2,12 +2,17 @@
 
 use crate::settings::{DialectSource, Settings};
 use nclex::dialect::{Code, Dialect};
+use nclex::modal::Plane;
 
 /// The nclex dialect named by [`Settings::dialect`], plus the codes from
 /// [`Settings::gcode`] it lacks (for example the 5-axis `G43.4` and `G68.2`
 /// in the built-in `fanuc-mill`). Codes with a fractional part cannot have
 /// modal effects in nclex, so TCP and tilted plane modes are tracked by
 /// [`toolpath`](crate::path::toolpath).
+///
+/// A turning dialect is refused: one whose default plane is ZX (nclex: "ZX on
+/// a lathe, XY on a mill") and which makes a letter of
+/// [`GCode::turning_axes`](crate::gcode::GCode::turning_axes) an axis.
 pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
     let mut d = match &settings.dialect {
         DialectSource::Builtin(name) => {
@@ -19,6 +24,21 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
             serde_json::from_str(&text).map_err(|e| format!("dialect {}: {e}", path.display()))?
         }
     };
+    let turning: Vec<char> = settings
+        .gcode
+        .turning_axes
+        .iter()
+        .copied()
+        .filter(|&c| d.is_axis(c))
+        .collect();
+    if d.default_plane() == Plane::ZX && !turning.is_empty() {
+        return Err(format!(
+            "dialect: {:?} is a turning dialect (default plane ZX, axes {turning:?}); \
+             ncpath models milling machines only (gcode.turning_axes)",
+            d.name()
+        )
+        .into());
+    }
     for code in settings.gcode.all_codes() {
         let number = format!("{}", code)[1..].parse()?;
         if d.code(code.letter, number).is_none() {
@@ -49,6 +69,20 @@ mod tests {
         s.gcode.probe = vec![GCode::g(31.5)];
         let d = dialect(&s).unwrap();
         assert!(d.code('G', "31.5".parse().unwrap()).is_some());
+    }
+
+    #[test]
+    fn turning_dialect_is_refused_unless_the_check_is_off() {
+        let mut s = Settings::default();
+        s.dialect = DialectSource::Builtin("fanuc-turn".into());
+        let e = dialect(&s).unwrap_err().to_string();
+        assert!(e.starts_with("dialect:") && e.contains("turning"), "{e}");
+        // ISO has U V W as further axes of a mill: not a lathe.
+        s.dialect = DialectSource::Builtin("generic-iso".into());
+        dialect(&s).unwrap();
+        s.dialect = DialectSource::Builtin("fanuc-turn".into());
+        s.gcode.turning_axes.clear();
+        dialect(&s).unwrap();
     }
 
     #[test]

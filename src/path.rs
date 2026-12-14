@@ -13,6 +13,7 @@ use crate::kinematics::Kinematics;
 use crate::rapid::{Joints, dogleg};
 use crate::settings::{Rapid, Settings};
 use crate::words::Words;
+use nclex::lex::TokenKind;
 use nclex::modal::{self, Distance, FeedMode, Motion};
 use nclex::program::{Line, Program};
 use nclex::state::{State, states};
@@ -195,6 +196,11 @@ pub enum SkipReason {
     ToolAxisControl { angles: Option<[f64; 2]> },
     /// Offset or parameter data setting (`G10`, `G11`) is not modelled.
     OffsetData { code: String },
+    /// A move of axes the machine model does not have: axes of the dialect
+    /// that are neither linear nor the machine's rotary axes, such as `A` on a
+    /// B/C table. The block is not built; the other axes in it end where it
+    /// says, and later blocks are built as if these axes had not moved.
+    ForeignAxis { axes: Vec<char> },
 }
 
 /// A block that was not built.
@@ -204,12 +210,56 @@ pub struct Skipped {
     pub reason: SkipReason,
 }
 
+/// The program end the build stopped at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProgramEnd {
+    pub line: usize,
+    /// The end code, for example `M30`.
+    pub code: String,
+    /// Lines with words after it, which were not read: subprogram bodies, for
+    /// example, run only when called.
+    pub blocks_after: usize,
+}
+
 /// Build result.
 #[derive(Debug, Clone, Default)]
 pub struct Toolpath {
     pub segments: Vec<Segment>,
     /// Blocks that could move the machine but were not built, in line order.
     pub skipped: Vec<Skipped>,
+    /// Where the build stopped; `None` if the program has no end code and
+    /// every line was read.
+    pub end: Option<ProgramEnd>,
+}
+
+/// Whether the line's words are not axis positions: a subprogram or macro
+/// call (its words are arguments), a dwell (time) or data setting (offsets).
+fn not_axis_words(w: &Words, g: &GCode) -> bool {
+    w.any(&g.subprogram_call).is_some()
+        || w.any(&g.dwell).is_some()
+        || w.any(&g.data_setting).is_some()
+}
+
+/// The first word of a lathe-only axis (`gcode.turning_axes`) in a block whose
+/// words are axis positions: the line index, the letter and the block. Any
+/// line counts, after the program end too: subprograms are part of the program.
+pub fn turning_word(program: &Program, g: &GCode) -> Option<(usize, char, String)> {
+    if g.turning_axes.is_empty() {
+        return None;
+    }
+    program.lines().find_map(|line| {
+        let letter = line.tokens().find_map(|t| match t.kind() {
+            TokenKind::Word { address, .. } => {
+                let a = address.to_ascii_uppercase();
+                g.turning_axes.contains(&a).then_some(a)
+            }
+            _ => None,
+        })?;
+        if not_axis_words(&Words::of(&line), g) {
+            return None;
+        }
+        Some((line.index(), letter, line.content().trim().to_string()))
+    })
 }
 
 /// TCP mode.
@@ -283,19 +333,32 @@ pub fn toolpath(program: &Program, settings: &Settings) -> Toolpath {
     let [x, y, z] = g.linear_axes;
     let letters = [x, y, z, tilt, rot];
 
-    // Axes the program mentions. Turning to the plane sets the angles
-    // itself, so the rotary axes count as mentioned too.
+    // Axes the program mentions, in the lines the build reads (up to the
+    // first program end) and not as call arguments, dwell time or offset data.
+    // Turning to the plane sets the angles itself, so the rotary axes count as
+    // mentioned too.
     let mut used = [false; 5];
     for line in program.lines() {
         let w = Words::of(&line);
-        for (k, a) in letters.into_iter().enumerate() {
-            used[k] |= w.get(a).is_some();
+        if !not_axis_words(&w, g) {
+            for (k, a) in letters.into_iter().enumerate() {
+                used[k] |= w.get(a).is_some();
+            }
         }
         if w.any(&g.tilted_plane.tool_axis_control).is_some() {
             used[3] = true;
             used[4] = true;
         }
+        if w.any(&g.program_end).is_some() {
+            break;
+        }
     }
+    // Axes of the dialect the machine model does not have.
+    let foreign: Vec<char> = program
+        .dialect()
+        .axes()
+        .filter(|a| !letters.contains(a))
+        .collect();
     let init = &settings.initial;
     let pos: [Option<f64>; 5] = std::array::from_fn(|k| match init.position[k] {
         Some(v) => Some(v),
@@ -318,6 +381,7 @@ pub fn toolpath(program: &Program, settings: &Settings) -> Toolpath {
             max_points: settings.max_poses_per_segment,
         },
         letters,
+        foreign,
         t: Tracker {
             tcp: Tcp::Off,
             frame: None,
@@ -340,7 +404,19 @@ pub fn toolpath(program: &Program, settings: &Settings) -> Toolpath {
             }),
             Outcome::Nothing => {}
         }
-        if w.any(&g.program_end).is_some() {
+        if let Some(code) = w.any(&g.program_end) {
+            let blocks_after = program
+                .lines_in(line.index() + 1..program.line_count())
+                .filter(|l| {
+                    l.tokens()
+                        .any(|t| matches!(t.kind(), TokenKind::Word { .. }))
+                })
+                .count();
+            out.end = Some(ProgramEnd {
+                line: line.index(),
+                code: code.to_string(),
+                blocks_after,
+            });
             break;
         }
     }
@@ -353,6 +429,8 @@ struct Builder<'a> {
     settings: &'a Settings,
     arc: ArcRules,
     letters: [char; 5],
+    /// Dialect axes that are not in `letters`.
+    foreign: Vec<char>,
     t: Tracker,
 }
 
@@ -499,8 +577,15 @@ impl Builder<'_> {
             return Outcome::Nothing;
         }
 
+        let foreign: Vec<char> = self
+            .foreign
+            .iter()
+            .copied()
+            .filter(|&a| w.get(a).is_some())
+            .collect();
+
         // A line with no axis words (and no new vector) goes nowhere.
-        if self.mentioned(w).is_empty() && vector_start == self.t.vector {
+        if self.mentioned(w).is_empty() && foreign.is_empty() && vector_start == self.t.vector {
             return Outcome::Nothing;
         }
 
@@ -521,6 +606,16 @@ impl Builder<'_> {
         }
 
         let absolute = state.distance() == Distance::Absolute;
+        if !foreign.is_empty() {
+            for k in 0..5 {
+                match w.get(self.letters[k]) {
+                    Some(v) if absolute => self.t.pos[k] = Some(v),
+                    Some(v) => self.t.pos[k] = self.t.pos[k].map(|p| p + v),
+                    None => {}
+                }
+            }
+            return Outcome::Skip(SkipReason::ForeignAxis { axes: foreign });
+        }
         if let Some(Motion::Cycle(n)) = state.motion() {
             // A cycle ends above the hole: X Y are known if given absolutely;
             // Z depends on the return mode and R.
@@ -1029,6 +1124,80 @@ mod tests {
         assert_eq!(lines(&segs), [3]);
         assert!(close(segs[0].poses[0].tip, [1.0, 2.0, 3.0]));
         assert!(close(segs[0].tips().last().unwrap(), [1.0, 4.0, 3.0]));
+    }
+
+    #[test]
+    fn call_arguments_and_lines_after_the_end_do_not_count_as_axes() {
+        // B and C appear only as macro arguments, in a dwell, in offset data
+        // and in a subprogram after M30: unused, so zero, and the moves build.
+        let src = "G90G0X0Y0Z10.\nG65P9000B1.C0\nG4C2.\nG10L2P1B5.\nG0X0Y0Z10.\nG1X10.F100\nM30\nO2\nG0B30.C90.\nM99\n";
+        let tp = run_with(src, &Settings::default());
+        assert_eq!(lines(&tp.segments), [5]);
+        assert!(tp.skipped.iter().all(|s| s.reason != unknown("BC")));
+    }
+
+    #[test]
+    fn the_program_end_and_unread_blocks_are_reported() {
+        let src = "G90G0X0Y0Z10.\nM30\n%\n\nO2\nG0X5.\n(comment only)\nM99\n";
+        let tp = run_with(src, &Settings::default());
+        assert_eq!(
+            tp.end,
+            Some(ProgramEnd {
+                line: 1,
+                code: "M30".into(),
+                blocks_after: 3,
+            })
+        );
+        assert_eq!(
+            run_with("G90G0X0Y0Z10.\nG0X1.\n", &Settings::default()).end,
+            None
+        );
+    }
+
+    #[test]
+    fn a_move_of_an_axis_the_machine_lacks_is_skipped_not_dropped() {
+        // A is an axis of fanuc-mill; the default machine has B and C.
+        let src = "G90G0X0Y0Z10.\nG0A90.X5.\nG0A0.\nG1X10.F100\nG91G0A5.Y1.\nG90G1Y5.\nM30\n";
+        let foreign = || SkipReason::ForeignAxis { axes: vec!['A'] };
+        assert_eq!(
+            reasons(src),
+            [
+                (0, unknown("XYZ")),
+                (1, foreign()),
+                (2, foreign()),
+                (4, foreign())
+            ]
+        );
+        // The other axes of a skipped block end where it says.
+        let segs = run(src);
+        assert_eq!(lines(&segs), [3, 5]);
+        assert!(close(segs[0].poses[0].tip, [5.0, 0.0, 10.0]));
+        assert!(close(segs[1].poses[0].tip, [10.0, 1.0, 10.0]));
+    }
+
+    #[test]
+    fn lathe_axis_words_are_found_outside_calls_and_comments() {
+        let g = GCode::default();
+        let find = |src: &str| {
+            let p =
+                Program::new(src, crate::dialect::dialect(&Settings::default()).unwrap()).unwrap();
+            turning_word(&p, &g).map(|(line, c, _)| (line, c))
+        };
+        assert_eq!(
+            find("G0X1.\n(U0 W0)\nG65P9000U1.W2.\nG4U1.\nG10L2P1W3.\nM30\n"),
+            None
+        );
+        assert_eq!(find("G0X1.\nG28U0\n"), Some((1, 'U')));
+        // A subprogram after the end is part of the program.
+        assert_eq!(find("G0X1.\nM30\nO2\nG0W#1\nM99\n"), Some((3, 'W')));
+        let mut off = GCode::default();
+        off.turning_axes.clear();
+        let p = Program::new(
+            "G28U0\n",
+            crate::dialect::dialect(&Settings::default()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(turning_word(&p, &off), None);
     }
 
     #[test]

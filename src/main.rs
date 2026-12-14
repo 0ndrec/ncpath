@@ -41,7 +41,7 @@ mod words;
 use analysis::analyze;
 use dialect::dialect;
 use json::{Parts, SchemaKind, schema};
-use path::toolpath;
+use path::{Toolpath, toolpath, turning_word};
 use settings::{DialectSource, Settings};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -166,6 +166,20 @@ fn load_settings(path: Option<&str>) -> Result<Settings, String> {
     Ok(settings)
 }
 
+/// The tool path of `program`; a turning program is an error, not a path
+/// built with milling kinematics.
+fn build(program: &nclex::program::Program, settings: &Settings) -> Result<Toolpath, Error> {
+    if let Some((line, letter, block)) = turning_word(program, &settings.gcode) {
+        return Err(format!(
+            "line {} ({block:?}): {letter} is a lathe axis (gcode.turning_axes): this looks like \
+             a turning program, and ncpath models milling machines only",
+            line + 1
+        )
+        .into());
+    }
+    Ok(toolpath(program, settings))
+}
+
 fn run(a: &Args, out: &mut dyn Write) -> Result<(), Error> {
     if let Some(kind) = a.print_schema {
         serde_json::to_writer_pretty(&mut *out, &schema(kind))?;
@@ -188,7 +202,7 @@ fn run(a: &Args, out: &mut dyn Write) -> Result<(), Error> {
         Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
     };
     let program = nclex::program::Program::new(src, dialect(&settings)?)?;
-    let tp = toolpath(&program, &settings);
+    let tp = build(&program, &settings)?;
     let analysis = analyze(&tp.segments, &settings);
     let parts = Parts {
         program: &program,
@@ -310,7 +324,7 @@ pub(crate) mod testutil {
     ) -> Result<Document, Error> {
         settings.validate()?;
         let program = Program::new(source, dialect(settings)?)?;
-        let tp = toolpath(&program, settings);
+        let tp = crate::build(&program, settings)?;
         let analysis = analyze(&tp.segments, settings);
         Ok(Parts {
             program: &program,

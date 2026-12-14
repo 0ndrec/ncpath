@@ -76,6 +76,7 @@ Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
 | `machine_coordinates` | `G27 G28 G29 G30 G53` | moves outside the work system; the axes mentioned are lost |
 | `probe` | `G31` | probing; the axes mentioned are lost |
 | `transforms` | see below | coordinate transforms ncpath does not model |
+| `turning_axes` | `["U","W"]` | lathe-only axis letters: a program that moves one, or a turning dialect (default plane ZX) with one as an axis, is refused. Empty turns the check off, for a mill with such axes |
 
 ### `gcode.transforms`
 

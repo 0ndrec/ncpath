@@ -105,7 +105,8 @@ pub struct GCode {
     pub tcp: TcpCodes,
     pub tilted_plane: TiltedPlaneCodes,
     pub work_offsets: WorkOffsetCodes,
-    /// Program end: no lines are read after it.
+    /// Program end: no lines are read after it. Where the program ended and
+    /// how many lines follow is in `summary.program_end`.
     pub program_end: Vec<Code>,
     /// Subprogram or macro call: not expanded; positions after it are unknown.
     pub subprogram_call: Vec<Code>,
@@ -120,6 +121,11 @@ pub struct GCode {
     /// Coordinate transforms the builder does not track: while any of them is
     /// active, motion blocks are skipped.
     pub transforms: Vec<TransformRule>,
+    /// Axis letters only a lathe has (Fanuc: `U` and `W`, the incremental X
+    /// and Z). ncpath models milling machines: a dialect that makes one of
+    /// them an axis is refused, and so is a program with one of them in a
+    /// block that is not a call, a dwell or data setting. Empty: no check.
+    pub turning_axes: Vec<char>,
 }
 
 /// Tool centre point control (TCP).
@@ -246,6 +252,7 @@ impl Default for GCode {
                     ..rule(&[g(66.0), g(66.1)], &[g(67.0)], LostAxes::All)
                 },
             ],
+            turning_axes: vec!['U', 'W'],
         }
     }
 }
@@ -362,6 +369,14 @@ impl GCode {
             letter("tilted_plane.origin_words", c)?;
         }
         letter("work_offsets.number_word", self.work_offsets.number_word)?;
+        for &c in &self.turning_axes {
+            letter("turning_axes", c)?;
+            if axes.contains(&c) {
+                return Err(format!(
+                    "turning_axes: '{c}' is an axis of the machine in these settings"
+                ));
+            }
+        }
         for &c in &self.tilted_plane.euler_order {
             if !['X', 'Y', 'Z'].contains(&c) {
                 return Err(format!(
@@ -415,5 +430,18 @@ mod tests {
         let mut g2 = GCode::default();
         g2.tilted_plane.euler_order = ['Z', 'Q', 'Z'];
         assert!(g2.validate(['B', 'C']).is_err());
+        let mut g3 = GCode::default();
+        g3.turning_axes = vec!['U', 'C'];
+        assert!(
+            g3.validate(['B', 'C'])
+                .unwrap_err()
+                .starts_with("turning_axes")
+        );
+        g3.turning_axes = vec!['u'];
+        assert!(
+            g3.validate(['B', 'C'])
+                .unwrap_err()
+                .starts_with("turning_axes")
+        );
     }
 }

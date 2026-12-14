@@ -45,6 +45,7 @@ move is skipped: the one that brings the axis back to a known place.
 | `Transform` | `code` | motion while a transform ncpath does not model is active (`G52`, `G92`, `G68`, `G51`, `G51.1`, `G12.1`, or a tilted plane given other than by Euler angles) | the path under it is not drawn |
 | `ToolAxisControl` | `angles` | `G53.1` turns the rotary axes to the plane; the turn itself is not drawn | informational: `angles` are the resulting `[tilt, rotary]`, or `null` if unreachable |
 | `OffsetData` | `code` | `G10` / `G11` data setting | offsets written by the program are not applied |
+| `ForeignAxis` | `axes` | a move of an axis of the dialect the machine model does not have (`A` on a B/C table) | the block is not drawn; the other axes in it end where it says, later blocks are built as if these axes had not moved. Use a machine model with these axes, or accept the gap |
 
 ## Things that are not skipped, but worth knowing
 
@@ -52,6 +53,14 @@ move is skipped: the one that brings the axis back to a known place.
   applied: the tip is the programmed contour.
 - **Work offsets** are not known to ncpath: blocks in G55 lie in G55's own
   coordinates. `modal.wcs` tells which system a block is in.
-- **Program end** (`M30`, `M2`, `M99` by default) stops reading; lines after it
-  are ignored.
+- **Program end** (`M30`, `M2`, `M99` by default) stops reading.
+  `summary.program_end` says where, and how many lines with words follow it
+  unread: subprogram bodies after `M30` run only when called, and calls are
+  not expanded yet.
+- **Turning programs are refused**, not skipped: a block with a lathe axis
+  word (`gcode.turning_axes`, `U` and `W` by default) outside a call, a dwell
+  or data setting ends the run with exit code 1, and so does a turning dialect
+  (default plane ZX with these letters as axes). ncpath models milling
+  machines; a lathe program read as a mill program would give a path that
+  looks right and is not.
 - **Blocks without movement** (every pose within `min_move`) are not output.

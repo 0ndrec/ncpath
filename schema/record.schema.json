@@ -616,7 +616,7 @@
           }
         },
         "program_end": {
-          "description": "Program end: no lines are read after it.",
+          "description": "Program end: no lines are read after it. Where the program ended and\nhow many lines follow is in `summary.program_end`.",
           "type": "array",
           "default": [
             "M30",
@@ -783,6 +783,19 @@
           ],
           "items": {
             "$ref": "#/$defs/TransformRule"
+          }
+        },
+        "turning_axes": {
+          "description": "Axis letters only a lathe has (Fanuc: `U` and `W`, the incremental X\nand Z). ncpath models milling machines: a dialect that makes one of\nthem an axis is refused, and so is a program with one of them in a\nblock that is not a call, a dwell or data setting. Empty: no check.",
+          "type": "array",
+          "default": [
+            "U",
+            "W"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
           }
         },
         "work_offsets": {
@@ -1087,6 +1100,32 @@
       "required": [
         "value",
         "line"
+      ]
+    },
+    "ProgramEnd": {
+      "description": "The program end the build stopped at.",
+      "type": "object",
+      "properties": {
+        "blocks_after": {
+          "description": "Lines with words after it, which were not read: subprogram bodies, for\nexample, run only when called.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "code": {
+          "description": "The end code, for example `M30`.",
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "line",
+        "code",
+        "blocks_after"
       ]
     },
     "Rapid": {
@@ -1514,6 +1553,10 @@
                 "zero_cancels": false
               }
             ],
+            "turning_axes": [
+              "U",
+              "W"
+            ],
             "work_offsets": {
               "codes": [
                 "G54",
@@ -1838,6 +1881,28 @@
             "reason",
             "code"
           ]
+        },
+        {
+          "description": "A move of axes the machine model does not have: axes of the dialect\nthat are neither linear nor the machine's rotary axes, such as `A` on a\nB/C table. The block is not built; the other axes in it end where it\nsays, and later blocks are built as if these axes had not moved.",
+          "type": "object",
+          "properties": {
+            "axes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 1,
+                "minLength": 1
+              }
+            },
+            "reason": {
+              "type": "string",
+              "const": "ForeignAxis"
+            }
+          },
+          "required": [
+            "reason",
+            "axes"
+          ]
         }
       ],
       "required": [
@@ -1950,6 +2015,17 @@
           "type": "integer",
           "format": "uint",
           "minimum": 0
+        },
+        "program_end": {
+          "description": "The program end where reading stopped, and how many lines with words\nfollow it unread; `null` if the program has no end code.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProgramEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "rapid_length": {
           "type": "number",

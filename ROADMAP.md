@@ -15,7 +15,7 @@ not dates.
 - 3 axes (G0/G1/G2/G3, helical arcs, planes), 3+2 (G68.2/G68.4/G53.1 with
   Euler angles), 5-axis TCP (G43.4 angles, G43.5 vector).
 - Table-table kinematics with a property-test suite; dogleg rapids.
-- Own position tracking with 11 explicit skip reasons.
+- Own position tracking with 12 explicit skip reasons.
 - Every code, letter and threshold configurable; nclex dialect selectable or
   loaded from a file.
 - Kinematic analysis: limits, pole, angle jumps, frame mismatch, dither, speeds,

@@ -16,7 +16,7 @@
 
 use crate::analysis::{Analysis, Issue};
 use crate::geom::{Frame, V3};
-use crate::path::{Kind, Modal, Mode, Pose, Segment, SkipReason, Toolpath};
+use crate::path::{Kind, Modal, Mode, Pose, ProgramEnd, Segment, SkipReason, Toolpath};
 use crate::settings::Settings;
 use nclex::program::Program;
 use schemars::{JsonSchema, Schema, schema_for};
@@ -26,7 +26,7 @@ use std::io::{self, Write};
 /// The value of the `format` field.
 pub const FORMAT: &str = "ncpath";
 /// Schema version. Grows with incompatible changes.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The whole result as one document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -118,6 +118,9 @@ pub struct Summary {
     pub max_linear_speed: [Peak; 3],
     /// Tool tip bounding box in part coordinates; `null` if there are no blocks.
     pub bounds: Option<Bounds>,
+    /// The program end where reading stopped, and how many lines with words
+    /// follow it unread; `null` if the program has no end code.
+    pub program_end: Option<ProgramEnd>,
 }
 
 /// The largest value and the line where it occurs.
@@ -249,6 +252,7 @@ impl Parts<'_> {
                     min: r3(b.min),
                     max: r3(b.max),
                 }),
+                program_end: self.toolpath.end.clone(),
             },
         }
     }

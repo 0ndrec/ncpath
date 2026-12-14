@@ -404,6 +404,10 @@ function renderPanels() {
     [`${letters[0]} used`, s.tilt_used ? `${fmt(s.tilt_used[0], 1)} .. ${fmt(s.tilt_used[1], 1)} deg` : '-'],
     [`${letters[1]} travel`, `${fmt(s.rotary_travel, 1)} deg`],
     ['bounds', s.bounds ? `${s.bounds.min.map((v) => fmt(v, 1)).join(', ')} / ${s.bounds.max.map((v) => fmt(v, 1)).join(', ')}` : '-'],
+    // Older documents (format 1) have no program_end.
+    ['program end', s.program_end
+      ? `${s.program_end.code}, line ${s.program_end.line + 1}${s.program_end.blocks_after ? `; ${s.program_end.blocks_after} blocks after it not read` : ''}`
+      : (s.program_end === null ? 'none: every line read' : '-')],
   ];
   ui.summary.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
 

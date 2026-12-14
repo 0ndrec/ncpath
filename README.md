@@ -53,7 +53,7 @@ Only JSON goes to stdout; errors go to stderr. Exit codes: 0 done, 1 error,
 
 ```jsonc
 {
-  "format": "ncpath", "version": 1,
+  "format": "ncpath", "version": 2,
   "summary":  { "segments": 15, "skipped": 3, "cutting_time": 0.63, ... },
   "findings": [ { "line": 17, "kind": "Pole", "text": "..." } ],
   "skipped":  [ { "line": 20, "reason": "UnknownPosition", "axes": ["X", "Y", "Z"] } ],

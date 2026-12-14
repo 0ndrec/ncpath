@@ -111,6 +111,28 @@ fn dialect_file_path_is_relative_to_settings() {
 }
 
 #[test]
+fn turning_programs_and_dialects_exit_with_1() {
+    let dir = temp_dir("turning");
+    let program = dir.join("lathe.nc");
+    std::fs::write(&program, "G28 U0\nG0 X50. Z2.\nG1 Z-10. F0.2\nM30\n").unwrap();
+    let out = ncpath(&[program.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("line 1") && err.contains("turning program"),
+        "{err}"
+    );
+
+    let settings = dir.join("turn.json");
+    std::fs::write(&settings, r#"{"dialect":{"builtin":"fanuc-turn"}}"#).unwrap();
+    let out = ncpath(&["-s", settings.to_str().unwrap(), SAMPLE]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("turning dialect"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn invalid_settings_exit_with_1() {
     let dir = temp_dir("invalid");
     for (name, text) in [

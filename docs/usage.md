@@ -26,7 +26,7 @@ and writes JSON. Only JSON goes to stdout; messages go to stderr.
 | code | meaning | stdout |
 |---|---|---|
 | 0 | done | the JSON |
-| 1 | error: unreadable file, invalid settings, a program nclex cannot parse, write failure | empty |
+| 1 | error: unreadable file, invalid settings, a program nclex cannot parse, a turning program or dialect, write failure | empty |
 | 2 | bad arguments | empty |
 
 A program with skipped blocks still exits with 0: skipped blocks are part of

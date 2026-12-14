@@ -5,7 +5,7 @@ one record per line). Both carry the same data. The JSON Schemas are in
 [`schema/`](../schema) and printed by `ncpath --print-schema <kind>`; tests
 check that the committed files match the binary and that the output validates.
 
-Current format: `"format": "ncpath"`, `"version": 1`. The version grows with
+Current format: `"format": "ncpath"`, `"version": 2`. The version grows with
 any incompatible change; a consumer should check both fields.
 
 ## Conventions
@@ -32,7 +32,7 @@ equal the program X Y Z.
 ```jsonc
 {
   "format": "ncpath",
-  "version": 1,
+  "version": 2,
   "generator": "ncpath 0.1.0",
   "stride": { "tip": 3, "axis": 3, "machine": 3, "rotary": 2 },
   "settings": { /* the complete effective settings */ },
@@ -56,6 +56,7 @@ equal the program X Y Z.
 | `max_rotary_speed` | `[tilt, rotary]`, each `{ "value", "line" }` or `null` |
 | `max_linear_speed` | `[x, y, z]`, each `{ "value", "line" }` or `null` |
 | `bounds` | `{ "min": [x,y,z], "max": [x,y,z] }` of the tip in part coordinates, or `null` |
+| `program_end` | `{ "line", "code", "blocks_after" }`: the program end where reading stopped and how many lines with words follow it unread (subprogram bodies, for example); `null` if the program has no end code |
 
 ### `segments`
 
@@ -109,7 +110,7 @@ Blocks that could have moved the machine but were not built. Each has `line`,
 ## NDJSON
 
 ```
-{"type":"header","format":"ncpath","version":1,"generator":"…","stride":{…},"settings":{…},"summary":{…}}
+{"type":"header","format":"ncpath","version":2,"generator":"…","stride":{…},"settings":{…},"summary":{…}}
 {"type":"finding","line":17,"kind":"Pole",…}
 {"type":"skipped","line":20,"block":"G0 X10. Y0 Z20.","reason":"UnknownPosition","axes":["X","Y","Z"]}
 {"type":"segment","line":9,"block":"G43 H1 Z5.",…}
