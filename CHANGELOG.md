@@ -35,6 +35,9 @@ Output format version 3: consumers that match exhaustively must be updated.
   makes the shift unknown, and absolute moves along it are skipped with the
   new reason `UnknownShift`. Settings `gcode.shifts`; `G52` and `G92` leave
   `gcode.transforms`.
+- Demo: the *Fixture* example (`G52`, nested `M98` with `L`, `G92`), colour by
+  subprogram call and by work shift, and the call lines and shift in the HUD.
+  The legend sits under the HUD lines and no longer covers them.
 - A call that is not expanded says why: `Subprogram` skips have `why`
   (`NotFound`, `MacroStatements`, `Recursive`, `TooManyLines` and the rest).
 

@@ -7,6 +7,18 @@ const COLORS = {
   kind: { Rapid: 0xf59e0b, Linear: 0x38bdf8, Arc: 0xa78bfa },
   mode: { Plain: 0x94a3b8, Tilted: 0x34d399, Tcp: 0xf472b6 },
 };
+// What a segment is coloured by. `call` and `shift` take their colours from
+// the values in the document, in the order they first appear.
+const COLOR_BY = {
+  kind: (s) => s.kind,
+  mode: (s) => s.mode,
+  // The innermost call: the blocks of one subprogram body share a colour.
+  call: (s) => (s.calls ? `called at line ${s.calls[s.calls.length - 1] + 1}` : 'main program'),
+  shift: (s) => (s.modal?.shift ? `shift ${s.modal.shift.slice(0, 3).map((v) => (v == null ? '?' : fmt(v, 1))).join(' ')}${s.modal.shift.slice(3).some((v) => v !== 0) ? ' (rotary too)' : ''}` : 'no shift'),
+};
+const HUES = [0x38bdf8, 0xa78bfa, 0x34d399, 0xf472b6, 0xf59e0b, 0xf87171, 0x2dd4bf, 0xfacc15];
+const NONE = { call: 'main program', shift: 'no shift' };
+const LEGEND_MAX = 8;
 // Tool and axis whisker sizes are fractions of the path size.
 const AXIS_FRACTION = 0.06;
 const TOOL_FRACTION = 0.18;
@@ -262,7 +274,8 @@ function buildScene() {
   grid.position.z = 0;
   if (!doc) return;
   const space = coords();
-  const palette = COLORS[ui.color.value];
+  const palette = currentPalette();
+  const key = COLOR_BY[ui.color.value];
 
   const box = new THREE.Box3();
   for (const s of doc.segments) {
@@ -289,7 +302,7 @@ function buildScene() {
   doc.segments.forEach((s, seg) => {
     const pts = s[space];
     const n = pts.length / 3;
-    color.setHex(palette[s[ui.color.value]] ?? 0xffffff);
+    color.setHex(palette[key(s)] ?? 0xffffff);
     const dim = s.kind === 'Rapid' ? 0.75 : 1;
     for (let i = 0; i < n; i++) {
       poses.push({ seg, i });
@@ -379,11 +392,26 @@ function fitCamera() {
   camera.updateProjectionMatrix();
 }
 
+/** Colours by value of the current `colour` choice. */
+function currentPalette() {
+  const by = ui.color.value;
+  if (COLORS[by]) return COLORS[by];
+  const palette = {};
+  let n = 0;
+  for (const s of doc?.segments ?? []) {
+    const k = COLOR_BY[by](s);
+    if (!(k in palette)) palette[k] = k === NONE[by] ? 0x64748b : HUES[n++ % HUES.length];
+  }
+  return palette;
+}
+
 function renderLegend() {
-  const palette = COLORS[ui.color.value];
-  ui.legend.innerHTML = Object.entries(palette)
-    .map(([k, c]) => `<span><i style="background:#${c.toString(16).padStart(6, '0')}"></i>${k}</span>`)
-    .join('');
+  const entries = Object.entries(currentPalette());
+  const more = entries.length - LEGEND_MAX;
+  ui.legend.innerHTML = entries
+    .slice(0, LEGEND_MAX)
+    .map(([k, c]) => `<span><i style="background:#${c.toString(16).padStart(6, '0')}"></i>${esc(k)}</span>`)
+    .join('') + (more > 0 ? `<span>and ${more} more (colours repeat)</span>` : '');
 }
 
 // ---------------------------------------------------------------- panels
@@ -460,8 +488,12 @@ for (const list of [ui.diagnostics, ui.findings, ui.skipped]) {
     const li = e.target.closest('li[data-line]');
     if (!li) return;
     const line = Number(li.dataset.line);
-    const k = poses.findIndex((p) => doc.segments[p.seg].line >= line);
-    if (k >= 0) seek(k);
+    // Segments run in call order, not line order: the block itself first,
+    // then the next block of the main program, then any later line.
+    const at = (test) => poses.findIndex((p) => test(doc.segments[p.seg]));
+    const k = [at((s) => s.line === line), at((s) => !s.calls && s.line >= line), at((s) => s.line >= line)]
+      .find((i) => i >= 0);
+    if (k !== undefined) seek(k);
   });
 }
 

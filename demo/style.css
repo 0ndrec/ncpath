@@ -132,11 +132,10 @@ footer { margin-top: 16px; color: var(--dim); font-size: 12px; }
 #hud-state { color: var(--dim); margin-top: 2px; font-variant-numeric: tabular-nums; }
 
 #legend {
-  position: absolute;
-  top: 10px;
-  right: 12px;
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  gap: 4px 12px;
   color: var(--dim);
 }
 #legend i {

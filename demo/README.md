@@ -2,8 +2,9 @@
 
 A small three.js page that runs **ncpath compiled to WebAssembly (WASI)** in
 the browser and shows its output: the tool path, the tool and its axis, tilted
-planes, findings and skipped blocks. Nothing is mocked: the page calls the same
-binary as the command line, through a minimal WASI host in [`wasi.js`](wasi.js).
+planes, diagnostics, findings and skipped blocks. Nothing is mocked: the page
+calls the same binary as the command line, through a minimal WASI host in
+[`wasi.js`](wasi.js).
 
 ## Run
 
@@ -27,9 +28,15 @@ access the first time.
   (Ctrl+Enter). Errors from ncpath (bad settings, a missing file) show as they
   would on the command line.
 - Play, pause and scrub the program pose by pose; the HUD shows the block, mode,
-  feed, rotary angles and tip position.
-- Colour by motion kind or by mode (Plain, Tilted, Tcp); switch between part
-  coordinates, machine coordinates and **table motion**.
+  feed, rotary angles and tip position, the lines of the subprogram calls the
+  block runs inside, and the work shift (`G52`, `G92`) it is drawn with.
+- Colour by motion kind, by mode (Plain, Tilted, Tcp), by **subprogram call**
+  (the blocks of one called body share a colour, the main program is grey) or
+  by **work shift**; switch between part coordinates, machine coordinates and
+  **table motion**.
+- The *Fixture* example cuts four parts placed by `G52`, each by `M98 P100`,
+  which calls `M98 P200 L3` for three slots stepped in `G91`, and a circle
+  around a `G92` origin.
 - **Table motion** builds the table-table machine from the `machine` settings:
   a static base with the tilt bearings, a cradle turning about the tilt axis
   and the rotary table on it, with the stock and the path on the table. During
@@ -41,7 +48,9 @@ access the first time.
   status line, with a warning if it is larger than rounding. The view is
   offered only for `TableTable` machines; the base, cradle and stock are
   illustrative shapes sized to the program, not the real machine.
-- Click a finding or a skipped block to jump to that place in the program.
+- Click a diagnostic, a finding or a skipped block to jump to that place in the
+  program. The summary counts the subprogram calls expanded and nclex's
+  diagnostics by severity.
 - Drop a `.nc` file to run it, or an ncpath `.json` / `.ndjson` file to view
   output produced elsewhere.
 

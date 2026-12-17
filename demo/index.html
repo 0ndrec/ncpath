@@ -27,6 +27,7 @@
           <option value="mixed">Mixed: 3 axes, 3+2, 5-axis TCP</option>
           <option value="helix-pocket">Helix pocket: 3 axes, arcs, cycle</option>
           <option value="five-axis-ring">Five-axis ring: G43.4 TCP</option>
+          <option value="fixture">Fixture: G52, M98 subprograms, G92</option>
         </select>
         <button id="run" title="Run ncpath (Ctrl+Enter)">Run</button>
       </div>
@@ -72,8 +73,8 @@
     <div id="hud">
       <div id="hud-line" class="mono"></div>
       <div id="hud-state"></div>
+      <div id="legend"></div>
     </div>
-    <div id="legend"></div>
     <div id="controls">
       <button id="play" title="Play / pause (Space)">&#9654;</button>
       <input id="scrub" type="range" min="0" max="0" value="0" title="Pose">
@@ -81,6 +82,8 @@
       <select id="color" title="Colour by">
         <option value="kind">colour: kind</option>
         <option value="mode">colour: mode</option>
+        <option value="call">colour: subprogram call</option>
+        <option value="shift">colour: work shift</option>
       </select>
       <select id="space" title="Coordinates">
         <option value="tip">part coordinates</option>
