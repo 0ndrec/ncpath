@@ -139,22 +139,23 @@ pub struct GCode {
     pub turning_axes: Vec<char>,
 }
 
-/// Shifts of the work coordinates (Haas: "a global work coordinate shift").
-/// They move every work system (`G54`...) alike and stay when another is
-/// selected; no axis moves when one is set. Where the documented readings of a
-/// block differ, the shift of the axis becomes unknown and moves along it are
-/// skipped (`UnknownShift`), never guessed.
+/// Shifts of the work coordinates. They move every work system (`G54`...)
+/// alike and stay when another is selected; no axis moves when one is set.
+/// From FANUC's descriptions of the 0i-F (B-64602EN, 5.18.3 and 5.19) and
+/// Haas's pages for `G52` and `G92`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ShiftCodes {
-    /// Local shift (`G52 X10.`): the shift of each axis named. Zero on all
-    /// axes cancels it.
+    /// Local shift (`G52 X10.`): each axis named gets the value as its shift,
+    /// in `G91` too; the others keep theirs. `G52 X0` cancels it on X.
     pub local: Vec<Code>,
-    /// Preset (`G92 X10.`): the current position becomes the one given, and
-    /// the local shift of each axis named is cancelled. A block without axis
-    /// words (`G92 S3000`, a speed limit) shifts nothing.
+    /// Preset (`G92 X10.`): the tool, where it is, gets the position given,
+    /// and the local shift of each axis named is cancelled; the others keep
+    /// theirs. A block without axis words (`G92 S3000`, a speed limit) shifts
+    /// nothing.
     pub preset: Vec<Code>,
-    /// Cancels the preset of the axes named, all if none (`G92.1`).
+    /// Preset of the work system (`G92.1 X0`): the axes named lose every
+    /// shift, local and preset; the others are not touched.
     pub preset_cancel: Vec<Code>,
 }
 

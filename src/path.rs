@@ -211,9 +211,8 @@ pub enum SkipReason {
     /// A subprogram or macro call (`M98`, `G65`; motion blocks under `G66`)
     /// that is not expanded, and why; positions after it are unknown.
     Subprogram { code: String, why: NotExpanded },
-    /// The work coordinate shift (`G52`, `G92`) along these axes is unknown:
-    /// `code` set it where its documented readings differ, or where the
-    /// position was unknown.
+    /// The work coordinate shift along these axes is unknown: `code` (`G92`)
+    /// set it where the position was unknown.
     UnknownShift { code: String, axes: Vec<char> },
     /// A coordinate transform the builder does not track is active
     /// (`G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`), or a shift (`G52`,
@@ -567,7 +566,7 @@ impl Builder<'_> {
         }
 
         // Work coordinate shifts.
-        if self.shifts(w, state) {
+        if self.shifts(w) {
             return Outcome::Nothing;
         }
 
@@ -1048,59 +1047,41 @@ impl Builder<'_> {
 
     /// Sets and cancels the work coordinate shifts of `gcode.shifts`. `true`:
     /// the line is a shift, and it is not motion.
-    fn shifts(&mut self, w: &Words, state: &State) -> bool {
+    fn shifts(&mut self, w: &Words) -> bool {
         let sh = &self.g.shifts;
         let named: [Option<f64>; 5] = self.letters.map(|a| w.get(a));
-        let zero = |v: Option<f64>| v == Some(0.0);
         if let Some(code) = w.any(&sh.local) {
+            // Each axis named gets the value as its shift, in G91 too; the
+            // others keep theirs.
             let code = code.to_string();
-            // In G91 the words could be added to the shift instead: the same
-            // only where the shift is zero.
-            let incremental = state.distance() == Distance::Incremental;
-            for k in 0..5 {
-                let local = match named[k] {
-                    Some(v) if !incremental || zero(self.t.local[k]) => Some(v),
-                    // An axis not named keeps its shift or loses it: the
-                    // same only where it is zero.
-                    None if zero(self.t.local[k]) => continue,
-                    _ => None,
-                };
-                let preset = self.t.preset[k];
-                self.t.reshift(k, local, preset, &code);
+            for (k, v) in named.into_iter().enumerate() {
+                if let Some(v) = v {
+                    let preset = self.t.preset[k];
+                    self.t.reshift(k, Some(v), preset, &code);
+                }
             }
             return true;
         }
         if let Some(code) = w.any(&sh.preset) {
-            if named.iter().all(Option::is_none) {
-                return true; // a speed limit (G92 S), no shift
-            }
+            // The tool, where it is, gets the position given, and the local
+            // shift of the axis is cancelled; the axes not named keep theirs.
+            // Without axis words (G92 S, a speed limit) nothing is shifted.
             let code = code.to_string();
-            for k in 0..5 {
-                match named[k] {
-                    // The tool, where it is, gets the position `v`.
-                    Some(v) => {
-                        let preset = self.t.pos[k].map(|p| p - v);
-                        self.t.reshift(k, Some(0.0), preset, &code);
-                    }
-                    // Haas's pages differ on whether a local shift of an axis
-                    // not named is cancelled.
-                    None if !zero(self.t.local[k]) => {
-                        let preset = self.t.preset[k];
-                        self.t.reshift(k, None, preset, &code);
-                    }
-                    None => {}
+            for (k, v) in named.into_iter().enumerate() {
+                if let Some(v) = v {
+                    let preset = self.t.pos[k].map(|p| p - v);
+                    self.t.reshift(k, Some(0.0), preset, &code);
                 }
             }
             return true;
         }
         if let Some(code) = w.any(&sh.preset_cancel) {
+            // FANUC B-64602EN 5.19: the axes named lose every shift, local
+            // and preset; the others are not touched.
             let code = code.to_string();
-            let all = named.iter().all(Option::is_none);
-            for k in 0..5 {
-                if all || named[k].is_some() {
-                    // Whether it cancels a local shift too is not known.
-                    let local = zero(self.t.local[k]).then_some(0.0);
-                    self.t.reshift(k, local, Some(0.0), &code);
+            for (k, v) in named.iter().enumerate() {
+                if v.is_some() {
+                    self.t.reshift(k, Some(0.0), Some(0.0), &code);
                 }
             }
             return true;
@@ -1550,8 +1531,8 @@ mod tests {
             ends(src).iter().map(|e| e.1).collect::<Vec<_>>(),
             [[-2.0, -2.0, 10.0], [0.0, 0.0, 10.0]]
         );
-        // G92 S is a speed limit, not a shift; G92.1 cancels the preset.
-        let src = "G90G0X5.Y0Z10.\nG92S3000\nG92X0\nG0X1.\nG92.1\nG0X1.\nM30\n";
+        // G92 S is a speed limit, not a shift; G92.1 X0 cancels the preset.
+        let src = "G90G0X5.Y0Z10.\nG92S3000\nG92X0\nG0X1.\nG92.1X0\nG0X1.\nM30\n";
         assert_eq!(
             ends(src).iter().map(|e| e.1[0]).collect::<Vec<_>>(),
             [6.0, 1.0]
@@ -1559,35 +1540,47 @@ mod tests {
     }
 
     #[test]
-    fn a_shift_whose_readings_differ_is_unknown() {
-        let unknown_shift = |code: &str, axes: &str| SkipReason::UnknownShift {
-            code: code.into(),
-            axes: axes.chars().collect(),
+    fn shifts_follow_fanucs_rules_axis_by_axis() {
+        let x_y = |src: &str| {
+            ends(src)
+                .iter()
+                .map(|e| [e.1[0], e.1[1]])
+                .collect::<Vec<_>>()
         };
-        // G92 X cancels G52 on X; on Y Haas's pages differ. Where Y went is
-        // unknown until it is given again with a known shift.
-        let src = "G90G0X0Y0Z10.\nG52X1.Y1.\nG92X0\nG0X1.Y1.\nG52X0Y0Z0\nG0X1.Y1.\n\
-                   G0X2.Y2.\nM30\n";
+        // G52 sets the shift of the axes it names, in G91 too; the others
+        // keep theirs.
+        let src = "G90G0X0Y0Z10.\nG52X5.\nG52Y3.\nG0X0Y0\nG91G52X1.\nG90G0X0Y0\n\
+                   G52X0\nG0X0Y0\nM30\n";
+        assert_eq!(x_y(src), [[5.0, 3.0], [1.0, 3.0], [0.0, 3.0]]);
+        // G92 cancels G52 on the axes it names only.
+        let src = "G90G0X0Y0Z10.\nG52X1.Y1.\nG92X0\nG0X1.Y1.\nM30\n";
+        assert_eq!(x_y(src), [[1.0, 2.0]]);
+        // G92.1 clears every shift of the axes it names, and nothing without
+        // axis words.
+        let src = "G90G0X0Y0Z10.\nG52X1.Y1.\nG0X5.Y0\nG92X0\nG92.1\nG0X1.Y1.\n\
+                   G92.1X0Y0\nG0X1.Y1.\nM30\n";
+        assert_eq!(x_y(src), [[6.0, 1.0], [7.0, 2.0], [1.0, 1.0]]);
+    }
+
+    #[test]
+    fn a_preset_where_the_position_is_unknown_is_not_guessed() {
+        let src = "G92X0Y0Z0\nG0X1.Y1.Z1.\nG91G0X1.\nM30\n";
         assert_eq!(
             reasons(src),
             [
-                (0, unknown("XYZ")),
-                (3, unknown_shift("G92", "Y")),
-                (5, unknown("Y"))
+                (
+                    1,
+                    SkipReason::UnknownShift {
+                        code: "G92".into(),
+                        axes: vec!['X', 'Y', 'Z'],
+                    }
+                ),
+                (2, unknown("XYZ"))
             ]
         );
-        assert_eq!(lines(&run(src)), [6]);
-        // G52 in G91 over a shift: added or set. An incremental move needs no
-        // shift; an absolute one does.
-        let src = "G90G0X0Y0Z10.\nG52X1.\nG91G52X1.\nG0X1.\nG90G0X1.\nM30\n";
-        assert_eq!(
-            reasons(src),
-            [(0, unknown("XYZ")), (4, unknown_shift("G52", "X"))]
-        );
-        assert_eq!(ends(src)[0].1, [1.0, 0.0, 10.0]);
-        // G92 where the position is unknown.
-        let src = "G92X0Y0Z0\nG0X1.Y1.Z1.\nM30\n";
-        assert_eq!(reasons(src), [(1, unknown_shift("G92", "XYZ"))]);
+        // An absolute move with an unknown shift leaves the position unknown,
+        // so the incremental one after it starts from an unknown place.
+        assert!(run(src).is_empty());
         // A shift with TCP is not drawn.
         let src = "G90G0X0Y0Z10.B0C0\nG52X1.\nG43.4H1\nG1X2.F100\nG49\nG1X3.\nM30\n";
         assert_eq!(

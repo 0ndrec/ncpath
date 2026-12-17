@@ -1866,11 +1866,11 @@
       ]
     },
     "ShiftCodes": {
-      "description": "Shifts of the work coordinates (Haas: \"a global work coordinate shift\").\nThey move every work system (`G54`...) alike and stay when another is\nselected; no axis moves when one is set. Where the documented readings of a\nblock differ, the shift of the axis becomes unknown and moves along it are\nskipped (`UnknownShift`), never guessed.",
+      "description": "Shifts of the work coordinates. They move every work system (`G54`...)\nalike and stay when another is selected; no axis moves when one is set.\nFrom FANUC's descriptions of the 0i-F (B-64602EN, 5.18.3 and 5.19) and\nHaas's pages for `G52` and `G92`.",
       "type": "object",
       "properties": {
         "local": {
-          "description": "Local shift (`G52 X10.`): the shift of each axis named. Zero on all\naxes cancels it.",
+          "description": "Local shift (`G52 X10.`): each axis named gets the value as its shift,\nin `G91` too; the others keep theirs. `G52 X0` cancels it on X.",
           "type": "array",
           "default": [
             "G52"
@@ -1880,7 +1880,7 @@
           }
         },
         "preset": {
-          "description": "Preset (`G92 X10.`): the current position becomes the one given, and\nthe local shift of each axis named is cancelled. A block without axis\nwords (`G92 S3000`, a speed limit) shifts nothing.",
+          "description": "Preset (`G92 X10.`): the tool, where it is, gets the position given,\nand the local shift of each axis named is cancelled; the others keep\ntheirs. A block without axis words (`G92 S3000`, a speed limit) shifts\nnothing.",
           "type": "array",
           "default": [
             "G92"
@@ -1890,7 +1890,7 @@
           }
         },
         "preset_cancel": {
-          "description": "Cancels the preset of the axes named, all if none (`G92.1`).",
+          "description": "Preset of the work system (`G92.1 X0`): the axes named lose every\nshift, local and preset; the others are not touched.",
           "type": "array",
           "default": [
             "G92.1"
@@ -2071,7 +2071,7 @@
           ]
         },
         {
-          "description": "The work coordinate shift (`G52`, `G92`) along these axes is unknown:\n`code` set it where its documented readings differ, or where the\nposition was unknown.",
+          "description": "The work coordinate shift along these axes is unknown: `code` (`G92`)\nset it where the position was unknown.",
           "type": "object",
           "properties": {
             "axes": {

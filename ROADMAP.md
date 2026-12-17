@@ -51,8 +51,9 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
 - **Subprograms in the same file** (done): `M98 P` and Haas `M97 P` expanded
   with repeat counts, nested calls and the modal state carried through; a call
   that cannot be followed exactly is skipped with the reason.
-- **Work coordinate shifts** (done): `G52` and `G92` followed exactly; a
-  shift whose reading is in doubt is reported, not guessed.
+- **Work coordinate shifts** (done): `G52`, `G92` and `G92.1` followed
+  exactly, axis by axis, by FANUC's rules; a shift that cannot be known is
+  reported, not guessed.
 
 Exit criteria: corpus of at least 20 real programs passing; 24 h of fuzzing
 without a finding; release artifacts produced by CI only.

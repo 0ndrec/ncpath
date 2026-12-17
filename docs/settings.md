@@ -122,30 +122,22 @@ A shift moves every work system (`G54`...) alike and stays when another is
 selected; setting one moves no axis. Positions are kept in the work system:
 an absolute word `X10.` under a shift of 5 ends at 15, an incremental one
 moves by its value. Each segment has the shift it was drawn with in
-`modal.shift`. The rules are from Haas's pages for `G52` and `G92`.
+`modal.shift`. The rules are FANUC's (0i-F descriptions, B-64602EN, 5.18.3 and
+5.19) and Haas's, axis by axis:
 
 | field | default | meaning |
 |---|---|---|
-| `local` | `["G52"]` | local shift: the shift of each axis named; `G52 X0 Y0 Z0` cancels it |
-| `preset` | `["G92"]` | preset: the tool, where it is, gets the position given, and the local shift of each axis named is cancelled. Without axis words (`G92 S3000`, a speed limit) it shifts nothing |
-| `preset_cancel` | `["G92.1"]` | cancels the preset of the axes named, all if none. From Fanuc's manuals as remembered, not checked |
+| `local` | `["G52"]` | local shift: each axis named gets the value as its shift, replacing the one before, in `G91` too; the axes not named keep theirs. `G52 X0` cancels it on X |
+| `preset` | `["G92"]` | preset: the tool, where it is, gets the position given, and the local shift of each axis named is cancelled; the axes not named keep both their shifts. Without axis words (`G92 S3000`, a speed limit) nothing is shifted |
+| `preset_cancel` | `["G92.1"]` | work system preset (`G92.1 X0`): the axes named lose every shift, local and preset; the others are not touched, and without axis words nothing is |
 
-Where the readings of a block differ, the shift of the axis becomes unknown
-and absolute moves along it are skipped as `UnknownShift`, until the shift is
-known again; incremental moves are still built. The readings differ:
-
-- for `G52` in `G91` over a shift that is not zero: set or added;
-- for an axis `G52` does not name, whose local shift is not zero: kept or
-  cancelled;
-- for an axis `G92` does not name, whose local shift is not zero: Haas's
-  `G52` page says `G92` cancels all of it, the `G92` page only the axes
-  named;
-- for `G92.1` over a local shift that is not zero.
-
-A shift is also unknown after `G92` where the position was unknown. A
-program starts with no shift, as after a reset; a control keeps a `G92` shift
-until power-off, so a program that relies on one from before needs it set
-again. How a shift combines with a tilted plane or TCP differs between
+A `G92` where the position of an axis is unknown makes its shift unknown:
+absolute moves along it are then skipped as `UnknownShift` until the shift is
+known again (`G92` where the position is known, or `G92.1`); incremental moves
+are still built. A program starts with no shift, as after a reset; a control
+may keep a shift past the program end (FANUC parameter 1202#3 for `G52`; `G92`
+until power-off on a Haas), so a program that relies on one from before needs
+it set again. How a shift combines with a tilted plane or TCP differs between
 controls: such moves are skipped as `Transform`.
 
 ### `gcode.transforms`
