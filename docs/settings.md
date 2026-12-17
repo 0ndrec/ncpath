@@ -138,7 +138,9 @@ unknown: the tool is at the position given, the blocks after it lie in that
 system, and `modal.wcs` names the code. A preset or local shift given by an
 incremental address (`G50 U10.` on a lathe) makes the shift unknown, as
 controls read it differently: absolute moves along that axis are then skipped
-as `UnknownShift` until the shift is known again. A program starts with no shift, as after a reset; a control
+as `UnknownShift` until the shift is known again. A system of its own is a
+`NewSystem` finding: the path before it and after it are drawn in one scene
+but are not placed relative to each other. A program starts with no shift, as after a reset; a control
 may keep a shift past the program end (FANUC parameter 1202#3 for `G52`; `G92`
 until power-off on a Haas), so a program that relies on one from before needs
 it set again. How a shift combines with a tilted plane or TCP differs between
@@ -231,7 +233,11 @@ A two-axis lathe needs a turning dialect, such as `fanuc-turn`:
 ```json
 {
   "dialect": { "builtin": "fanuc-turn" },
-  "machine": { "type": "Lathe", "diameter": true, "tool_direction": [1, 0, 0], "travel": null }
+  "machine": {
+    "type": "Lathe", "diameter": true, "tool_direction": [1, 0, 0], "travel": null,
+    "tool_offset_digits": null,
+    "tools": [ { "offset": 3, "tip": 3, "nose_radius": 0.4, "insert_angle": 55 } ]
+  }
 }
 ```
 
@@ -240,6 +246,18 @@ A two-axis lathe needs a turning dialect, such as `fanuc-turn`:
 | `diameter` | `true` | X words and their incremental address `U` give the diameter (diameter programming); `I` and `R` are radii either way. False: X is a radius |
 | `tool_direction` | `[1, 0, 0]` | unit vector from the tool tip towards the holder, given as the tool axis of every pose |
 | `travel` | `null` | `[[x_min, x_max], [z_min, z_max]]`, X as a radius; `null` is not checked |
+| `tool_offset_digits` | `null` | how many of the lowest digits of a `T` word are the offset number, as FANUC parameter 5002#0 sets it: `T0303` is tool 3 with offset 3 (`modal.tool` 3, `modal.length_offset` 3). `null`: the dialect's, and 2 if it has none; `0`: the whole word is the tool number |
+| `tools` | `[]` | the tools by offset number, as the control's offset table gives them; empty is not checked. Each: `offset`; `tip`, the imaginary tool tip number (below); `nose_radius`; `insert_angle`, the included angle of the cutting corner in degrees (80, 55, 35 rhombic, 60 triangle, 90 square), `null` for round or unknown, for drawing only |
+
+The tip number says where the programmed point lies from the nose centre,
+as FANUC numbers it: 1 (+X +Z), 2 (+X -Z), 3 (-X -Z), 4 (-X +Z) at the
+corner of the square around the nose, one nose radius along each axis;
+5 (+Z), 6 (+X), 7 (-Z), 8 (-X) one nose radius along that axis; 0 and 9 the
+centre itself. Turning outside towards the chuck is usually 3, boring 2.
+The path is the programmed point; ncpath does not apply nose radius
+compensation (`G41`, `G42`), and the table does not change the path: it is
+passed on for a simulator to draw the insert, and an offset the program
+uses that the table lacks is a `ToolNotInTable` finding.
 
 The path is the profile the tool tip follows: `tip` is `[radius, 0, z]`, the
 same in machine coordinates, and the rotary angles are 0. `U` and `W` (the

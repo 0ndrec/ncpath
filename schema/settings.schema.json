@@ -893,6 +893,45 @@
       },
       "additionalProperties": false
     },
+    "LatheTool": {
+      "description": "A turning tool, by the offset number its `T` word selects (`T0303`:\noffset 3).",
+      "type": "object",
+      "properties": {
+        "insert_angle": {
+          "description": "Included angle of the cutting corner, degrees (80, 55, 35 for\nrhombic inserts, 60 for a triangle, 90 for a square); `null` for a\nround insert or unknown. For drawing only.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "nose_radius": {
+          "description": "Nose radius.",
+          "type": "number",
+          "format": "double"
+        },
+        "offset": {
+          "description": "The offset number.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "tip": {
+          "description": "Imaginary tool tip number (FANUC tool nose direction), where the\nprogrammed point lies from the nose centre: 1 (+X +Z), 2 (+X -Z),\n3 (-X -Z), 4 (-X +Z), the corner of the square around the nose, one\nnose radius along each axis; 5 (+Z), 6 (+X), 7 (-Z), 8 (-X), one\nnose radius along the axis; 0 and 9 the centre itself.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "offset",
+        "tip",
+        "nose_radius"
+      ]
+    },
     "LostAxes": {
       "description": "What is lost when a transform is set or cancelled.",
       "oneOf": [
@@ -1015,6 +1054,25 @@
               },
               "maxItems": 3,
               "minItems": 3
+            },
+            "tool_offset_digits": {
+              "description": "How many of the lowest digits of a `T` word are the offset number\n(FANUC parameter 5002#0: 2, or 1), as `T0303` is tool 3 with offset\n3. `null`: the dialect's, and 2 if it has none; 0: the whole word is\nthe tool number.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint8",
+              "default": null,
+              "maximum": 255,
+              "minimum": 0
+            },
+            "tools": {
+              "description": "The tools by offset number, as the control's offset table gives\nthem: what a simulator needs to draw the insert. Empty: not given,\nand not checked.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/LatheTool"
+              }
             },
             "travel": {
               "description": "X (radius) and Z travel; `null` means not checked.",

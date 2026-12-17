@@ -73,7 +73,7 @@ expanded subprogram call come where the call is, once per repetition.
 | `kind` | `Rapid` (G0), `Linear` (G1), `Arc` (G2/G3, helical too) |
 | `mode` | `Plain` (no TCP, no tilted plane), `Tilted` (3+2), `Tcp` (5-axis TCP) |
 | `feed` | units per minute (G95 converted through S); `null` for G0 or unknown |
-| `modal` | `units`, `wcs` (`G54` ..., or `G92` / `G50` for a system a preset began where the position was unknown), `tool`, `length_offset`, `speed` (rpm; `null` under constant surface speed, G96), `spindle` (`Cw`/`Ccw`/`Stopped`), `coolant`, `cutter_comp` (`Off`/`Left`/`Right`), and `shift`: the work coordinate shift of `G52` and `G92` together, `[x, y, z, tilt, rotary]` (`null` where unknown), left out when there is none |
+| `modal` | `units`, `wcs` (`G54` ..., or `G92` / `G50` for a system a preset began where the position was unknown), `tool`, `length_offset` (on a lathe the offset number of the `T` word), `length_offset`, `speed` (rpm; `null` under constant surface speed, G96), `spindle` (`Cw`/`Ccw`/`Stopped`), `coolant`, `cutter_comp` (`Off`/`Left`/`Right`), and `shift`: the work coordinate shift of `G52` and `G92` together, `[x, y, z, tilt, rotary]` (`null` where unknown), left out when there is none |
 | `frame` | tilted plane `{ "origin": [3], "rot": [[3],[3],[3]] }` (columns are the plane axes), or `null` |
 | `length`, `time` | tip path length; minutes (`null` for G0 or unknown feed) |
 | `rotary_speed`, `linear_speed` | highest axis speeds within the block |
@@ -129,6 +129,8 @@ human-readable `text`, and fields that depend on `kind`:
 | `FrameMismatch` | `degrees` | the tilted plane axis differs from the axis given by the rotary angles |
 | `Speed` | `axis`, `speed`, `max` | axis speed above `checks.max_*_speed` |
 | `Dither` | `axis`, `reversals`, `amplitude`, `until` | many tiny direction reversals up to line `until` |
+| `NewSystem` | `code`, `axes` | a preset (`G92`, `G50` on a lathe) where the position of `axes` was unknown begins a coordinate system of its own: the path after it is not placed relative to the path before. These come first |
+| `ToolNotInTable` | `offset` | a lathe's `machine.tools` is given and lacks this offset number, where the program first uses it |
 
 ### `skipped`
 

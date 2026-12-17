@@ -56,7 +56,8 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
   reported, not guessed.
 - **Two-axis lathe** (done, minimal): FANUC G code system A with X as a
   diameter, `U`/`W`, feed per revolution and `G50`; turning cycles,
-  threading, Y and C are reported, not built. Next: the cycles' start-point
+  threading, Y and C are reported, not built; `T0303` gives tool and
+  offset, and `machine.tools` the insert. Next: the cycles' start-point
   return from a documented source, `G96` revolutions from the diameter and
   the `G50 S` limit, then the cycles themselves (0.4).
 

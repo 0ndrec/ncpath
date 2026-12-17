@@ -510,6 +510,19 @@ mod tests {
         assert!(f["line"].is_u64() && f["kind"].is_string() && f["text"].is_string());
         let s = serde_json::to_value(&doc.skipped[0]).unwrap();
         assert!(s["line"].is_u64() && s["reason"].is_string() && s["block"].is_string());
+
+        // A system of its own comes first, with its code and axes.
+        let doc = process(
+            "G28Z0\nG92Z5.\nG0X1.Y1.Z1.\nM30\n",
+            &Settings::default(),
+            None,
+        )
+        .unwrap();
+        let f = serde_json::to_value(&doc.findings[0]).unwrap();
+        assert_eq!(f["kind"], "NewSystem");
+        assert_eq!(f["line"], 1);
+        assert_eq!(f["code"], "G92");
+        assert_eq!(f["axes"], serde_json::json!(["Z"]));
     }
 
     #[test]
@@ -517,7 +530,7 @@ mod tests {
         let settings = Settings::default();
         let program = Program::new(SRC, crate::dialect::dialect(&settings).unwrap()).unwrap();
         let tp = crate::path::toolpath(&program, &settings).unwrap();
-        let analysis = crate::analysis::analyze(&tp.segments, &settings);
+        let analysis = crate::analysis::analyze(&tp, &settings);
         let parts = Parts {
             program: &program,
             toolpath: &tp,

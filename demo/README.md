@@ -39,7 +39,10 @@ access the first time.
   contour is skipped with it, a finishing contour with both arc directions, a
   groove and a `G92` threading cycle. A lathe is shown from the front, Z to
   the right and X up, with the spindle centreline, the profile mirrored
-  across it and the stock; the HUD gives X as a diameter.
+  across it and the stock; the HUD gives X as a diameter. The insert of each
+  tool is drawn from `machine.tools`: its corner points the way the tip
+  number says, with the nose radius at the programmed point; an offset the
+  table lacks is drawn as a plain amber corner.
 - The *Fixture* example cuts four parts placed by `G52`, each by `M98 P100`,
   which calls `M98 P200 L3` for three slots stepped in `G91`, and a circle
   around a `G92` origin.

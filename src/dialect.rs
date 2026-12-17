@@ -46,6 +46,14 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
         if let Some(problem) = unhandled_axis_word_codes(&d, &settings.gcode, true).first() {
             return Err(format!("dialect: {problem}").into());
         }
+        // T0303 is tool 3 with offset 3, not tool 303: the offset digits
+        // are the machine's, the dialect's, or FANUC's default of 2.
+        let digits = match settings.machine.lathe().and_then(|l| l.tool_offset_digits) {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => Some(d.tool_offset_digits().unwrap_or(2)),
+        };
+        d = d.with_tool_offset_digits(digits)?;
         // Not the five-axis codes: one in a lathe program stays unknown to
         // nclex's lint.
         let g = &settings.gcode;

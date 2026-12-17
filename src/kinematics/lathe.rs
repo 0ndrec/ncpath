@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// Two-axis lathe (X and Z). Part coordinates: Z along the spindle, X the
 /// radius; the tool tip is at `[radius, 0, z]`. Machine coordinates are the
 /// same point: no rotary axis moves the part.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Lathe {
     /// X words (and their incremental address, `U`) give the diameter, as
@@ -22,6 +22,37 @@ pub struct Lathe {
     pub tool_direction: V3,
     /// X (radius) and Z travel; `null` means not checked.
     pub travel: Option<[(f64, f64); 2]>,
+    /// How many of the lowest digits of a `T` word are the offset number
+    /// (FANUC parameter 5002#0: 2, or 1), as `T0303` is tool 3 with offset
+    /// 3. `null`: the dialect's, and 2 if it has none; 0: the whole word is
+    /// the tool number.
+    pub tool_offset_digits: Option<u8>,
+    /// The tools by offset number, as the control's offset table gives
+    /// them: what a simulator needs to draw the insert. Empty: not given,
+    /// and not checked.
+    pub tools: Vec<LatheTool>,
+}
+
+/// A turning tool, by the offset number its `T` word selects (`T0303`:
+/// offset 3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LatheTool {
+    /// The offset number.
+    pub offset: u32,
+    /// Imaginary tool tip number (FANUC tool nose direction), where the
+    /// programmed point lies from the nose centre: 1 (+X +Z), 2 (+X -Z),
+    /// 3 (-X -Z), 4 (-X +Z), the corner of the square around the nose, one
+    /// nose radius along each axis; 5 (+Z), 6 (+X), 7 (-Z), 8 (-X), one
+    /// nose radius along the axis; 0 and 9 the centre itself.
+    pub tip: u8,
+    /// Nose radius.
+    pub nose_radius: f64,
+    /// Included angle of the cutting corner, degrees (80, 55, 35 for
+    /// rhombic inserts, 60 for a triangle, 90 for a square); `null` for a
+    /// round insert or unknown. For drawing only.
+    #[serde(default)]
+    pub insert_angle: Option<f64>,
 }
 
 impl Default for Lathe {
@@ -30,6 +61,8 @@ impl Default for Lathe {
             diameter: true,
             tool_direction: [1.0, 0.0, 0.0],
             travel: None,
+            tool_offset_digits: None,
+            tools: Vec::new(),
         }
     }
 }
@@ -74,6 +107,26 @@ impl Kinematics for Lathe {
         if !d.iter().all(|v| v.is_finite()) || dot(d, d) < 1e-12 {
             return Err("tool_direction: must be a non-zero vector".into());
         }
+        if let Some(n @ 4..) = self.tool_offset_digits {
+            return Err(format!("tool_offset_digits: {n}, must be 0 to 3"));
+        }
+        for (i, t) in self.tools.iter().enumerate() {
+            let at = format!("tools[{i}] (offset {})", t.offset);
+            if t.tip > 9 {
+                return Err(format!("{at}: tip {}, must be 0 to 9", t.tip));
+            }
+            if !(t.nose_radius.is_finite() && t.nose_radius >= 0.0) {
+                return Err(format!("{at}: nose_radius must be finite and not negative"));
+            }
+            if t.insert_angle.is_some_and(|a| !(a > 0.0 && a <= 180.0)) {
+                return Err(format!(
+                    "{at}: insert_angle must be above 0 and at most 180"
+                ));
+            }
+            if self.tools[..i].iter().any(|o| o.offset == t.offset) {
+                return Err(format!("{at}: offset given twice"));
+            }
+        }
         if let Some(travel) = self.travel {
             for (name, (lo, hi)) in ["X", "Z"].into_iter().zip(travel) {
                 if !(lo.is_finite() && hi.is_finite() && lo < hi) {
@@ -103,5 +156,25 @@ mod tests {
             ..Lathe::default()
         };
         assert!(bad.validate().unwrap_err().contains("travel Z"));
+        let tool = |offset, tip| LatheTool {
+            offset,
+            tip,
+            nose_radius: 0.4,
+            insert_angle: Some(55.0),
+        };
+        let mut l = Lathe {
+            tools: vec![tool(1, 3), tool(2, 2)],
+            ..Lathe::default()
+        };
+        l.validate().unwrap();
+        l.tools.push(tool(1, 3));
+        assert!(l.validate().unwrap_err().contains("offset given twice"));
+        l.tools = vec![tool(1, 10)];
+        assert!(l.validate().unwrap_err().contains("tip 10"));
+        l.tools = vec![LatheTool {
+            nose_radius: -0.1,
+            ..tool(1, 3)
+        }];
+        assert!(l.validate().unwrap_err().contains("nose_radius"));
     }
 }

@@ -276,6 +276,19 @@ pub struct Toolpath {
     pub end: Option<ProgramEnd>,
     /// What the expansion of subprogram calls read.
     pub subprograms: Subprograms,
+    /// Presets given where the position was unknown, each beginning a
+    /// coordinate system of its own, in the order they run.
+    pub new_systems: Vec<NewSystem>,
+}
+
+/// A preset (`G92`, `G50` on a lathe) given where the position of `axes` was
+/// unknown: a coordinate system of its own begins, so the path after it is
+/// not placed relative to the path before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSystem {
+    pub line: usize,
+    pub code: String,
+    pub axes: Vec<char>,
 }
 
 /// Subprogram calls expanded and the lines read from them.
@@ -575,6 +588,7 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         foreign,
         numbers,
         motion_codes,
+        new_system: None,
         t: Tracker {
             tcp: Tcp::Off,
             frame: None,
@@ -601,7 +615,15 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
     for (walk, (line, state)) in states(program).enumerate().take(walk_end) {
         let w = Words::of(&line);
         let at = e.line(walk);
-        match b.block(&line, &state, &w, e.role(walk), walk) {
+        let outcome = b.block(&line, &state, &w, e.role(walk), walk);
+        if let Some((code, axes)) = b.new_system.take() {
+            out.new_systems.push(NewSystem {
+                line: at,
+                code,
+                axes,
+            });
+        }
+        match outcome {
             Outcome::Segment(mut s) => {
                 s.line = at;
                 s.calls = e.calls(walk).to_vec();
@@ -643,6 +665,9 @@ struct Builder<'a> {
     numbers: Vec<Option<f64>>,
     /// G codes of a motion other than threading.
     motion_codes: Vec<Code>,
+    /// The code and axes of a preset of this block that began a system of
+    /// its own.
+    new_system: Option<(String, Vec<char>)>,
     t: Tracker,
 }
 
@@ -1302,6 +1327,11 @@ impl Builder<'_> {
                         self.t.reshift(k, Some(0.0), Some(0.0), &code);
                         self.t.pos[k] = Some(v);
                         self.t.wcs = code.clone();
+                        let name = self.ax.name(k);
+                        self.new_system
+                            .get_or_insert_with(|| (code.clone(), Vec::new()))
+                            .1
+                            .push(name);
                     }
                     (Some(v), p) => {
                         let preset = v.zip(p).map(|(v, p)| p - v);
@@ -1810,6 +1840,21 @@ mod tests {
             [(1, [1.0, 1.0, 1.0], None), (2, [2.0, 1.0, 1.0], None)]
         );
         assert!(segs.iter().all(|s| s.modal.wcs == "G92"));
+        let new = |line, axes: &str| NewSystem {
+            line,
+            code: "G92".into(),
+            axes: axes.chars().collect(),
+        };
+        assert_eq!(
+            run_with(src, &Settings::default()).new_systems,
+            [new(0, "XYZ")]
+        );
+        // Where the position is known, G92 shifts: no system of its own.
+        let src = "G90G0X5.Y0Z0\nG92X0\nG28Z0\nG92Z7.\nG0X1.\nM30\n";
+        assert_eq!(
+            run_with(src, &Settings::default()).new_systems,
+            [new(3, "Z")]
+        );
         // A shift with TCP is not drawn.
         let src = "G90G0X0Y0Z10.B0C0\nG52X1.\nG43.4H1\nG1X2.F100\nG49\nG1X3.\nM30\n";
         assert_eq!(
@@ -1989,6 +2034,26 @@ mod tests {
 
     fn cycle(code: &str) -> SkipReason {
         SkipReason::CannedCycle { code: code.into() }
+    }
+
+    #[test]
+    fn a_lathe_tool_word_gives_the_tool_and_its_offset() {
+        let tools = |tp: &Toolpath| -> Vec<(Option<i64>, Option<i64>)> {
+            tp.segments
+                .iter()
+                .map(|s| (s.modal.tool, s.modal.length_offset))
+                .collect()
+        };
+        let src = "G0X20.Z2.\nT0303\nG0X30.\nT0304\nG0X40.\n";
+        let tp = lathe(src);
+        assert_eq!(tools(&tp)[1..], [(Some(3), Some(3)), (Some(3), Some(4))]);
+        let tp = lathe_with(src, |s| {
+            let Machine::Lathe(l) = &mut s.machine else {
+                unreachable!()
+            };
+            l.tool_offset_digits = Some(0);
+        });
+        assert_eq!(tools(&tp)[1..], [(Some(303), None), (Some(304), None)]);
     }
 
     #[test]

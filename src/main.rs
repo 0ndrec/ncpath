@@ -209,7 +209,7 @@ fn run(a: &Args, out: &mut dyn Write) -> Result<(), Error> {
     };
     let program = nclex::program::Program::new(src, dialect(&settings)?)?;
     let tp = build(&program, &settings)?;
-    let analysis = analyze(&tp.segments, &settings);
+    let analysis = analyze(&tp, &settings);
     let diagnostics =
         diagnostics::diagnostics(&program, &settings.diagnostics, settings.x_diameter());
     let parts = Parts {
@@ -334,7 +334,7 @@ pub(crate) mod testutil {
         settings.validate()?;
         let program = Program::new(source, dialect(settings)?)?;
         let tp = crate::build(&program, settings)?;
-        let analysis = analyze(&tp.segments, settings);
+        let analysis = analyze(&tp, settings);
         let diagnostics =
             crate::diagnostics::diagnostics(&program, &settings.diagnostics, settings.x_diameter());
         Ok(Parts {

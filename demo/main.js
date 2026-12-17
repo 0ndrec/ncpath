@@ -90,6 +90,93 @@ function makeTool() {
   return g;
 }
 
+// ---------------------------------------------------------------- lathe insert
+
+const insert = new THREE.Group(); // a lathe's tool, drawn at the programmed point
+scene.add(insert);
+let insertKey = null;
+
+/**
+ * Draws the insert of `entry` (one of `machine.tools`) in the XZ plane with
+ * the programmed point at the origin: the nose circle lies on the side
+ * `tip` says (FANUC imaginary tip numbers, X up and Z to the right), the
+ * corner points that way, the holder runs along the tool direction. Without
+ * an entry, a plain corner in amber: the table does not say what the tool is.
+ * Shapes are drawn in (u, v) = (Z, X) and turned into place.
+ */
+function buildInsert(entry, toolDirection) {
+  insert.clear();
+  const td = new THREE.Vector2(toolDirection[2], toolDirection[0]).normalize();
+  const d = tipOffset(entry?.tip ?? 0);
+  const r = entry?.nose_radius ?? 0;
+  // The corner points to the tip side, or away from the holder.
+  const b = d.lengthSq() > 0 ? d.clone().normalize() : td.clone().negate();
+  const centre = d.clone().multiplyScalar(-r);
+  const L = 8; // edge length, mm
+  const shape = new THREE.Shape();
+  const angle = entry ? entry.insert_angle : 80;
+  if (angle == null) {
+    shape.absarc(centre.x, centre.y, Math.max(r, 0.5), 0, 2 * Math.PI, false);
+  } else {
+    const half = THREE.MathUtils.degToRad(Math.min(angle, 179) / 2);
+    const sharp = centre.clone().addScaledVector(b, r / Math.sin(half));
+    const back = b.clone().negate();
+    const e1 = back.clone().rotateAround(new THREE.Vector2(), half);
+    const e2 = back.clone().rotateAround(new THREE.Vector2(), -half);
+    const t = r / Math.tan(half);
+    const t1 = sharp.clone().addScaledVector(e1, t);
+    const t2 = sharp.clone().addScaledVector(e2, t);
+    shape.moveTo(t1.x, t1.y);
+    shape.lineTo(sharp.x + e1.x * L, sharp.y + e1.y * L);
+    if (Math.abs(angle - 60) > 1e-6) {
+      shape.lineTo(sharp.x + (e1.x + e2.x) * L, sharp.y + (e1.y + e2.y) * L);
+    }
+    shape.lineTo(sharp.x + e2.x * L, sharp.y + e2.y * L);
+    shape.lineTo(t2.x, t2.y);
+    if (r > 0) {
+      const a2 = Math.atan2(t2.y - centre.y, t2.x - centre.x);
+      const a1 = Math.atan2(t1.y - centre.y, t1.x - centre.x);
+      // The short way round the nose, through the corner.
+      let sweep = a1 - a2;
+      while (sweep <= -Math.PI) sweep += 2 * Math.PI;
+      while (sweep > Math.PI) sweep -= 2 * Math.PI;
+      shape.absarc(centre.x, centre.y, r, a2, a1, sweep < 0);
+    }
+    shape.closePath();
+  }
+  const holder = new THREE.Shape();
+  const n = new THREE.Vector2(-td.y, td.x).multiplyScalar(5);
+  const from = b.clone().multiplyScalar(-L * 0.9);
+  const to = from.clone().addScaledVector(td, 45);
+  holder.moveTo(from.x + n.x, from.y + n.y);
+  holder.lineTo(to.x + n.x, to.y + n.y);
+  holder.lineTo(to.x - n.x, to.y - n.y);
+  holder.lineTo(from.x - n.x, from.y - n.y);
+  holder.closePath();
+  // (u, v, w) = (Z, X, Y): drawn just behind the path, seen from +Y.
+  const basis = new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0));
+  const flat = (s, color, y, opacity = 1) => {
+    const g = new THREE.ShapeGeometry(s, 24).applyMatrix4(basis);
+    const material = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: opacity < 1, opacity });
+    const m = new THREE.Mesh(g, material);
+    m.position.y = y;
+    return m;
+  };
+  insert.add(flat(holder, 0x475569, -0.6, 0.45), flat(shape, entry ? 0xe5e7eb : 0xf59e0b, -0.3));
+}
+
+/**
+ * Where the programmed point of tip `n` lies from the nose centre, (Z, X) in
+ * nose radii: for 1 to 4 the corner of the square around the nose.
+ */
+function tipOffset(n) {
+  return new THREE.Vector2(...({
+    1: [1, 1], 2: [-1, 1], 3: [-1, -1], 4: [1, -1],
+    5: [1, 0], 6: [0, 1], 7: [-1, 0], 8: [0, -1],
+  }[n] ?? [0, 0]));
+}
+
 function resize() {
   const { clientWidth: w, clientHeight: h } = ui.view;
   renderer.setSize(w, h);
@@ -591,6 +678,7 @@ function seek(k) {
 function update() {
   if (!doc || !poses.length) {
     tool.visible = false;
+    insert.visible = false;
     ui.hudLine.textContent = doc ? 'no segments' : '';
     ui.hudState.textContent = '';
     return;
@@ -611,7 +699,19 @@ function update() {
     tip = vec(s.machine, i).lerp(vec(s.machine, next), f);
     axis = new THREE.Vector3(0, 0, 1);
   }
-  tool.visible = true;
+  const l = lathe();
+  const offset = s.modal?.length_offset;
+  const entry = l?.tools?.find((t) => t.offset === offset);
+  if (l) {
+    const key = JSON.stringify([entry ?? null, l.tool_direction]);
+    if (key !== insertKey) {
+      insertKey = key;
+      buildInsert(entry, l.tool_direction ?? [1, 0, 0]);
+    }
+    insert.position.copy(tip);
+  }
+  insert.visible = !!l;
+  tool.visible = !l;
   tool.position.copy(tip);
   tool.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
 
@@ -628,6 +728,9 @@ function update() {
       ? `tip X${lathe().diameter === false ? '' : '⌀'}${fmt(tip.x * (lathe().diameter === false ? 1 : 2), 2)} Z${fmt(tip.z, 2)}`
       : `${table ? 'machine' : 'tip'} ${tip.toArray().map((v) => fmt(v, 2)).join(' ')}`,
     s.modal?.tool != null ? `T${s.modal.tool}` : '',
+    l && offset != null
+      ? `offset ${offset}${entry ? ` r${fmt(entry.nose_radius, 2)} tip ${entry.tip}` : offset ? ' (not in machine.tools)' : ''}`
+      : '',
     s.modal?.wcs ?? '',
     s.modal?.shift ? `shift ${s.modal.shift.map((v) => (v == null ? '?' : fmt(v, 2))).join(' ')}` : '',
   ].filter(Boolean).join('   ');

@@ -1,5 +1,55 @@
 {
-  "dialect": { "builtin": "fanuc-turn" },
-  "machine": { "type": "Lathe", "travel": [[-5, 160], [-400, 110]] },
-  "rapid": { "type": "Dogleg", "rates": [15000, 15000, 24000, 1000, 1000], "tcp": false }
+  "dialect": {
+    "builtin": "fanuc-turn"
+  },
+  "machine": {
+    "type": "Lathe",
+    "travel": [
+      [
+        -5,
+        160
+      ],
+      [
+        -400,
+        110
+      ]
+    ],
+    "tools": [
+      {
+        "offset": 1,
+        "tip": 3,
+        "nose_radius": 0.8,
+        "insert_angle": 80
+      },
+      {
+        "offset": 3,
+        "tip": 3,
+        "nose_radius": 0.4,
+        "insert_angle": 35
+      },
+      {
+        "offset": 5,
+        "tip": 3,
+        "nose_radius": 0.2,
+        "insert_angle": 90
+      },
+      {
+        "offset": 7,
+        "tip": 8,
+        "nose_radius": 0.1,
+        "insert_angle": 60
+      }
+    ]
+  },
+  "rapid": {
+    "type": "Dogleg",
+    "rates": [
+      15000,
+      15000,
+      24000,
+      1000,
+      1000
+    ],
+    "tcp": false
+  }
 }

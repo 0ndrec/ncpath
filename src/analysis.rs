@@ -3,7 +3,7 @@
 
 use crate::geom::{dist, dot, sub};
 use crate::kinematics::Kinematics;
-use crate::path::{Kind, Mode, Segment};
+use crate::path::{Kind, Mode, Segment, Toolpath};
 use crate::settings::{Checks, Settings};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,13 @@ pub enum Issue {
         amplitude: f64,
         until: usize,
     },
+    /// A preset (`G92`, `G50` on a lathe) given where the position of `axes`
+    /// was unknown (after `G28`) begins a coordinate system of its own: the
+    /// path after it is not placed relative to the path before.
+    NewSystem { code: String, axes: Vec<char> },
+    /// A lathe's tool table (`machine.tools`) is given and has no tool of
+    /// this offset number: a simulator cannot draw the insert.
+    ToolNotInTable { offset: i64 },
 }
 
 impl Issue {
@@ -65,6 +72,8 @@ impl Issue {
             Issue::FrameMismatch { .. } => "FrameMismatch",
             Issue::Speed { .. } => "Speed",
             Issue::Dither { .. } => "Dither",
+            Issue::NewSystem { .. } => "NewSystem",
+            Issue::ToolNotInTable { .. } => "ToolNotInTable",
         }
     }
 }
@@ -72,6 +81,20 @@ impl Issue {
 impl fmt::Display for Issue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Issue::NewSystem { ref code, ref axes } => {
+                let axes: String = axes.iter().collect();
+                write!(
+                    f,
+                    "{code} where the position of {axes} is unknown begins a coordinate system \
+                     of its own: the path after it is not placed relative to the path before"
+                )
+            }
+            Issue::ToolNotInTable { offset } => {
+                write!(
+                    f,
+                    "offset {offset} is not in the tool table (machine.tools)"
+                )
+            }
             Issue::RotaryLimit {
                 axis,
                 value,
@@ -175,7 +198,43 @@ pub struct Analysis {
 /// Time is computed like Fanuc under G94: with TCP the feed is the tip speed
 /// (degrees per minute for a pure rotation); without TCP it is the combined
 /// speed of all axes, with one degree counted as one millimetre.
-pub fn analyze(segments: &[Segment], settings: &Settings) -> Analysis {
+pub fn analyze(tp: &Toolpath, settings: &Settings) -> Analysis {
+    let mut a = analyze_segments(&tp.segments, settings);
+    // First: they say how the path is to be read.
+    let systems = tp.new_systems.iter().map(|n| Finding {
+        line: n.line,
+        issue: Issue::NewSystem {
+            code: n.code.clone(),
+            axes: n.axes.clone(),
+        },
+    });
+    a.findings.splice(0..0, systems);
+    // Each offset missing from a lathe's tool table, where it is first used.
+    // Offset 0 cancels the offset: no tool is drawn from it.
+    if let Some(l) = settings.machine.lathe()
+        && !l.tools.is_empty()
+    {
+        let mut seen = Vec::new();
+        for s in &tp.segments {
+            if let Some(offset) = s.modal.length_offset
+                && offset != 0
+                && !seen.contains(&offset)
+            {
+                seen.push(offset);
+                if !l.tools.iter().any(|t| i64::from(t.offset) == offset) {
+                    a.findings.push(Finding {
+                        line: s.line,
+                        issue: Issue::ToolNotInTable { offset },
+                    });
+                }
+            }
+        }
+    }
+    a
+}
+
+/// [`analyze`] of the blocks alone.
+fn analyze_segments(segments: &[Segment], settings: &Settings) -> Analysis {
     let m: &dyn Kinematics = &settings.machine;
     let lim = m.limits();
     let ch = &settings.checks;
@@ -450,13 +509,49 @@ mod tests {
     use crate::testutil::run;
 
     #[test]
+    fn tools_missing_from_a_lathe_table_are_found_once() {
+        use crate::kinematics::{Lathe, Machine, lathe::LatheTool};
+        let mut s = Settings::default();
+        s.dialect = crate::settings::DialectSource::Builtin("fanuc-turn".into());
+        s.initial.position = [Some(100.0), None, Some(50.0), None, None];
+        let tool = |offset| LatheTool {
+            offset,
+            tip: 3,
+            nose_radius: 0.8,
+            insert_angle: Some(80.0),
+        };
+        s.machine = Machine::Lathe(Lathe {
+            tools: vec![tool(1)],
+            ..Lathe::default()
+        });
+        let src = "T0101\nG0X20.Z2.\nT0505\nG0X30.\nX40.\nT0300\nG0X50.\nM30\n";
+        let tp = crate::testutil::run_with(src, &s);
+        let found: Vec<_> = analyze(&tp, &s)
+            .findings
+            .into_iter()
+            .filter(|f| matches!(f.issue, Issue::ToolNotInTable { .. }))
+            .collect();
+        assert_eq!(
+            found,
+            [Finding {
+                line: 3,
+                issue: Issue::ToolNotInTable { offset: 5 }
+            }]
+        );
+        // Without a table nothing is checked.
+        s.machine = Machine::Lathe(Lathe::default());
+        let tp = crate::testutil::run_with(src, &s);
+        assert!(analyze(&tp, &s).findings.is_empty());
+    }
+
+    #[test]
     fn analysis_finds_pole_jump_limit_and_frame_mismatch() {
         let src = "G90G0G17\nG54\nG0X0Y0Z50.B0C0\nG43.4H1\n\
                    G1X-3.Y0Z30.B3.C180.F500\nX0Z30.B0C180.\nX3.Z30.B3.C0\n\
                    X3.Z30.B120.C0\nG49\nG69\nG0B45.C90.\nG68.2X0Y0Z0I0J45.K0\n\
                    G0X0Y0Z10.\nG1Z0F100\nG1X5.\nM30\n";
         let segs = run(src);
-        let a = analyze(&segs, &Settings::default());
+        let a = analyze_segments(&segs, &Settings::default());
         let has = |line: usize, f: fn(&Issue) -> bool| {
             a.findings.iter().any(|x| x.line == line && f(&x.issue))
         };
@@ -481,14 +576,14 @@ mod tests {
     #[test]
     fn time_and_speeds_follow_feed() {
         let segs = run("G90G0G17\nG54\nG0X0Y0Z0B20.C0\nG43.4H1\nG1X10.C10.F100\nM30\n");
-        let a = analyze(&segs, &Settings::default());
+        let a = analyze_segments(&segs, &Settings::default());
         let st = a.stats.last().unwrap();
         assert!((st.time.unwrap() - 0.1).abs() < 1e-12);
         assert!((st.rotary_speed[1] - 100.0).abs() < 1e-9);
         assert!((a.cutting_time - 0.1).abs() < 1e-12);
         // Without TCP one degree counts as one millimetre: sqrt(10^2 + 10^2) / 100.
         let segs = run("G90G0G17\nG54\nG0X0Y0Z0B0C0\nG1X10.C10.F100\nM30\n");
-        let st = analyze(&segs, &Settings::default()).stats[0];
+        let st = analyze_segments(&segs, &Settings::default()).stats[0];
         assert!((st.time.unwrap() - 200f64.sqrt() / 100.0).abs() < 1e-9);
     }
 
@@ -500,7 +595,7 @@ mod tests {
             src += &format!("X{i}.C{}.B{b}\n", i * 2);
         }
         src += "X20.C30.B60.\nM30\n";
-        let a = analyze(&run(&src), &Settings::default());
+        let a = analyze_segments(&run(&src), &Settings::default());
         let d: Vec<_> = a
             .findings
             .iter()

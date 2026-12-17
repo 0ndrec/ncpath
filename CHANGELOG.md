@@ -50,9 +50,17 @@ Output format version 3: consumers that match exhaustively must be updated.
   diameter. A turning program on a milling machine is still refused, and the
   message says to set `machine.type`; a lathe with a dialect that is not a
   turning one is refused too.
-- Demo: the *Shaft* lathe example with its own settings, a front view of the
-  lathe (Z to the right, X up) with the centreline, the mirrored profile and
-  the stock, and X as a diameter in the HUD.
+- Lathe tools: `T0303` is tool 3 with offset 3 (`machine.tool_offset_digits`,
+  2 by default as on FANUC), and `machine.tools` gives each offset's
+  imaginary tip number, nose radius and insert angle for a simulator; the
+  finding `ToolNotInTable` names an offset the table lacks. The path stays
+  the programmed point.
+- Finding `NewSystem`: a preset where the position is unknown begins a
+  coordinate system of its own, and the output says so first.
+- Demo: the *Shaft* lathe example with its own settings and tool table, a
+  front view of the lathe (Z to the right, X up) with the centreline, the
+  mirrored profile and the stock, the insert of each tool on its holder, and
+  X as a diameter, the offset, nose radius and tip in the HUD.
 - Demo: the *Fixture* example (`G52`, nested `M98` with `L`, `G92`), colour by
   subprogram call and by work shift, and the call lines and shift in the HUD.
   The legend sits under the HUD lines and no longer covers them.

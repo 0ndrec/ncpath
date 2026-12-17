@@ -13,7 +13,7 @@
 //!   axes relative to the G54 origin at zero angles;
 //! - angles `[tilt, rotary]` are in degrees; rotary is not wrapped to 0-360.
 
-mod lathe;
+pub(crate) mod lathe;
 mod table_table;
 
 pub use lathe::Lathe;
@@ -65,7 +65,7 @@ pub trait Kinematics {
 }
 
 /// The machine from the settings. In JSON, an object with a `type` field.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
 pub enum Machine {
     /// Table-table: a rotary table on a tilting axis, fixed spindle.
