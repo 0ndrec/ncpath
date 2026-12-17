@@ -409,7 +409,10 @@ function renderPanels() {
     ['program end', s.program_end
       ? `${s.program_end.code}, line ${s.program_end.line + 1}${s.program_end.blocks_after ? `; ${s.program_end.blocks_after} blocks after it not read` : ''}`
       : (s.program_end === null ? 'none: every line read' : '-')],
-    // Older documents (format 1 and 2) have no diagnostics.
+    // Older documents (format 1 and 2) have no diagnostics or subprograms.
+    ['subprograms', s.subprograms
+      ? (s.subprograms.calls ? `${s.subprograms.calls} calls expanded, ${s.subprograms.lines} lines read` : 'no call expanded')
+      : '-'],
     ['diagnostics', s.diagnostics
       ? `${s.diagnostics.errors} errors, ${s.diagnostics.warnings} warnings, ${s.diagnostics.infos} infos`
       : '-'],
@@ -437,12 +440,19 @@ function renderPanels() {
   ui.skipped.innerHTML = doc.skipped
     .map((k) => {
       const extra = Object.entries(k)
-        .filter(([key]) => !['line', 'block', 'reason'].includes(key))
+        .filter(([key]) => !['line', 'block', 'reason', 'calls'].includes(key))
         .map(([key, v]) => `${key}: ${JSON.stringify(v)}`)
+        .concat(k.calls ? [inCalls(k.calls)] : [])
         .join(', ');
       return `<li data-line="${k.line}"><span class="ln">${k.line + 1}</span><span class="why">${esc(k.reason)}</span> ${esc(extra)}<span class="block">${esc(k.block)}</span></li>`;
     })
     .join('') || '<li>none</li>';
+}
+
+// Where a block of a called body ran from: the lines of the calls, outermost
+// first, counted from 1 like the other line numbers.
+function inCalls(calls) {
+  return `called from line ${calls.map((l) => l + 1).join(' > ')}`;
 }
 
 for (const list of [ui.diagnostics, ui.findings, ui.skipped]) {
@@ -493,7 +503,7 @@ function update() {
   ui.scrub.value = k;
 
   const letters = doc.settings?.machine ? [doc.settings.machine.tilt?.letter, doc.settings.machine.rotary?.letter] : ['tilt', 'rotary'];
-  ui.hudLine.textContent = `N${s.line + 1}  ${s.block}`;
+  ui.hudLine.textContent = `N${s.line + 1}  ${s.block}${s.calls ? `   (${inCalls(s.calls)})` : ''}`;
   ui.hudState.textContent = [
     `${s.kind} / ${s.mode}`,
     s.feed != null ? `F${fmt(s.feed, 0)}` : 'rapid',

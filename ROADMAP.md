@@ -48,6 +48,9 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
   documented choice about unit conversion.
 - **Diagnostics** (done): nclex's lint in the output, so that a consumer sees
   unknown codes, conflicting words and doubtful arcs beside the path.
+- **Subprograms in the same file** (done): `M98 P` and Haas `M97 P` expanded
+  with repeat counts, nested calls and the modal state carried through; a call
+  that cannot be followed exactly is skipped with the reason.
 
 Exit criteria: corpus of at least 20 real programs passing; 24 h of fuzzing
 without a finding; release artifacts produced by CI only.
@@ -62,9 +65,9 @@ Goal: build what is skipped today, where it can be built exactly.
 - **Coordinate transforms**: G52 local shift, G92 preset, G68 2-D rotation and
   G51.1 mirror modelled exactly; scaling (G51) only when uniform. Unsupported
   combinations stay skipped.
-- **Subprograms**: M98 P / G65 P resolved from a configurable program
-  directory, with call depth and repeat counts; missing programs reported as
-  skipped, not errors. Macro variables (`#`) only where nclex evaluates them.
+- **Subprograms from other files**: M98 P / M198 resolved from a
+  configurable program directory; missing programs reported as skipped, not
+  errors. G65 and macro variables (`#`) only where nclex evaluates them.
 - **Work offsets table**: optional G54-G59 / G54.1 values in settings, so
   blocks in different systems land in one coordinate frame.
 

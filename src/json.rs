@@ -17,7 +17,9 @@
 use crate::analysis::{Analysis, Issue};
 use crate::diagnostics::{Category, Counts, Diagnostic, Severity};
 use crate::geom::{Frame, V3};
-use crate::path::{Kind, Modal, Mode, Pose, ProgramEnd, Segment, SkipReason, Toolpath};
+use crate::path::{
+    Kind, Modal, Mode, Pose, ProgramEnd, Segment, SkipReason, Subprograms, Toolpath,
+};
 use crate::settings::Settings;
 use nclex::program::Program;
 use schemars::{JsonSchema, Schema, schema_for};
@@ -127,6 +129,8 @@ pub struct Summary {
     pub program_end: Option<ProgramEnd>,
     /// How many diagnostics of nclex's lint, by severity.
     pub diagnostics: Counts,
+    /// Subprogram calls expanded and lines read from them.
+    pub subprograms: Subprograms,
 }
 
 /// The largest value and the line where it occurs.
@@ -170,6 +174,10 @@ pub struct FindingOut {
 pub struct SkippedOut {
     pub line: usize,
     pub block: String,
+    /// The lines of the subprogram calls the block runs inside, outermost
+    /// first; left out in the main program.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<usize>,
     #[serde(flatten)]
     pub reason: SkipReason,
 }
@@ -180,6 +188,10 @@ pub struct SegmentOut {
     pub line: usize,
     /// Program line text.
     pub block: String,
+    /// The lines of the subprogram calls the block runs inside, outermost
+    /// first; left out in the main program.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<usize>,
     pub kind: Kind,
     pub mode: Mode,
     /// Units per minute; `null` for G0 and an unknown feed.
@@ -275,6 +287,7 @@ impl Parts<'_> {
                 }),
                 program_end: self.toolpath.end.clone(),
                 diagnostics: Counts::of(self.diagnostics),
+                subprograms: self.toolpath.subprograms,
             },
         }
     }
@@ -302,6 +315,7 @@ impl Parts<'_> {
         self.toolpath.skipped.iter().map(|s| SkippedOut {
             line: s.line,
             block: self.block(s.line),
+            calls: s.calls.clone(),
             reason: s.reason.clone(),
         })
     }
@@ -324,6 +338,7 @@ impl Parts<'_> {
                 SegmentOut {
                     line: s.line,
                     block: self.block(s.line),
+                    calls: s.calls.clone(),
                     kind: s.kind,
                     mode: s.mode,
                     feed: s.feed,

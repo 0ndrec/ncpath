@@ -37,6 +37,7 @@ mod kinematics;
 mod path;
 mod rapid;
 mod settings;
+mod subprogram;
 mod words;
 
 use analysis::analyze;
@@ -60,7 +61,8 @@ Usage:
 Options:
   -o, --output <file>       where to write (default: stdout)
   -s, --settings <file>     machine and thresholds in JSON; missing fields use defaults
-      --ndjson              one record per line: header, finding, skipped, segment, end
+      --ndjson              one record per line: header, diagnostic, finding, skipped,
+                            segment, end
       --digits <n>          digits after the decimal point, 0-12 (default 4)
       --full-precision      no rounding
       --pretty              indented document (not with --ndjson)

@@ -752,15 +752,36 @@
           }
         },
         "subprogram_call": {
-          "description": "Subprogram or macro call: not expanded; positions after it are unknown.",
+          "description": "Subprogram or macro call. A call of `subprograms.call` or\n`subprograms.local_call` is expanded when it can be; any other, and one\nthat cannot be expanded, is skipped and positions after it are unknown.",
           "type": "array",
           "default": [
+            "M97",
             "M98",
             "M198",
             "G65"
           ],
           "items": {
             "$ref": "#/$defs/Code"
+          }
+        },
+        "subprograms": {
+          "description": "How subprogram calls are expanded.",
+          "$ref": "#/$defs/SubprogramCodes",
+          "default": {
+            "call": [
+              "M98"
+            ],
+            "local_call": [
+              "M97"
+            ],
+            "max_depth": 10,
+            "max_lines": 5000000,
+            "number_word": "P",
+            "packed_repeat": "refuse",
+            "repeat_word": "L",
+            "return": [
+              "M99"
+            ]
           }
         },
         "tcp": {
@@ -1207,6 +1228,91 @@
         }
       ]
     },
+    "NotExpanded": {
+      "description": "Why a subprogram call was not expanded. Positions after it are unknown.",
+      "oneOf": [
+        {
+          "description": "A call ncpath does not follow: a macro call (`G65`, whose words are the\nmacro's arguments) or a call of a program outside the file (`M198`).",
+          "type": "string",
+          "const": "NotExpandable"
+        },
+        {
+          "description": "No number word, or a number or repeat count that is not a whole\nnumber (at least 1 for the count), or one given by a macro variable.",
+          "type": "string",
+          "const": "Arguments"
+        },
+        {
+          "description": "The call block has axis words too.",
+          "type": "string",
+          "const": "AxisWords"
+        },
+        {
+          "description": "The call, or the return of the called body, has a block-skip mark: the\noperator's switch decides whether it runs.",
+          "type": "string",
+          "const": "BlockSkip"
+        },
+        {
+          "description": "No program or block with this number in the file.",
+          "type": "string",
+          "const": "NotFound"
+        },
+        {
+          "description": "More than one program, or block in the program, with this number.",
+          "type": "string",
+          "const": "Ambiguous"
+        },
+        {
+          "description": "The called body has no return before the next program, a program\ndelimiter, a program end or the end of the file.",
+          "type": "string",
+          "const": "NoReturn"
+        },
+        {
+          "description": "The called body returns with a jump (`M99 P`).",
+          "type": "string",
+          "const": "ReturnJump"
+        },
+        {
+          "description": "The called body has macro statements (`#1=…`, `IF`, `GOTO`, `WHILE`),\nwhich ncpath does not run.",
+          "type": "string",
+          "const": "MacroStatements"
+        },
+        {
+          "description": "The body calls itself, directly or through other calls.",
+          "type": "string",
+          "const": "Recursive"
+        },
+        {
+          "description": "Deeper than `gcode.subprograms.max_depth`.",
+          "type": "string",
+          "const": "TooDeep"
+        },
+        {
+          "description": "The expanded program would have more than `gcode.subprograms.max_lines`\nlines.",
+          "type": "string",
+          "const": "TooManyLines"
+        }
+      ]
+    },
+    "PackedRepeat": {
+      "description": "How `M98 P30100` is read. On a Fanuc-type control the digits before the\nlast four may be a repeat count (three times `O0100`); on a Haas the\nnumber is the program (`O30100`). Which one a control does is not in the\nprogram.",
+      "oneOf": [
+        {
+          "description": "Read the number whole, but do not expand the call (`Ambiguous`) when\nits last four digits name a program in the file too.",
+          "type": "string",
+          "const": "refuse"
+        },
+        {
+          "description": "The last four digits are the program, the digits before them the\nrepeat count; with a repeat word as well the call is not expanded.",
+          "type": "string",
+          "const": "split"
+        },
+        {
+          "description": "The number is the program.",
+          "type": "string",
+          "const": "whole"
+        }
+      ]
+    },
     "Peak": {
       "description": "The largest value and the line where it occurs.",
       "type": "object",
@@ -1358,6 +1464,15 @@
         "block": {
           "description": "Program line text.",
           "type": "string"
+        },
+        "calls": {
+          "description": "The lines of the subprogram calls the block runs inside, outermost\nfirst; left out in the main program.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
         },
         "feed": {
           "description": "Units per minute; `null` for G0 and an unknown feed.",
@@ -1548,10 +1663,27 @@
               "M99"
             ],
             "subprogram_call": [
+              "M97",
               "M98",
               "M198",
               "G65"
             ],
+            "subprograms": {
+              "call": [
+                "M98"
+              ],
+              "local_call": [
+                "M97"
+              ],
+              "max_depth": 10,
+              "max_lines": 5000000,
+              "number_word": "P",
+              "packed_repeat": "refuse",
+              "repeat_word": "L",
+              "return": [
+                "M99"
+              ]
+            },
             "tcp": {
               "angles": [
                 "G43.4"
@@ -1827,6 +1959,15 @@
         "block": {
           "type": "string"
         },
+        "calls": {
+          "description": "The lines of the subprogram calls the block runs inside, outermost\nfirst; left out in the main program.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
         "line": {
           "type": "integer",
           "format": "uint",
@@ -1959,7 +2100,7 @@
           ]
         },
         {
-          "description": "A subprogram or macro call (`M98`, `G65`; motion blocks under `G66`)\nis not expanded; positions after it are unknown.",
+          "description": "A subprogram or macro call (`M98`, `G65`; motion blocks under `G66`)\nthat is not expanded, and why; positions after it are unknown.",
           "type": "object",
           "properties": {
             "code": {
@@ -1968,11 +2109,15 @@
             "reason": {
               "type": "string",
               "const": "Subprogram"
+            },
+            "why": {
+              "$ref": "#/$defs/NotExpanded"
             }
           },
           "required": [
             "reason",
-            "code"
+            "code",
+            "why"
           ]
         },
         {
@@ -2114,6 +2259,101 @@
         "rotary"
       ]
     },
+    "SubprogramCodes": {
+      "description": "Subprogram calls that are expanded: the body of the called program is\nread in place of the call, with the modal state of the call, as many\ntimes as the repeat word says. From Haas's pages for `M97`, `M98` and\n`M99`.",
+      "type": "object",
+      "properties": {
+        "call": {
+          "description": "Call of a program by its number (`M98 P100`: the program `O100` in the\nsame file). Each must also be in `subprogram_call`.",
+          "type": "array",
+          "default": [
+            "M98"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "local_call": {
+          "description": "Call of a block by its number in the same program (Haas `M97 P100`:\nfrom the block `N100`). Each must also be in `subprogram_call`.",
+          "type": "array",
+          "default": [
+            "M97"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "max_depth": {
+          "description": "Largest number of calls inside one another. A deeper call is not\nexpanded (`TooDeep`). A limit of ncpath, not of a control.",
+          "type": "integer",
+          "format": "uint",
+          "default": 10,
+          "minimum": 0
+        },
+        "max_lines": {
+          "description": "Largest number of lines read from called bodies, each repetition\ncounted. A call that would go over it, with the calls inside it, is not\nexpanded at all (`TooManyLines`). A limit of ncpath: a few levels of\n`L99` make billions of lines.",
+          "type": "integer",
+          "format": "uint",
+          "default": 5000000,
+          "minimum": 0
+        },
+        "number_word": {
+          "description": "The word with the program or block number.",
+          "type": "string",
+          "default": "P",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "packed_repeat": {
+          "description": "How a program number of more than four digits is read in a `call`.",
+          "$ref": "#/$defs/PackedRepeat",
+          "default": "refuse"
+        },
+        "repeat_word": {
+          "description": "The word with the repeat count (`L4`: four times); `null`: none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "L",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "return": {
+          "description": "Return from a subprogram (`M99`). In the main program it is read as a\nprogram end if it is in `program_end`.",
+          "type": "array",
+          "default": [
+            "M99"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Subprograms": {
+      "description": "Subprogram calls expanded and the lines read from them.",
+      "type": "object",
+      "properties": {
+        "calls": {
+          "description": "Calls expanded, each repetition counted.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "lines": {
+          "description": "Lines read from called bodies, each repetition counted.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "calls",
+        "lines"
+      ]
+    },
     "Summary": {
       "description": "Program totals.",
       "type": "object",
@@ -2203,6 +2443,10 @@
           "format": "uint",
           "minimum": 0
         },
+        "subprograms": {
+          "description": "Subprogram calls expanded and lines read from them.",
+          "$ref": "#/$defs/Subprograms"
+        },
         "tilt_used": {
           "description": "Tilt range [min, max], degrees.",
           "type": "array",
@@ -2226,7 +2470,8 @@
         "rotary_travel",
         "max_rotary_speed",
         "max_linear_speed",
-        "diagnostics"
+        "diagnostics",
+        "subprograms"
       ]
     },
     "TcpCodes": {

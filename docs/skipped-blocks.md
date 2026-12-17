@@ -25,7 +25,7 @@ move is skipped: the one that brings the axis back to a known place.
 | tilted plane set or cancelled (`G68.2`, `G68.4`, `G69`) | X Y Z |
 | machine coordinate move (`G28`, `G53`, ...) | the axes it mentions, all if none |
 | probing (`G31`) | the axes it mentions |
-| subprogram or macro call (`M98`, `G65`) | all |
+| subprogram or macro call that is not expanded (`G65`, an `M98` that cannot be followed) | all |
 | canned cycle | Z, and X Y when given incrementally |
 | transform set or cancelled | per rule: X Y Z or all |
 | tool axis control (`G53.1`) | none: the angles come from inverse kinematics; lost only if there is no solution |
@@ -41,11 +41,35 @@ move is skipped: the one that brings the axis back to a known place.
 | `TooManyPoses` | `needed`, `limit` | the block needs more poses than `max_poses_per_segment` | raise the limit, or `tol` / `angle_step` |
 | `MachineCoordinates` | `code` | a move in machine coordinates or via the reference point | expected; the next move is skipped too (`UnknownPosition`) |
 | `Probe` | `code` | a probing move: where it stops is unknown | expected |
-| `Subprogram` | `code` | a subprogram or macro call, or motion under a modal macro | subprograms are not expanded yet |
+| `Subprogram` | `code`, `why` | a subprogram or macro call that was not expanded, or motion under a modal macro (`G66`) | see [below](#subprogram-calls) |
 | `Transform` | `code` | motion while a transform ncpath does not model is active (`G52`, `G92`, `G68`, `G51`, `G51.1`, `G12.1`, or a tilted plane given other than by Euler angles) | the path under it is not drawn |
 | `ToolAxisControl` | `angles` | `G53.1` turns the rotary axes to the plane; the turn itself is not drawn | informational: `angles` are the resulting `[tilt, rotary]`, or `null` if unreachable |
 | `OffsetData` | `code` | `G10` / `G11` data setting | offsets written by the program are not applied |
 | `ForeignAxis` | `axes` | a move of an axis of the dialect the machine model does not have (`A` on a B/C table) | the block is not drawn; the other axes in it end where it says, later blocks are built as if these axes had not moved. Use a machine model with these axes, or accept the gap |
+
+## Subprogram calls
+
+An `M98` (program of the same file) or `M97` (block of the same program) is
+expanded when ncpath can follow it exactly. When it cannot, the call is
+skipped as `Subprogram` and `why` says what stopped it:
+
+| `why` | the call | what to do |
+|---|---|---|
+| `NotExpandable` | is a macro call (`G65`, whose words are arguments), a call of a program outside the file (`M198`), or motion under a modal macro (`G66`) | ncpath does not run macros |
+| `Arguments` | has no number word, a number or repeat count that is not a whole number (or a count below 1), or one given by a macro variable | |
+| `AxisWords` | has axis words too | |
+| `BlockSkip` | or the return of the body has a block-skip mark (`/`): the operator's switch decides | |
+| `NotFound` | names a program or block the file does not have | put the subprogram in the same file |
+| `Ambiguous` | names a program or block that is in the file twice, or a packed number (see `packed_repeat`) | |
+| `NoReturn` | runs a body without a return before the next program, a `%`, a program end or the end of the file | |
+| `ReturnJump` | runs a body that returns with a jump (`M99 P`) | |
+| `MacroStatements` | runs a body with macro statements (`#1=…`, `IF`, `GOTO`, `WHILE`) | ncpath does not run them |
+| `Recursive` | runs a body it is already inside | |
+| `TooDeep` | is deeper than `gcode.subprograms.max_depth` | |
+| `TooManyLines` | would read more lines than `gcode.subprograms.max_lines`, with the calls inside it | raise the limit |
+
+A call that is not expanded does not stop the others: an outer call is still
+expanded when a call inside its body is not.
 
 ## Things that are not skipped, but worth knowing
 
@@ -53,10 +77,12 @@ move is skipped: the one that brings the axis back to a known place.
   applied: the tip is the programmed contour.
 - **Work offsets** are not known to ncpath: blocks in G55 lie in G55's own
   coordinates. `modal.wcs` tells which system a block is in.
-- **Program end** (`M30`, `M2`, `M99` by default) stops reading.
-  `summary.program_end` says where, and how many lines with words follow it
-  unread: subprogram bodies after `M30` run only when called, and calls are
-  not expanded yet.
+- **Program end** (`M30`, `M2`, `M99` by default) of the main program stops
+  reading. `summary.program_end` says where, and how many lines with words
+  follow it that no expanded call read.
+- **Expanded calls** are not skipped: their bodies are built where the call is,
+  and their blocks have `calls`. See `gcode.subprograms` in
+  [Settings](settings.md#gcodesubprograms).
 - **Turning programs are refused**, not skipped: a block with a lathe axis
   word (`gcode.turning_axes`, `U` and `W` by default) outside a call, a dwell
   or data setting ends the run with exit code 1, and so does a turning dialect

@@ -78,13 +78,42 @@ Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
 | `work_offsets.codes` | `G54`-`G59` | work coordinate systems |
 | `work_offsets.extended`, `number_word` | `["G54.1"]`, `"P"` | numbered systems |
 | `program_end` | `M30 M2 M99` | no lines are read after it |
-| `subprogram_call` | `M98 M198 G65` | not expanded; all positions are lost |
+| `subprogram_call` | `M97 M98 M198 G65` | a call: expanded when it is in `subprograms` and can be followed exactly, otherwise skipped with all positions lost |
+| `subprograms` | see below | which calls are expanded and how |
 | `dwell` | `G4` | axis words are time, not motion |
 | `data_setting` | `G10 G11` | offset data; skipped |
 | `machine_coordinates` | `G27 G28 G29 G30 G53` | moves outside the work system; the axes mentioned are lost |
 | `probe` | `G31` | probing; the axes mentioned are lost |
 | `transforms` | see below | coordinate transforms ncpath does not model |
 | `turning_axes` | `["U","W"]` | lathe-only axis letters: a program that moves one, or a turning dialect (default plane ZX) with one as an axis, is refused. Empty turns the check off, for a mill with such axes. A dialect with incremental addresses (`U` for `X`) is refused either way |
+
+### `gcode.subprograms`
+
+A call listed here is replaced by the lines of the called body, up to and with
+its return, as many times as it repeats. nclex then reads the expanded lines as
+one program, so modal state passes into the body and back as on the control: a
+`G91` before the call holds in the body, a feed set in the body holds after
+it. Every block in the output keeps its line in the file and the lines of the
+calls it runs inside (`calls`). The rules are from Haas's pages for `M97`,
+`M98` and `M99`; Fanuc's manuals are not public, so `packed_repeat` leaves the
+choice to you.
+
+| field | default | meaning |
+|---|---|---|
+| `call` | `["M98"]` | call of a program of the same file by its number: `M98 P100` runs `O100` (or `O0100`, `O00100`) |
+| `local_call` | `["M97"]` | call of a block of the same program by its number: `M97 P100` runs from `N100` |
+| `return` | `["M99"]` | the end of a called body. In the main program it is the program end, as `program_end` says |
+| `number_word` | `"P"` | the word with the program or block number |
+| `repeat_word` | `"L"` | the word with the repeat count; `null` for none |
+| `packed_repeat` | `"refuse"` | how a `call` number of more than four digits is read. `"split"`: the last four digits are the program, the ones before the repeat count (`P30100`: `O0100` three times; Fanuc). `"whole"`: the number is the program (`O30100`; Haas). `"refuse"`: whole, unless the last four digits name a program of the file too; then the call is not expanded (`Ambiguous`) |
+| `max_depth` | `10` | calls inside one another; a deeper one is not expanded. A limit of ncpath, not of a control |
+| `max_lines` | `5000000` | lines read from called bodies, each repetition counted. A call that would go over it, with the calls inside it, is not expanded at all: a few levels of `L99` would make billions of lines |
+
+A call is expanded only when it can be followed exactly. Otherwise it is skipped
+as before, with all positions lost, and the skipped block says why (`why`, see
+[Skipped blocks](skipped-blocks.md#subprogram-calls)). Calls in
+`subprogram_call` but in neither list (`G65`, `M198`) are never expanded.
+Lint diagnostics are of the program as written, not of the expanded lines.
 
 ### `gcode.transforms`
 

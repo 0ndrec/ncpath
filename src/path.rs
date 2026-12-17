@@ -12,6 +12,7 @@ use crate::geom::{Frame, V3, Z, dist, dot, lerp3, normalize, slerp};
 use crate::kinematics::Kinematics;
 use crate::rapid::{Joints, dogleg};
 use crate::settings::{Rapid, Settings};
+use crate::subprogram::{NotExpanded, Role, expand};
 use crate::words::Words;
 use nclex::lex::TokenKind;
 use nclex::modal::{self, Distance, FeedMode, Motion, SpeedMode};
@@ -161,6 +162,9 @@ pub struct Segment {
     pub frame: Option<Frame>,
     /// Poses from the start to the end of the block (at least two).
     pub poses: Vec<Pose>,
+    /// The original lines of the calls the block is inside, outermost first;
+    /// empty in the main program.
+    pub calls: Vec<usize>,
 }
 
 impl Segment {
@@ -194,8 +198,8 @@ pub enum SkipReason {
     /// A probing move (`G31`): where it stops is unknown.
     Probe { code: String },
     /// A subprogram or macro call (`M98`, `G65`; motion blocks under `G66`)
-    /// is not expanded; positions after it are unknown.
-    Subprogram { code: String },
+    /// that is not expanded, and why; positions after it are unknown.
+    Subprogram { code: String, why: NotExpanded },
     /// A coordinate transform the builder does not track is active
     /// (`G52`, `G92`, `G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`).
     Transform { code: String },
@@ -216,6 +220,8 @@ pub enum SkipReason {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Skipped {
     pub line: usize,
+    /// The original lines of the calls the block is inside, outermost first.
+    pub calls: Vec<usize>,
     pub reason: SkipReason,
 }
 
@@ -233,12 +239,25 @@ pub struct ProgramEnd {
 /// Build result.
 #[derive(Debug, Clone, Default)]
 pub struct Toolpath {
+    /// Built blocks, in the order they run.
     pub segments: Vec<Segment>,
-    /// Blocks that could move the machine but were not built, in line order.
+    /// Blocks that could move the machine but were not built, in the order
+    /// they run.
     pub skipped: Vec<Skipped>,
     /// Where the build stopped; `None` if the program has no end code and
     /// every line was read.
     pub end: Option<ProgramEnd>,
+    /// What the expansion of subprogram calls read.
+    pub subprograms: Subprograms,
+}
+
+/// Subprogram calls expanded and the lines read from them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Subprograms {
+    /// Calls expanded, each repetition counted.
+    pub calls: usize,
+    /// Lines read from called bodies, each repetition counted.
+    pub lines: usize,
 }
 
 /// The spindle speed in revolutions per minute: the S word in G97, `None`
@@ -345,24 +364,29 @@ enum Outcome {
     Fail(String),
 }
 
-/// Builds the path. The settings must pass [`Settings::validate`].
+/// Builds the path. The settings must pass [`Settings::validate`]. Subprogram
+/// calls are expanded first ([`expand`]): the build walks the expanded lines,
+/// and every line in the result is a line of `program`.
 ///
 /// # Errors
 ///
 /// A state this build cannot name (see [`Modal::of`]), with its line.
-pub fn toolpath(program: &Program, settings: &Settings) -> Result<Toolpath, String> {
+pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, String> {
     let m: &dyn Kinematics = &settings.machine;
     let g = &settings.gcode;
+    let e = expand(original, g).map_err(|err| format!("expanding subprograms: {err}"))?;
+    let program = e.program();
     let [tilt, rot] = m.letters();
     let [x, y, z] = g.linear_axes;
     let letters = [x, y, z, tilt, rot];
+    let walk_end = e.end().map_or(program.line_count(), |end| end + 1);
 
     // Axes the program mentions, in the lines the build reads (up to the
-    // first program end) and not as call arguments, dwell time or offset data.
-    // Turning to the plane sets the angles itself, so the rotary axes count as
-    // mentioned too.
+    // main program end, with the bodies of expanded calls) and not as call
+    // arguments, dwell time or offset data. Turning to the plane sets the
+    // angles itself, so the rotary axes count as mentioned too.
     let mut used = [false; 5];
-    for line in program.lines() {
+    for line in program.lines_in(0..walk_end) {
         let w = Words::of(&line);
         if !not_axis_words(&w, g) {
             for (k, a) in letters.into_iter().enumerate() {
@@ -372,9 +396,6 @@ pub fn toolpath(program: &Program, settings: &Settings) -> Result<Toolpath, Stri
         if w.any(&g.tilted_plane.tool_axis_control).is_some() {
             used[3] = true;
             used[4] = true;
-        }
-        if w.any(&g.program_end).is_some() {
-            break;
         }
     }
     // Axes of the dialect the machine model does not have.
@@ -417,32 +438,38 @@ pub fn toolpath(program: &Program, settings: &Settings) -> Result<Toolpath, Stri
             active: Vec::new(),
         },
     };
-    let mut out = Toolpath::default();
-    for (line, state) in states(program) {
+    let mut out = Toolpath {
+        subprograms: Subprograms {
+            calls: e.calls,
+            lines: e.lines,
+        },
+        ..Toolpath::default()
+    };
+    for (walk, (line, state)) in states(program).enumerate().take(walk_end) {
         let w = Words::of(&line);
-        match b.block(&line, &state, &w) {
-            Outcome::Segment(s) => out.segments.push(*s),
+        let at = e.line(walk);
+        match b.block(&line, &state, &w, e.role(walk)) {
+            Outcome::Segment(mut s) => {
+                s.line = at;
+                s.calls = e.calls(walk).to_vec();
+                out.segments.push(*s);
+            }
             Outcome::Skip(reason) => out.skipped.push(Skipped {
-                line: line.index(),
+                line: at,
+                calls: e.calls(walk).to_vec(),
                 reason,
             }),
             Outcome::Nothing => {}
-            Outcome::Fail(e) => return Err(format!("line {}: {e}", line.index() + 1)),
+            Outcome::Fail(err) => return Err(format!("line {}: {err}", at + 1)),
         }
-        if let Some(code) = w.any(&g.program_end) {
-            let blocks_after = program
-                .lines_in(line.index() + 1..program.line_count())
-                .filter(|l| {
-                    l.tokens()
-                        .any(|t| matches!(t.kind(), TokenKind::Word { .. }))
-                })
-                .count();
+        if Some(walk) == e.end()
+            && let Some(code) = w.any(&g.program_end)
+        {
             out.end = Some(ProgramEnd {
-                line: line.index(),
+                line: at,
                 code: code.to_string(),
-                blocks_after,
+                blocks_after: e.unread_after_end(),
             });
-            break;
         }
     }
     Ok(out)
@@ -478,7 +505,7 @@ impl Builder<'_> {
         }
     }
 
-    fn block(&mut self, line: &Line<'_>, state: &State, w: &Words) -> Outcome {
+    fn block(&mut self, line: &Line<'_>, state: &State, w: &Words, role: Role) -> Outcome {
         let m = self.m;
         let g = self.g;
 
@@ -555,9 +582,16 @@ impl Builder<'_> {
 
         // Service blocks nclex may treat as motion.
         if let Some(code) = w.any(&g.subprogram_call) {
+            // An expanded call goes on into its body, positions known.
+            let why = match role {
+                Role::Expanded => return Outcome::Nothing,
+                Role::NotExpanded(why) => why,
+                Role::Plain | Role::Return => NotExpanded::NotExpandable,
+            };
             self.t.forget_all();
             return Outcome::Skip(SkipReason::Subprogram {
                 code: code.to_string(),
+                why,
             });
         }
         if w.any(&g.dwell).is_some() {
@@ -619,7 +653,10 @@ impl Builder<'_> {
                 Active::Rule(i) => {
                     let rule = &g.transforms[i];
                     let reason = match rule.report_as {
-                        ReportAs::Subprogram => SkipReason::Subprogram { code },
+                        ReportAs::Subprogram => SkipReason::Subprogram {
+                            code,
+                            why: NotExpanded::NotExpandable,
+                        },
                         ReportAs::Transform => SkipReason::Transform { code },
                     };
                     (reason, rule.lost)
@@ -857,6 +894,7 @@ impl Builder<'_> {
             },
             frame: self.t.frame,
             poses,
+            calls: Vec::new(),
         }))
     }
 
@@ -1246,15 +1284,57 @@ mod tests {
     }
 
     #[test]
+    fn an_expanded_call_keeps_positions_and_modal_state() {
+        // G91 before the call holds in the body; the feed set in the body
+        // holds after it; positions run on through the call.
+        let src = "G90G0X0Y0Z10.\nG91\nM98P2L2\nG90G0X0.\nM30\nO2\nG1X10.F200\nM99\n";
+        let tp = run_with(src, &Settings::default());
+        // Only the first move, from an unknown start.
+        let skipped: Vec<_> = tp.skipped.iter().map(|s| s.line).collect();
+        assert_eq!(skipped, [0]);
+        let ends: Vec<_> = tp
+            .segments
+            .iter()
+            .map(|s| (s.line, s.calls.clone(), s.tips().last().unwrap()[0], s.feed))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                (6, vec![2], 10.0, Some(200.0)),
+                (6, vec![2], 20.0, Some(200.0)),
+                (3, vec![], 0.0, None),
+            ]
+        );
+        assert_eq!(tp.subprograms.calls, 2);
+        assert_eq!(tp.subprograms.lines, 4);
+        assert_eq!(
+            tp.end.as_ref().map(|e| (e.line, e.blocks_after)),
+            Some((4, 0))
+        );
+    }
+
+    #[test]
     fn subprogram_calls_are_reported_and_lose_position() {
         let src = "G90G0X1.Y2.Z3.\nG0X2.\nM98P100\nG0X5.\nG65P9000X7.\nG0X1.Y1.Z1.\nG0X2.\nM30\n";
         assert_eq!(
             reasons(src),
             [
                 (0, unknown("XYZ")),
-                (2, SkipReason::Subprogram { code: "M98".into() }),
+                (
+                    2,
+                    SkipReason::Subprogram {
+                        code: "M98".into(),
+                        why: NotExpanded::NotFound
+                    }
+                ),
                 (3, unknown("XYZ")),
-                (4, SkipReason::Subprogram { code: "G65".into() }),
+                (
+                    4,
+                    SkipReason::Subprogram {
+                        code: "G65".into(),
+                        why: NotExpanded::NotExpandable
+                    }
+                ),
                 (5, unknown("XYZ")),
             ]
         );
@@ -1326,7 +1406,13 @@ mod tests {
             r,
             [
                 (0, unknown("XYZ")),
-                (2, SkipReason::Subprogram { code: "G66".into() }),
+                (
+                    2,
+                    SkipReason::Subprogram {
+                        code: "G66".into(),
+                        why: NotExpanded::NotExpandable
+                    }
+                ),
                 (4, unknown("XYZ")),
             ]
         );

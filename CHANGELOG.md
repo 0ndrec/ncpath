@@ -19,6 +19,15 @@ Output format version 3: consumers that match exhaustively must be updated.
   build or change the exit code.
 - Settings `diagnostics.enabled` and `diagnostics.ignore`; an ignored code
   that nclex does not have is an error.
+- Subprogram calls in the same file are expanded: `M98 P` runs the program
+  `O` of that number, Haas `M97 P` the block `N` of that number, `L` times,
+  with calls inside calls. The modal state passes into the body and back as
+  on the control. Blocks of a called body keep their line in the file and get
+  `calls`, the lines of the calls they run inside; `summary.subprograms`
+  counts the calls and lines. The demo shows both. Settings
+  `gcode.subprograms`; `M97` joins `gcode.subprogram_call`.
+- A call that is not expanded says why: `Subprogram` skips have `why`
+  (`NotFound`, `MacroStatements`, `Recursive`, `TooManyLines` and the rest).
 
 ### Fixed
 
@@ -44,6 +53,9 @@ Output format version 3: consumers that match exhaustively must be updated.
 - A feed mode or spindle state that a newer nclex might add is reported:
   an unknown feed mode gives `feed: null`, an unknown spindle state ends the
   run with exit code 1 instead of a guessed value.
+- `segments` and `skipped` are in the order the blocks run, which is the
+  line order unless a call is expanded. `summary.program_end.blocks_after`
+  counts only the lines after the end that no expanded call read.
 
 ## 0.2.0 (2026-12-14)
 

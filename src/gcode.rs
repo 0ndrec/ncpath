@@ -113,8 +113,12 @@ pub struct GCode {
     /// Program end: no lines are read after it. Where the program ended and
     /// how many lines follow is in `summary.program_end`.
     pub program_end: Vec<Code>,
-    /// Subprogram or macro call: not expanded; positions after it are unknown.
+    /// Subprogram or macro call. A call of `subprograms.call` or
+    /// `subprograms.local_call` is expanded when it can be; any other, and one
+    /// that cannot be expanded, is skipped and positions after it are unknown.
     pub subprogram_call: Vec<Code>,
+    /// How subprogram calls are expanded.
+    pub subprograms: SubprogramCodes,
     /// Dwell: axis words in the block are time, not motion.
     pub dwell: Vec<Code>,
     /// Offset and parameter data setting.
@@ -131,6 +135,72 @@ pub struct GCode {
     /// them an axis is refused, and so is a program with one of them in a
     /// block that is not a call, a dwell or data setting. Empty: no check.
     pub turning_axes: Vec<char>,
+}
+
+/// Subprogram calls that are expanded: the body of the called program is
+/// read in place of the call, with the modal state of the call, as many
+/// times as the repeat word says. From Haas's pages for `M97`, `M98` and
+/// `M99`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SubprogramCodes {
+    /// Call of a program by its number (`M98 P100`: the program `O100` in the
+    /// same file). Each must also be in `subprogram_call`.
+    pub call: Vec<Code>,
+    /// Call of a block by its number in the same program (Haas `M97 P100`:
+    /// from the block `N100`). Each must also be in `subprogram_call`.
+    pub local_call: Vec<Code>,
+    /// Return from a subprogram (`M99`). In the main program it is read as a
+    /// program end if it is in `program_end`.
+    #[serde(rename = "return")]
+    pub return_: Vec<Code>,
+    /// The word with the program or block number.
+    pub number_word: char,
+    /// The word with the repeat count (`L4`: four times); `null`: none.
+    pub repeat_word: Option<char>,
+    /// How a program number of more than four digits is read in a `call`.
+    pub packed_repeat: PackedRepeat,
+    /// Largest number of calls inside one another. A deeper call is not
+    /// expanded (`TooDeep`). A limit of ncpath, not of a control.
+    pub max_depth: usize,
+    /// Largest number of lines read from called bodies, each repetition
+    /// counted. A call that would go over it, with the calls inside it, is not
+    /// expanded at all (`TooManyLines`). A limit of ncpath: a few levels of
+    /// `L99` make billions of lines.
+    pub max_lines: usize,
+}
+
+/// How `M98 P30100` is read. On a Fanuc-type control the digits before the
+/// last four may be a repeat count (three times `O0100`); on a Haas the
+/// number is the program (`O30100`). Which one a control does is not in the
+/// program.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PackedRepeat {
+    /// Read the number whole, but do not expand the call (`Ambiguous`) when
+    /// its last four digits name a program in the file too.
+    #[default]
+    Refuse,
+    /// The last four digits are the program, the digits before them the
+    /// repeat count; with a repeat word as well the call is not expanded.
+    Split,
+    /// The number is the program.
+    Whole,
+}
+
+impl Default for SubprogramCodes {
+    fn default() -> Self {
+        Self {
+            call: codes(&[Code::m(98.0)]),
+            local_call: codes(&[Code::m(97.0)]),
+            return_: codes(&[Code::m(99.0)]),
+            number_word: 'P',
+            repeat_word: Some('L'),
+            packed_repeat: PackedRepeat::Refuse,
+            max_depth: 10,
+            max_lines: 5_000_000,
+        }
+    }
 }
 
 /// Tool centre point control (TCP).
@@ -234,7 +304,8 @@ impl Default for GCode {
             tilted_plane: TiltedPlaneCodes::default(),
             work_offsets: WorkOffsetCodes::default(),
             program_end: codes(&[m(30.0), m(2.0), m(99.0)]),
-            subprogram_call: codes(&[m(98.0), m(198.0), g(65.0)]),
+            subprogram_call: codes(&[m(97.0), m(98.0), m(198.0), g(65.0)]),
+            subprograms: SubprogramCodes::default(),
             dwell: codes(&[g(4.0)]),
             data_setting: codes(&[g(10.0), g(11.0)]),
             machine_coordinates: codes(&[g(27.0), g(28.0), g(29.0), g(30.0), g(53.0)]),
@@ -317,6 +388,7 @@ impl GCode {
             &self.work_offsets.extended,
             &self.program_end,
             &self.subprogram_call,
+            &self.subprograms.return_,
             &self.dwell,
             &self.data_setting,
             &self.machine_coordinates,
@@ -374,6 +446,32 @@ impl GCode {
             letter("tilted_plane.origin_words", c)?;
         }
         letter("work_offsets.number_word", self.work_offsets.number_word)?;
+        let sp = &self.subprograms;
+        for (name, c) in [
+            ("subprograms.number_word", Some(sp.number_word)),
+            ("subprograms.repeat_word", sp.repeat_word),
+        ] {
+            if let Some(c) = c {
+                letter(name, c)?;
+                if axes.contains(&c) {
+                    return Err(format!("{name}: '{c}' is an axis letter"));
+                }
+            }
+        }
+        if sp.repeat_word == Some(sp.number_word) {
+            return Err("subprograms.repeat_word: the same letter as number_word".into());
+        }
+        for c in sp.call.iter().chain(&sp.local_call) {
+            if !self.subprogram_call.iter().any(|s| s.same(*c)) {
+                return Err(format!(
+                    "subprograms: {c} is a call to expand but not in subprogram_call, \
+                     so it would not be skipped where it cannot be expanded"
+                ));
+            }
+        }
+        if sp.max_depth == 0 || sp.max_lines == 0 {
+            return Err("subprograms.max_depth and max_lines: at least 1".into());
+        }
         for &c in &self.turning_axes {
             letter("turning_axes", c)?;
             if axes.contains(&c) {

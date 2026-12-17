@@ -57,16 +57,19 @@ equal the program X Y Z.
 | `max_rotary_speed` | `[tilt, rotary]`, each `{ "value", "line" }` or `null` |
 | `max_linear_speed` | `[x, y, z]`, each `{ "value", "line" }` or `null` |
 | `bounds` | `{ "min": [x,y,z], "max": [x,y,z] }` of the tip in part coordinates, or `null` |
-| `program_end` | `{ "line", "code", "blocks_after" }`: the program end where reading stopped and how many lines with words follow it unread (subprogram bodies, for example); `null` if the program has no end code |
+| `program_end` | `{ "line", "code", "blocks_after" }`: the end of the main program, where reading stopped, and how many lines with words follow it that no expanded call read (bodies of programs never called, or of calls that were not expanded); `null` if the program has no end code |
 | `diagnostics` | `{ "errors", "warnings", "infos" }`: how many diagnostics of each severity (all zero when `diagnostics.enabled` is off) |
+| `subprograms` | `{ "calls", "lines" }`: subprogram calls expanded and lines read from their bodies, each repetition counted |
 
 ### `segments`
 
-One element per built block, in program order.
+One element per built block, in the order the blocks run: the blocks of an
+expanded subprogram call come where the call is, once per repetition.
 
 | field | meaning |
 |---|---|
-| `line`, `block` | line index and its text |
+| `line`, `block` | line index in the program file and its text |
+| `calls` | for a block of a called body: the lines of the calls it runs inside, outermost first (`[2, 40]`: line 2 called a body whose line 40 called this one). Left out in the main program |
 | `kind` | `Rapid` (G0), `Linear` (G1), `Arc` (G2/G3, helical too) |
 | `mode` | `Plain` (no TCP, no tilted plane), `Tilted` (3+2), `Tcp` (5-axis TCP) |
 | `feed` | units per minute (G95 converted through S); `null` for G0 or unknown |
@@ -129,8 +132,9 @@ human-readable `text`, and fields that depend on `kind`:
 
 ### `skipped`
 
-Blocks that could have moved the machine but were not built. Each has `line`,
-`block`, `reason`, and fields that depend on `reason`. See
+Blocks that could have moved the machine but were not built, in the order they
+run. Each has `line`, `block`, `calls` (as in segments, left out in the main
+program), `reason`, and fields that depend on `reason`. See
 [Skipped blocks](skipped-blocks.md) for every reason.
 
 ## NDJSON
