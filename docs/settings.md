@@ -27,6 +27,7 @@ field and works for editor completion.
 | `rapid` | `{"type": "Linear"}` | how G0 is built |
 | `machine` | Doosan DVF 5000 | kinematics, limits and travel |
 | `checks` | see below | analysis thresholds |
+| `diagnostics` | see below | which of nclex's lint diagnostics to report |
 
 ## `dialect`
 
@@ -165,6 +166,15 @@ requirements.
 | `work_offset` | `null` | G54 origin in machine coordinates; needed for `TravelLimit` |
 | `tool_length` | `0` | added to machine Z for travel checks |
 | `limit_tolerance` | `1e-6` | how far past a limit is still fine |
+
+## `diagnostics`
+
+| field | default | meaning |
+|---|---|---|
+| `enabled` | `true` | run nclex's lint on the program; `false` gives no diagnostics (counts all zero) |
+| `ignore` | `[]` | codes not to report, such as `["tool-not-changed", "speed-without-spindle"]`. Each must be a code of nclex's lint: a misspelt one is an error that lists the codes |
+
+See [Output format](output-format.md#diagnostics) for what they mean.
 
 ## Example: a Haas with A/C trunnion
 

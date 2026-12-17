@@ -6,8 +6,19 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 ## Unreleased
 
-Output format version 2 is unchanged: the same fields and values, two of
-which are now `null` where they were wrong.
+Output format version 3: consumers that match exhaustively must be updated.
+
+### Added
+
+- Diagnostics of nclex's lint beside the path: unknown codes, repeated
+  addresses, conflicting codes, arcs whose radii differ, a feed move before
+  the spindle starts and the rest of nclex's codes, each with its line,
+  block, severity, category, code and message. `summary.diagnostics` counts
+  them by severity, the NDJSON stream has `diagnostic` records and
+  `end.diagnostics`, and the demo shows them in a panel. They do not stop the
+  build or change the exit code.
+- Settings `diagnostics.enabled` and `diagnostics.ignore`; an ignored code
+  that nclex does not have is an error.
 
 ### Fixed
 

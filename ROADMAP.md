@@ -46,6 +46,8 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
 - **Demo on GitHub Pages**, built by CI from the release `.wasm`.
 - **Inch programs.** Tests that G20 output stays in inches end to end, and a
   documented choice about unit conversion.
+- **Diagnostics** (done): nclex's lint in the output, so that a consumer sees
+  unknown codes, conflicting words and doubtful arcs beside the path.
 
 Exit criteria: corpus of at least 20 real programs passing; 24 h of fuzzing
 without a finding; release artifacts produced by CI only.

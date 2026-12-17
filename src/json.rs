@@ -11,10 +11,11 @@
 //! lengths in program units (`modal.units`).
 //!
 //! NDJSON: the first record is `header` (with the summary, so buffers can be
-//! allocated up front), then `finding`, `skipped`, `segment`, and the last is
+//! allocated up front), then `diagnostic`, `finding`, `skipped`, `segment`, and the last is
 //! `end` with the record counts. No `end` or wrong counts: the output was cut off.
 
 use crate::analysis::{Analysis, Issue};
+use crate::diagnostics::{Category, Counts, Diagnostic, Severity};
 use crate::geom::{Frame, V3};
 use crate::path::{Kind, Modal, Mode, Pose, ProgramEnd, Segment, SkipReason, Toolpath};
 use crate::settings::Settings;
@@ -26,7 +27,7 @@ use std::io::{self, Write};
 /// The value of the `format` field.
 pub const FORMAT: &str = "ncpath";
 /// Schema version. Grows with incompatible changes.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The whole result as one document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -39,6 +40,7 @@ pub struct Document {
     pub stride: Stride,
     pub settings: Settings,
     pub summary: Summary,
+    pub diagnostics: Vec<DiagnosticOut>,
     pub findings: Vec<FindingOut>,
     pub skipped: Vec<SkippedOut>,
     pub segments: Vec<SegmentOut>,
@@ -51,6 +53,7 @@ pub struct Document {
 #[allow(clippy::large_enum_variant)]
 pub enum Record {
     Header(Header),
+    Diagnostic(DiagnosticOut),
     Finding(FindingOut),
     Skipped(SkippedOut),
     Segment(SegmentOut),
@@ -71,6 +74,7 @@ pub struct Header {
 /// The last NDJSON record: how many records of each kind came before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct End {
+    pub diagnostics: usize,
     pub findings: usize,
     pub skipped: usize,
     pub segments: usize,
@@ -121,6 +125,8 @@ pub struct Summary {
     /// The program end where reading stopped, and how many lines with words
     /// follow it unread; `null` if the program has no end code.
     pub program_end: Option<ProgramEnd>,
+    /// How many diagnostics of nclex's lint, by severity.
+    pub diagnostics: Counts,
 }
 
 /// The largest value and the line where it occurs.
@@ -134,6 +140,20 @@ pub struct Peak {
 pub struct Bounds {
     pub min: V3,
     pub max: V3,
+}
+
+/// A finding of nclex's lint about the program text or its modal state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DiagnosticOut {
+    /// Line index from zero; `null` for the whole program.
+    pub line: Option<usize>,
+    /// The line's text; `""` for the whole program.
+    pub block: String,
+    pub severity: Severity,
+    pub category: Category,
+    /// nclex's stable code, such as `unknown-code`.
+    pub code: String,
+    pub message: String,
 }
 
 /// A problem: the line, the fields of [`Issue`] (with `kind`) and text for people.
@@ -195,6 +215,7 @@ pub struct Parts<'a> {
     pub program: &'a Program,
     pub toolpath: &'a Toolpath,
     pub analysis: &'a Analysis,
+    pub diagnostics: &'a [Diagnostic],
     pub settings: &'a Settings,
     /// Digits after the decimal point for path and summary numbers; `None`
     /// means no rounding. A rounded axis vector may differ from unit length
@@ -253,8 +274,20 @@ impl Parts<'_> {
                     max: r3(b.max),
                 }),
                 program_end: self.toolpath.end.clone(),
+                diagnostics: Counts::of(self.diagnostics),
             },
         }
+    }
+
+    pub fn diagnostics(&self) -> impl Iterator<Item = DiagnosticOut> + '_ {
+        self.diagnostics.iter().map(|d| DiagnosticOut {
+            line: d.line,
+            block: d.line.map(|l| self.block(l)).unwrap_or_default(),
+            severity: d.severity,
+            category: d.category,
+            code: d.code.clone(),
+            message: d.message.clone(),
+        })
     }
 
     pub fn findings(&self) -> impl Iterator<Item = FindingOut> + '_ {
@@ -325,6 +358,7 @@ impl Parts<'_> {
             stride: h.stride,
             settings: h.settings,
             summary: h.summary,
+            diagnostics: self.diagnostics().collect(),
             findings: self.findings().collect(),
             skipped: self.skipped().collect(),
             segments: self.segments().collect(),
@@ -339,10 +373,15 @@ impl Parts<'_> {
         };
         line(&Record::Header(self.header()))?;
         let mut end = End {
+            diagnostics: 0,
             findings: 0,
             skipped: 0,
             segments: 0,
         };
+        for d in self.diagnostics() {
+            line(&Record::Diagnostic(d))?;
+            end.diagnostics += 1;
+        }
         for f in self.findings() {
             line(&Record::Finding(f))?;
             end.findings += 1;
@@ -465,6 +504,7 @@ mod tests {
             program: &program,
             toolpath: &tp,
             analysis: &analysis,
+            diagnostics: &crate::diagnostics::diagnostics(&program, &settings.diagnostics),
             settings: &settings,
             digits: Some(4),
         };

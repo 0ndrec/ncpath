@@ -4,6 +4,12 @@
   "description": "The whole result as one document.",
   "type": "object",
   "properties": {
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DiagnosticOut"
+      }
+    },
     "findings": {
       "type": "array",
       "items": {
@@ -52,6 +58,7 @@
     "stride",
     "settings",
     "summary",
+    "diagnostics",
     "findings",
     "skipped",
     "segments"
@@ -82,6 +89,26 @@
       "required": [
         "min",
         "max"
+      ]
+    },
+    "Category": {
+      "description": "What the diagnostic is about.",
+      "oneOf": [
+        {
+          "description": "How a line is written.",
+          "type": "string",
+          "const": "Syntax"
+        },
+        {
+          "description": "What the words of one block mean together.",
+          "type": "string",
+          "const": "Structure"
+        },
+        {
+          "description": "The modal state: positions and arcs included.",
+          "type": "string",
+          "const": "Modal"
+        }
       ]
     },
     "Checks": {
@@ -182,6 +209,32 @@
       "type": "string",
       "pattern": "^[GMgm][0-9]+(\\.[0-9]+)?$"
     },
+    "Counts": {
+      "description": "How many diagnostics of each severity.",
+      "type": "object",
+      "properties": {
+        "errors": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "infos": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "errors",
+        "warnings",
+        "infos"
+      ]
+    },
     "CutterComp": {
       "description": "Cutter radius compensation. The path does not apply it: with `Left` and\n`Right` the pose tips are the programmed contour, not the cutter centre.",
       "oneOf": [
@@ -201,6 +254,65 @@
           "const": "Right"
         }
       ]
+    },
+    "DiagnosticOut": {
+      "description": "A finding of nclex's lint about the program text or its modal state.",
+      "type": "object",
+      "properties": {
+        "block": {
+          "description": "The line's text; `\"\"` for the whole program.",
+          "type": "string"
+        },
+        "category": {
+          "$ref": "#/$defs/Category"
+        },
+        "code": {
+          "description": "nclex's stable code, such as `unknown-code`.",
+          "type": "string"
+        },
+        "line": {
+          "description": "Line index from zero; `null` for the whole program.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "message": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "block",
+        "severity",
+        "category",
+        "code",
+        "message"
+      ]
+    },
+    "DiagnosticSettings": {
+      "description": "Which diagnostics to report.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Run nclex's lint on the program.",
+          "type": "boolean",
+          "default": true
+        },
+        "ignore": {
+          "description": "Codes not to report, such as `\"feed-missing\"`. Each must be a code of\nnclex's lint: a misspelt code is an error, not a silent no-op.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "DialectSource": {
       "description": "Where to take the nclex dialect from.",
@@ -1298,6 +1410,14 @@
             "work_offset": null
           }
         },
+        "diagnostics": {
+          "description": "Which of nclex's lint diagnostics to report.",
+          "$ref": "#/$defs/DiagnosticSettings",
+          "default": {
+            "enabled": true,
+            "ignore": []
+          }
+        },
         "dialect": {
           "description": "The nclex dialect the program is parsed with.",
           "$ref": "#/$defs/DialectSource",
@@ -1594,6 +1714,26 @@
         }
       },
       "additionalProperties": false
+    },
+    "Severity": {
+      "description": "How serious a diagnostic is.",
+      "oneOf": [
+        {
+          "description": "The control would refuse the block, or the program means something\nother than it seems.",
+          "type": "string",
+          "const": "Error"
+        },
+        {
+          "description": "Probably a mistake.",
+          "type": "string",
+          "const": "Warning"
+        },
+        {
+          "description": "Worth knowing.",
+          "type": "string",
+          "const": "Info"
+        }
+      ]
     },
     "SkippedOut": {
       "description": "A block that was not built: the line, its text and the fields of [`SkipReason`] (with `reason`).",
@@ -1913,6 +2053,10 @@
           "type": "number",
           "format": "double"
         },
+        "diagnostics": {
+          "description": "How many diagnostics of nclex's lint, by severity.",
+          "$ref": "#/$defs/Counts"
+        },
         "lines": {
           "description": "Lines in the program.",
           "type": "integer",
@@ -1996,7 +2140,8 @@
         "tilt_used",
         "rotary_travel",
         "max_rotary_speed",
-        "max_linear_speed"
+        "max_linear_speed",
+        "diagnostics"
       ]
     },
     "TcpCodes": {

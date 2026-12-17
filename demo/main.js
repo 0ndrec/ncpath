@@ -19,6 +19,7 @@ const ui = {
   gcode: $('gcode'), settings: $('settings'),
   summary: $('summary'), findings: $('findings'), skipped: $('skipped'),
   findingsCount: $('findings-count'), skippedCount: $('skipped-count'),
+  diagnostics: $('diagnostics'), diagnosticsCount: $('diagnostics-count'),
   hudLine: $('hud-line'), hudState: $('hud-state'), legend: $('legend'),
   play: $('play'), scrub: $('scrub'), speed: $('speed'),
   color: $('color'), space: $('space'), axes: $('axes'), frames: $('frames'),
@@ -408,8 +409,24 @@ function renderPanels() {
     ['program end', s.program_end
       ? `${s.program_end.code}, line ${s.program_end.line + 1}${s.program_end.blocks_after ? `; ${s.program_end.blocks_after} blocks after it not read` : ''}`
       : (s.program_end === null ? 'none: every line read' : '-')],
+    // Older documents (format 1 and 2) have no diagnostics.
+    ['diagnostics', s.diagnostics
+      ? `${s.diagnostics.errors} errors, ${s.diagnostics.warnings} warnings, ${s.diagnostics.infos} infos`
+      : '-'],
   ];
   ui.summary.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+
+  const diagnostics = doc.diagnostics ?? [];
+  ui.diagnosticsCount.textContent = doc.diagnostics ? `(${diagnostics.length})` : '';
+  ui.diagnostics.innerHTML = diagnostics
+    .map((d) => {
+      const where = d.line === null
+        ? '<li><span class="ln">-</span>'
+        : `<li data-line="${d.line}"><span class="ln">${d.line + 1}</span>`;
+      const block = d.block ? `<span class="block">${esc(d.block)}</span>` : '';
+      return `${where}<span class="why sev-${esc(d.severity)}">${esc(d.code)}</span> ${esc(d.message)}${block}</li>`;
+    })
+    .join('') || `<li>${doc.diagnostics ? 'none' : 'not in this document (format before 3)'}</li>`;
 
   ui.findingsCount.textContent = `(${doc.findings.length})`;
   ui.findings.innerHTML = doc.findings
@@ -428,7 +445,7 @@ function renderPanels() {
     .join('') || '<li>none</li>';
 }
 
-for (const list of [ui.findings, ui.skipped]) {
+for (const list of [ui.diagnostics, ui.findings, ui.skipped]) {
   list.addEventListener('click', (e) => {
     const li = e.target.closest('li[data-line]');
     if (!li) return;
@@ -578,19 +595,22 @@ function tableNote() {
 
 /** Turns NDJSON records into the same shape as a document. */
 function fromNdjson(text) {
-  const d = { findings: [], skipped: [], segments: [] };
+  const d = { diagnostics: [], findings: [], skipped: [], segments: [] };
   let end = null;
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     const r = JSON.parse(line);
     const { type, ...rest } = r;
     if (type === 'header') Object.assign(d, rest);
+    else if (type === 'diagnostic') d.diagnostics.push(rest);
     else if (type === 'finding') d.findings.push(rest);
     else if (type === 'skipped') d.skipped.push(rest);
     else if (type === 'segment') d.segments.push(rest);
     else if (type === 'end') end = rest;
   }
-  if (!end || end.segments !== d.segments.length) throw new Error('NDJSON is incomplete: no matching end record');
+  const counts = ['findings', 'skipped', 'segments'].concat(end && 'diagnostics' in end ? ['diagnostics'] : []);
+  if (!end || counts.some((k) => end[k] !== d[k].length)) throw new Error('NDJSON is incomplete: no matching end record');
+  if (!('diagnostics' in end)) delete d.diagnostics; // format before 3
   return d;
 }
 

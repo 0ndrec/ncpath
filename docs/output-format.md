@@ -5,7 +5,7 @@ one record per line). Both carry the same data. The JSON Schemas are in
 [`schema/`](../schema) and printed by `ncpath --print-schema <kind>`; tests
 check that the committed files match the binary and that the output validates.
 
-Current format: `"format": "ncpath"`, `"version": 2`. The version grows with
+Current format: `"format": "ncpath"`, `"version": 3`. The version grows with
 any incompatible change; a consumer should check both fields.
 
 ## Conventions
@@ -32,11 +32,12 @@ equal the program X Y Z.
 ```jsonc
 {
   "format": "ncpath",
-  "version": 2,
-  "generator": "ncpath 0.2.0",
+  "version": 3,
+  "generator": "ncpath 0.3.0",
   "stride": { "tip": 3, "axis": 3, "machine": 3, "rotary": 2 },
   "settings": { /* the complete effective settings */ },
   "summary": { ... },
+  "diagnostics": [ ... ],
   "findings": [ ... ],
   "skipped": [ ... ],
   "segments": [ ... ]
@@ -57,6 +58,7 @@ equal the program X Y Z.
 | `max_linear_speed` | `[x, y, z]`, each `{ "value", "line" }` or `null` |
 | `bounds` | `{ "min": [x,y,z], "max": [x,y,z] }` of the tip in part coordinates, or `null` |
 | `program_end` | `{ "line", "code", "blocks_after" }`: the program end where reading stopped and how many lines with words follow it unread (subprogram bodies, for example); `null` if the program has no end code |
+| `diagnostics` | `{ "errors", "warnings", "infos" }`: how many diagnostics of each severity (all zero when `diagnostics.enabled` is off) |
 
 ### `segments`
 
@@ -86,6 +88,30 @@ buffer.
 Cutter radius compensation is **not** applied: with `cutter_comp` `Left` or
 `Right` the tip is the programmed contour, not the cutter centre.
 
+### `diagnostics`
+
+What [nclex](https://github.com/0ndrec/nclex)'s lint finds in the program
+itself: codes the dialect does not know, two words of one address in a block,
+conflicting codes, arcs whose radii differ beyond the dialect's tolerance, a
+feed move before the spindle starts, and so on. They do not stop the build and
+do not change the exit code; they tell a consumer where the program is in
+doubt. A path built from a block with an error diagnostic may not be what the
+control would do.
+
+| field | meaning |
+|---|---|
+| `line` | line index from zero, or `null` for the whole program (such as no program end) |
+| `block` | the line's text; `""` for the whole program |
+| `severity` | `Error`, `Warning` or `Info` |
+| `category` | `Syntax` (how a line is written), `Structure` (the words of one block together) or `Modal` (the modal state, positions and arcs) |
+| `code` | nclex's stable code, such as `unknown-code` or `duplicate-address`; codes never change meaning |
+| `message` | text for people |
+
+Whole-program diagnostics come first, then by line, then by severity. Many
+`unknown-code` diagnostics usually mean the wrong dialect: a Haas program read
+as `fanuc-mill` does not know `G103`. Choose the dialect in the settings, or
+leave codes out with `diagnostics.ignore`.
+
 ### `findings`
 
 Problems found by the kinematic analysis. Each has `line`, `kind`, a
@@ -110,17 +136,19 @@ Blocks that could have moved the machine but were not built. Each has `line`,
 ## NDJSON
 
 ```
-{"type":"header","format":"ncpath","version":2,"generator":"…","stride":{…},"settings":{…},"summary":{…}}
+{"type":"header","format":"ncpath","version":3,"generator":"…","stride":{…},"settings":{…},"summary":{…}}
+{"type":"diagnostic","line":4,"block":"G77 X5.","severity":"Warning","category":"Structure","code":"unknown-code","message":"G77 is not in profile fanuc-mill"}
 {"type":"finding","line":17,"kind":"Pole",…}
 {"type":"skipped","line":20,"block":"G0 X10. Y0 Z20.","reason":"UnknownPosition","axes":["X","Y","Z"]}
 {"type":"segment","line":9,"block":"G43 H1 Z5.",…}
 …
-{"type":"end","findings":2,"skipped":3,"segments":15}
+{"type":"end","diagnostics":1,"findings":2,"skipped":3,"segments":15}
 ```
 
 - The first record is always `header`. It already contains the summary, so a
   consumer can allocate buffers before the segments arrive.
-- Then all `finding`, then all `skipped`, then all `segment` records, each with
+- Then all `diagnostic`, then all `finding`, then all `skipped`, then all
+  `segment` records, each with
   the same fields as in the document.
 - The last record is `end`. No `end`, or counts that differ from what was
   received, means the stream was cut off.

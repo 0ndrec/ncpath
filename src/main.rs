@@ -28,6 +28,7 @@
 
 mod analysis;
 mod arc;
+mod diagnostics;
 mod dialect;
 mod gcode;
 mod geom;
@@ -204,10 +205,12 @@ fn run(a: &Args, out: &mut dyn Write) -> Result<(), Error> {
     let program = nclex::program::Program::new(src, dialect(&settings)?)?;
     let tp = build(&program, &settings)?;
     let analysis = analyze(&tp.segments, &settings);
+    let diagnostics = diagnostics::diagnostics(&program, &settings.diagnostics);
     let parts = Parts {
         program: &program,
         toolpath: &tp,
         analysis: &analysis,
+        diagnostics: &diagnostics,
         settings: &settings,
         digits: a.digits,
     };
@@ -326,10 +329,12 @@ pub(crate) mod testutil {
         let program = Program::new(source, dialect(settings)?)?;
         let tp = crate::build(&program, settings)?;
         let analysis = analyze(&tp.segments, settings);
+        let diagnostics = crate::diagnostics::diagnostics(&program, &settings.diagnostics);
         Ok(Parts {
             program: &program,
             toolpath: &tp,
             analysis: &analysis,
+            diagnostics: &diagnostics,
             settings,
             digits,
         }

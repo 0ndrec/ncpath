@@ -2,6 +2,7 @@
 //! their defaults, unknown ones are errors (so a typo cannot pass silently).
 //! Settings are checked by [`Settings::validate`] before building.
 
+use crate::diagnostics::DiagnosticSettings;
 use crate::gcode::GCode;
 use crate::geom::V3;
 use crate::kinematics::{Kinematics, Machine};
@@ -38,6 +39,8 @@ pub struct Settings {
     pub machine: Machine,
     /// Check thresholds for [`analyze`](crate::analysis::analyze).
     pub checks: Checks,
+    /// Which of nclex's lint diagnostics to report.
+    pub diagnostics: DiagnosticSettings,
 }
 
 impl Default for Settings {
@@ -54,6 +57,7 @@ impl Default for Settings {
             rapid: Rapid::Linear {},
             machine: Machine::default(),
             checks: Checks::default(),
+            diagnostics: DiagnosticSettings::default(),
         }
     }
 }
@@ -253,6 +257,7 @@ impl Settings {
         }
         non_negative("checks.tool_length", c.tool_length)?;
         non_negative("checks.limit_tolerance", c.limit_tolerance)?;
+        self.diagnostics.validate()?;
         Ok(())
     }
 }
