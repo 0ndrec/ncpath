@@ -88,6 +88,9 @@ pub fn unhandled_axis_word_codes(d: &Dialect, g: &GCode) -> Vec<String> {
         .transforms
         .iter()
         .flat_map(|r| r.set.iter().chain(&r.cancel).copied())
+        .chain(g.shifts.local.iter().copied())
+        .chain(g.shifts.preset.iter().copied())
+        .chain(g.shifts.preset_cancel.iter().copied())
         .collect();
     let listed = |list: &[gcode::Code], c: gcode::Code| list.iter().any(|&l| l.same(c));
     let mut out = Vec::new();
@@ -108,10 +111,14 @@ pub fn unhandled_axis_word_codes(d: &Dialect, g: &GCode) -> Vec<String> {
             (
                 "no-move",
                 ok,
-                "gcode.dwell, gcode.data_setting or gcode.transforms",
+                "gcode.dwell, gcode.data_setting, gcode.shifts or gcode.transforms",
             )
         } else if effects.contains(Effect::SetPosition) {
-            ("set-position", listed(&transforms, c), "gcode.transforms")
+            (
+                "set-position",
+                listed(&transforms, c),
+                "gcode.shifts or gcode.transforms",
+            )
         } else {
             continue;
         };
@@ -184,6 +191,11 @@ mod tests {
         g.subprogram_call.retain(|c| !c.same(GCode::g(65.0)));
         g.dwell.clear();
         g.transforms.clear();
+        g.shifts = crate::gcode::ShiftCodes {
+            local: Vec::new(),
+            preset: Vec::new(),
+            preset_cancel: Vec::new(),
+        };
         let problems = unhandled_axis_word_codes(&d, &g);
         for (code, effect) in [("G65", "call"), ("G4", "no-move"), ("G92", "set-position")] {
             let p = format!("{code} is {effect} in");

@@ -751,6 +751,21 @@
             "$ref": "#/$defs/Code"
           }
         },
+        "shifts": {
+          "description": "Shifts of the work coordinates the builder follows exactly.",
+          "$ref": "#/$defs/ShiftCodes",
+          "default": {
+            "local": [
+              "G52"
+            ],
+            "preset": [
+              "G92"
+            ],
+            "preset_cancel": [
+              "G92.1"
+            ]
+          }
+        },
         "subprogram_call": {
           "description": "Subprogram or macro call. A call of `subprograms.call` or\n`subprograms.local_call` is expanded when it can be; any other, and one\nthat cannot be expanded, is skipped and positions after it are unknown.",
           "type": "array",
@@ -842,28 +857,6 @@
           "description": "Coordinate transforms the builder does not track: while any of them is\nactive, motion blocks are skipped.",
           "type": "array",
           "default": [
-            {
-              "cancel": [],
-              "lost": "Linear",
-              "needs_axes": false,
-              "report_as": "Transform",
-              "set": [
-                "G52"
-              ],
-              "zero_cancels": true
-            },
-            {
-              "cancel": [
-                "G92.1"
-              ],
-              "lost": "All",
-              "needs_axes": true,
-              "report_as": "Transform",
-              "set": [
-                "G92"
-              ],
-              "zero_cancels": false
-            },
             {
               "cancel": [
                 "G69"
@@ -1172,6 +1165,22 @@
             "null"
           ],
           "format": "int64"
+        },
+        "shift": {
+          "description": "The work coordinate shift the block is drawn with (`G52` and `G92`\ntogether), `[x, y, z, tilt, rotary]`: the tip of `X0` is at the shift.\nLeft out when there is none.\n`null` for an axis whose shift is unknown.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "maxItems": 5,
+          "minItems": 5
         },
         "speed": {
           "description": "Spindle speed (S), in revolutions per minute. `None` when unknown, and\nunder constant surface speed (G96), where S is a surface speed and the\nrevolutions change with the tool position.",
@@ -1662,6 +1671,17 @@
               "M2",
               "M99"
             ],
+            "shifts": {
+              "local": [
+                "G52"
+              ],
+              "preset": [
+                "G92"
+              ],
+              "preset_cancel": [
+                "G92.1"
+              ]
+            },
             "subprogram_call": [
               "M97",
               "M98",
@@ -1733,28 +1753,6 @@
               ]
             },
             "transforms": [
-              {
-                "cancel": [],
-                "lost": "Linear",
-                "needs_axes": false,
-                "report_as": "Transform",
-                "set": [
-                  "G52"
-                ],
-                "zero_cancels": true
-              },
-              {
-                "cancel": [
-                  "G92.1"
-                ],
-                "lost": "All",
-                "needs_axes": true,
-                "report_as": "Transform",
-                "set": [
-                  "G92"
-                ],
-                "zero_cancels": false
-              },
               {
                 "cancel": [
                   "G69"
@@ -1952,6 +1950,43 @@
         }
       ]
     },
+    "ShiftCodes": {
+      "description": "Shifts of the work coordinates (Haas: \"a global work coordinate shift\").\nThey move every work system (`G54`...) alike and stay when another is\nselected; no axis moves when one is set. Where the documented readings of a\nblock differ, the shift of the axis becomes unknown and moves along it are\nskipped (`UnknownShift`), never guessed.",
+      "type": "object",
+      "properties": {
+        "local": {
+          "description": "Local shift (`G52 X10.`): the shift of each axis named. Zero on all\naxes cancels it.",
+          "type": "array",
+          "default": [
+            "G52"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "preset": {
+          "description": "Preset (`G92 X10.`): the current position becomes the one given, and\nthe local shift of each axis named is cancelled. A block without axis\nwords (`G92 S3000`, a speed limit) shifts nothing.",
+          "type": "array",
+          "default": [
+            "G92"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "preset_cancel": {
+          "description": "Cancels the preset of the axes named, all if none (`G92.1`).",
+          "type": "array",
+          "default": [
+            "G92.1"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "SkippedOut": {
       "description": "A block that was not built: the line, its text and the fields of [`SkipReason`] (with `reason`).",
       "type": "object",
@@ -2121,7 +2156,33 @@
           ]
         },
         {
-          "description": "A coordinate transform the builder does not track is active\n(`G52`, `G92`, `G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`).",
+          "description": "The work coordinate shift (`G52`, `G92`) along these axes is unknown:\n`code` set it where its documented readings differ, or where the\nposition was unknown.",
+          "type": "object",
+          "properties": {
+            "axes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 1,
+                "minLength": 1
+              }
+            },
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "UnknownShift"
+            }
+          },
+          "required": [
+            "reason",
+            "code",
+            "axes"
+          ]
+        },
+        {
+          "description": "A coordinate transform the builder does not track is active\n(`G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`), or a shift (`G52`,\n`G92`) with a tilted plane or TCP.",
           "type": "object",
           "properties": {
             "code": {

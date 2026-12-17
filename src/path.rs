@@ -97,13 +97,24 @@ pub struct Modal {
     pub spindle: Spindle,
     pub coolant: bool,
     pub cutter_comp: CutterComp,
+    /// The work coordinate shift the block is drawn with (`G52` and `G92`
+    /// together), `[x, y, z, tilt, rotary]`: the tip of `X0` is at the shift.
+    /// Left out when there is none.
+    /// `null` for an axis whose shift is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift: Option<Shift>,
 }
+
+/// A work coordinate shift of `[x, y, z, tilt, rotary]`; `None` where
+/// unknown.
+pub type Shift = [Option<f64>; 5];
 
 impl Modal {
     /// `Err` for a state this build cannot name: a newer nclex than the one
     /// in `Cargo.lock` reports it. Never guessed.
-    fn of(state: &State, wcs: &str) -> Result<Self, String> {
+    fn of(state: &State, wcs: &str, shift: Shift) -> Result<Self, String> {
         Ok(Self {
+            shift: shift.iter().any(|&s| s != Some(0.0)).then_some(shift),
             units: match state.units() {
                 modal::Units::Millimetre => Units::Mm,
                 modal::Units::Inch => Units::Inch,
@@ -200,8 +211,13 @@ pub enum SkipReason {
     /// A subprogram or macro call (`M98`, `G65`; motion blocks under `G66`)
     /// that is not expanded, and why; positions after it are unknown.
     Subprogram { code: String, why: NotExpanded },
+    /// The work coordinate shift (`G52`, `G92`) along these axes is unknown:
+    /// `code` set it where its documented readings differ, or where the
+    /// position was unknown.
+    UnknownShift { code: String, axes: Vec<char> },
     /// A coordinate transform the builder does not track is active
-    /// (`G52`, `G92`, `G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`).
+    /// (`G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`), or a shift (`G52`,
+    /// `G92`) with a tilted plane or TCP.
     Transform { code: String },
     /// Turning the axes to the tilted plane (`G53.1`). The turn itself is not
     /// built; `angles` are the angles after it by inverse kinematics, `null`
@@ -320,8 +336,8 @@ enum Active {
 struct Tracker {
     tcp: Tcp,
     frame: Option<Frame>,
-    /// Axis positions [X, Y, Z, tilt, rotary] in program coordinates;
-    /// `None` means unknown.
+    /// Axis positions [X, Y, Z, tilt, rotary] in the work system: program
+    /// coordinates plus the shift (`local`, `preset`); `None` means unknown.
     pos: [Option<f64>; 5],
     /// Axes whose position can be lost (mentioned by the program or unknown
     /// from the start). The others stay where they are.
@@ -332,9 +348,28 @@ struct Tracker {
     wcs: String,
     /// Active transforms and their codes, for messages.
     active: Vec<(Active, String)>,
+    /// Work coordinate shifts of [X, Y, Z, tilt, rotary]: local (`G52`) and
+    /// preset (`G92`). An absolute word `v` is at `v + local + preset` in the
+    /// work system; an incremental one needs no shift. `None`: unknown.
+    local: [Option<f64>; 5],
+    preset: [Option<f64>; 5],
+    /// The code that last left the shift of each axis not zero.
+    shift_by: [Option<String>; 5],
 }
 
 impl Tracker {
+    /// The whole shift of axis `k`.
+    fn shift(&self, k: usize) -> Option<f64> {
+        Some(self.local[k]? + self.preset[k]?)
+    }
+
+    /// Sets the shifts of axis `k` by `code`. No axis moves.
+    fn reshift(&mut self, k: usize, local: Option<f64>, preset: Option<f64>, code: &str) {
+        self.local[k] = local;
+        self.preset[k] = preset;
+        self.shift_by[k] = (self.shift(k) != Some(0.0)).then(|| code.to_string());
+    }
+
     fn forget(&mut self, axes: impl IntoIterator<Item = usize>) {
         for k in axes {
             if self.tracked[k] {
@@ -436,6 +471,9 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             angles: [pos[3].unwrap_or(0.0), pos[4].unwrap_or(0.0)],
             wcs: init.wcs.clone(),
             active: Vec::new(),
+            local: [Some(0.0); 5],
+            preset: [Some(0.0); 5],
+            shift_by: Default::default(),
         },
     };
     let mut out = Toolpath {
@@ -526,6 +564,11 @@ impl Builder<'_> {
             self.t.tcp = Tcp::Vector;
         } else if w.any(&g.tcp.cancel).is_some() {
             self.t.tcp = Tcp::Off;
+        }
+
+        // Work coordinate shifts.
+        if self.shifts(w, state) {
+            return Outcome::Nothing;
         }
 
         // Coordinate transforms the builder does not track.
@@ -668,10 +711,12 @@ impl Builder<'_> {
         }
 
         let absolute = state.distance() == Distance::Absolute;
+        // Positions are in the work system: an absolute word is shifted.
+        let shift: [Option<f64>; 5] = std::array::from_fn(|k| self.t.shift(k));
         if !foreign.is_empty() {
             for k in 0..5 {
                 match w.get(self.letters[k]) {
-                    Some(v) if absolute => self.t.pos[k] = Some(v),
+                    Some(v) if absolute => self.t.pos[k] = shift[k].map(|s| v + s),
                     Some(v) => self.t.pos[k] = self.t.pos[k].map(|p| p + v),
                     None => {}
                 }
@@ -683,7 +728,7 @@ impl Builder<'_> {
             // Z depends on the return mode and R.
             for k in 0..2 {
                 match w.get(self.letters[k]) {
-                    Some(v) if absolute => self.t.pos[k] = Some(v),
+                    Some(v) if absolute => self.t.pos[k] = shift[k].map(|s| v + s),
                     Some(_) => self.t.forget([k]),
                     None => {}
                 }
@@ -700,10 +745,16 @@ impl Builder<'_> {
         let mut start = [0.0; 5];
         let mut end = [0.0; 5];
         let mut missing = Vec::new();
+        let mut unshifted = Vec::new();
         for k in 0..5 {
             let s = self.t.pos[k];
             let e = match w.get(self.letters[k]) {
-                Some(v) if absolute => Some(v),
+                Some(v) if absolute => {
+                    if shift[k].is_none() {
+                        unshifted.push(k);
+                    }
+                    shift[k].map(|sh| v + sh)
+                }
                 Some(v) => s.map(|s| s + v),
                 None => s,
             };
@@ -716,8 +767,23 @@ impl Builder<'_> {
                 _ => missing.push(self.letters[k]),
             }
         }
+        if let Some(&k) = unshifted.first() {
+            return Outcome::Skip(SkipReason::UnknownShift {
+                code: self.t.shift_by[k].clone().unwrap_or_default(),
+                axes: unshifted.iter().map(|&k| self.letters[k]).collect(),
+            });
+        }
         if !missing.is_empty() {
             return Outcome::Skip(SkipReason::UnknownPosition { axes: missing });
+        }
+        if let Some(k) = (0..5).find(|&k| shift[k] != Some(0.0))
+            && (self.t.frame.is_some() || self.t.tcp != Tcp::Off)
+        {
+            // How a shift and a tilted plane or TCP combine differs between
+            // controls: not drawn.
+            return Outcome::Skip(SkipReason::Transform {
+                code: self.t.shift_by[k].clone().unwrap_or_default(),
+            });
         }
 
         let mode = match (self.t.tcp, self.t.frame) {
@@ -730,7 +796,7 @@ impl Builder<'_> {
             (Tcp::Vector, Some(a), Some(b)) => Some((a, b)),
             _ => None,
         };
-        // Pose at program point `local` with program angles (b, c) at block
+        // Pose at work point `local` with work angles (b, c) at block
         // fraction f. `prev` are the previous pose's angles, for inverse kinematics.
         let pose = |local: V3, b: f64, c: f64, f: f64, prev: [f64; 2]| {
             let (tip, axis, rotary) = match mode {
@@ -854,11 +920,27 @@ impl Builder<'_> {
                 )
             }
             Some(Motion::ArcClockwise) | Some(Motion::ArcCounterClockwise) => {
+                // Centre words given absolutely are shifted like the ends.
+                let centre_shift = match [shift[0], shift[1], shift[2]] {
+                    [Some(x), Some(y), Some(z)] => [x, y, z],
+                    _ if !self.arc.absolute_centres => [0.0; 3],
+                    _ => {
+                        let k = (0..3).find(|&k| shift[k].is_none()).unwrap_or(0);
+                        return Outcome::Skip(SkipReason::UnknownShift {
+                            code: self.t.shift_by[k].clone().unwrap_or_default(),
+                            axes: (0..3)
+                                .filter(|&k| shift[k].is_none())
+                                .map(|k| self.letters[k])
+                                .collect(),
+                        });
+                    }
+                };
                 let arc = ArcMove {
                     plane: state.plane(),
                     clockwise: state.motion() == Some(Motion::ArcClockwise),
                     start: s3,
                     end: e3,
+                    centre_shift,
                 };
                 match arc.points(w, &self.arc) {
                     Ok(local) => (Kind::Arc, self.along(&pose, &local, [b0, b1, c0, c1])),
@@ -888,7 +970,7 @@ impl Builder<'_> {
             kind,
             mode,
             feed,
-            modal: match Modal::of(state, &self.t.wcs) {
+            modal: match Modal::of(state, &self.t.wcs, shift) {
                 Ok(m) => m,
                 Err(e) => return Outcome::Fail(e),
             },
@@ -962,6 +1044,68 @@ impl Builder<'_> {
             LostAxes::Linear => self.t.forget_linear(),
             LostAxes::All => self.t.forget_all(),
         }
+    }
+
+    /// Sets and cancels the work coordinate shifts of `gcode.shifts`. `true`:
+    /// the line is a shift, and it is not motion.
+    fn shifts(&mut self, w: &Words, state: &State) -> bool {
+        let sh = &self.g.shifts;
+        let named: [Option<f64>; 5] = self.letters.map(|a| w.get(a));
+        let zero = |v: Option<f64>| v == Some(0.0);
+        if let Some(code) = w.any(&sh.local) {
+            let code = code.to_string();
+            // In G91 the words could be added to the shift instead: the same
+            // only where the shift is zero.
+            let incremental = state.distance() == Distance::Incremental;
+            for k in 0..5 {
+                let local = match named[k] {
+                    Some(v) if !incremental || zero(self.t.local[k]) => Some(v),
+                    // An axis not named keeps its shift or loses it: the
+                    // same only where it is zero.
+                    None if zero(self.t.local[k]) => continue,
+                    _ => None,
+                };
+                let preset = self.t.preset[k];
+                self.t.reshift(k, local, preset, &code);
+            }
+            return true;
+        }
+        if let Some(code) = w.any(&sh.preset) {
+            if named.iter().all(Option::is_none) {
+                return true; // a speed limit (G92 S), no shift
+            }
+            let code = code.to_string();
+            for k in 0..5 {
+                match named[k] {
+                    // The tool, where it is, gets the position `v`.
+                    Some(v) => {
+                        let preset = self.t.pos[k].map(|p| p - v);
+                        self.t.reshift(k, Some(0.0), preset, &code);
+                    }
+                    // Haas's pages differ on whether a local shift of an axis
+                    // not named is cancelled.
+                    None if !zero(self.t.local[k]) => {
+                        let preset = self.t.preset[k];
+                        self.t.reshift(k, None, preset, &code);
+                    }
+                    None => {}
+                }
+            }
+            return true;
+        }
+        if let Some(code) = w.any(&sh.preset_cancel) {
+            let code = code.to_string();
+            let all = named.iter().all(Option::is_none);
+            for k in 0..5 {
+                if all || named[k].is_some() {
+                    // Whether it cancels a local shift too is not known.
+                    let local = zero(self.t.local[k]).then_some(0.0);
+                    self.t.reshift(k, local, Some(0.0), &code);
+                }
+            }
+            return true;
+        }
+        false
     }
 
     /// Sets and cancels the transforms from `gcode.transforms`. `true`: the
@@ -1360,9 +1504,105 @@ mod tests {
         assert_eq!(lines(&run(src)), [1, 6, 9]);
     }
 
+    /// The end of each built block: (line, tip, shift).
+    fn ends(src: &str) -> Vec<(usize, V3, Option<Shift>)> {
+        run(src)
+            .iter()
+            .map(|s| (s.line, s.tips().last().unwrap(), s.modal.shift))
+            .collect()
+    }
+
+    #[test]
+    fn a_local_shift_moves_the_path_and_not_the_tool() {
+        let src = "G90G0X0Y0Z10.\nG52X10.Y5.\nG0X0Y0\nG91G0X1.\nG90G52X0Y0Z0\nG0X0Y0\nM30\n";
+        let sh = Some([Some(10.0), Some(5.0), Some(0.0), Some(0.0), Some(0.0)]);
+        assert_eq!(
+            ends(src),
+            [
+                (2, [10.0, 5.0, 10.0], sh),
+                (3, [11.0, 5.0, 10.0], sh),
+                (5, [0.0, 0.0, 10.0], None),
+            ]
+        );
+        assert_eq!(reasons(src), [(0, unknown("XYZ"))]);
+        // At G52 the tool stays: an incremental move right after it starts
+        // where the tool is.
+        let src = "G90G0X0Y0Z10.\nG52X10.\nG91G0X1.\nM30\n";
+        assert_eq!(ends(src)[0].1, [1.0, 0.0, 10.0]);
+    }
+
+    #[test]
+    fn an_arc_under_a_shift_is_shifted_whole() {
+        let src = "G90G0X0Y0Z0\nG52X10.\nG0X10.Y0\nG3X0Y10.I-10.J0F100\nM30\n";
+        let segs = run(src);
+        let arc = segs.iter().find(|s| s.kind == Kind::Arc).unwrap();
+        for q in arc.tips() {
+            assert!(((q[0] - 10.0).hypot(q[1]) - 10.0).abs() < 1e-6, "{q:?}");
+        }
+        assert_eq!(arc.tips().last(), Some([10.0, 10.0, 0.0]));
+    }
+
+    #[test]
+    fn a_preset_makes_the_current_position_the_one_given() {
+        // Haas's example: G92 X2. Y2. at the origin, then back with G92 X-2. Y-2.
+        let src = "G90G0G54X0Y0Z10.\nG92X2.Y2.\nG0G54X0Y0\nG92X-2.Y-2.\nG0G54X0Y0\nM30\n";
+        assert_eq!(
+            ends(src).iter().map(|e| e.1).collect::<Vec<_>>(),
+            [[-2.0, -2.0, 10.0], [0.0, 0.0, 10.0]]
+        );
+        // G92 S is a speed limit, not a shift; G92.1 cancels the preset.
+        let src = "G90G0X5.Y0Z10.\nG92S3000\nG92X0\nG0X1.\nG92.1\nG0X1.\nM30\n";
+        assert_eq!(
+            ends(src).iter().map(|e| e.1[0]).collect::<Vec<_>>(),
+            [6.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn a_shift_whose_readings_differ_is_unknown() {
+        let unknown_shift = |code: &str, axes: &str| SkipReason::UnknownShift {
+            code: code.into(),
+            axes: axes.chars().collect(),
+        };
+        // G92 X cancels G52 on X; on Y Haas's pages differ. Where Y went is
+        // unknown until it is given again with a known shift.
+        let src = "G90G0X0Y0Z10.\nG52X1.Y1.\nG92X0\nG0X1.Y1.\nG52X0Y0Z0\nG0X1.Y1.\n\
+                   G0X2.Y2.\nM30\n";
+        assert_eq!(
+            reasons(src),
+            [
+                (0, unknown("XYZ")),
+                (3, unknown_shift("G92", "Y")),
+                (5, unknown("Y"))
+            ]
+        );
+        assert_eq!(lines(&run(src)), [6]);
+        // G52 in G91 over a shift: added or set. An incremental move needs no
+        // shift; an absolute one does.
+        let src = "G90G0X0Y0Z10.\nG52X1.\nG91G52X1.\nG0X1.\nG90G0X1.\nM30\n";
+        assert_eq!(
+            reasons(src),
+            [(0, unknown("XYZ")), (4, unknown_shift("G52", "X"))]
+        );
+        assert_eq!(ends(src)[0].1, [1.0, 0.0, 10.0]);
+        // G92 where the position is unknown.
+        let src = "G92X0Y0Z0\nG0X1.Y1.Z1.\nM30\n";
+        assert_eq!(reasons(src), [(1, unknown_shift("G92", "XYZ"))]);
+        // A shift with TCP is not drawn.
+        let src = "G90G0X0Y0Z10.B0C0\nG52X1.\nG43.4H1\nG1X2.F100\nG49\nG1X3.\nM30\n";
+        assert_eq!(
+            reasons(src),
+            [
+                (0, unknown("XYZBC")),
+                (3, SkipReason::Transform { code: "G52".into() })
+            ]
+        );
+        assert_eq!(lines(&run(src)), [5]);
+    }
+
     #[test]
     fn unsupported_transforms_skip_moves_until_cancelled() {
-        let src = "G90G0X0Y0Z0\nG0X1.\nG52X10.\nG1X5.F100\nG52X0Y0\nG0X0Y0Z0\nG0X2.\n\
+        let src = "G90G0X0Y0Z0\nG0X1.\nG51X0Y0P2.\nG1X5.F100\nG50\nG0X0Y0Z0\nG0X2.\n\
                    G68X0Y0R45.\nG1X5.\nG69\nG0X1.Y1.Z1.\nG51.1X0\nG1X2.\nG50.1\n\
                    G0X0Y0Z0\nG0X3.\nM30\n";
         let transform = |code: &str| SkipReason::Transform { code: code.into() };
@@ -1370,7 +1610,7 @@ mod tests {
             reasons(src),
             [
                 (0, unknown("XYZ")),
-                (3, transform("G52")),
+                (3, transform("G51")),
                 (5, unknown("XYZ")),
                 (8, transform("G68")),
                 (10, unknown("XYZ")),

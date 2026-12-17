@@ -26,6 +26,13 @@ Output format version 3: consumers that match exhaustively must be updated.
   `calls`, the lines of the calls they run inside; `summary.subprograms`
   counts the calls and lines. The demo shows both. Settings
   `gcode.subprograms`; `M97` joins `gcode.subprogram_call`.
+- Work coordinate shifts `G52` and `G92` (and `G92.1`) are followed exactly
+  instead of skipping every move until they are cancelled: the path lies
+  where the tool goes, and `modal.shift` says by how much. Where the
+  documented readings of a block differ, the shift of that axis becomes
+  unknown and absolute moves along it are skipped with the new reason
+  `UnknownShift`. Settings `gcode.shifts`; `G52` and `G92` leave
+  `gcode.transforms`.
 - A call that is not expanded says why: `Subprogram` skips have `why`
   (`NotFound`, `MacroStatements`, `Recursive`, `TooManyLines` and the rest).
 

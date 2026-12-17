@@ -42,7 +42,8 @@ move is skipped: the one that brings the axis back to a known place.
 | `MachineCoordinates` | `code` | a move in machine coordinates or via the reference point | expected; the next move is skipped too (`UnknownPosition`) |
 | `Probe` | `code` | a probing move: where it stops is unknown | expected |
 | `Subprogram` | `code`, `why` | a subprogram or macro call that was not expanded, or motion under a modal macro (`G66`) | see [below](#subprogram-calls) |
-| `Transform` | `code` | motion while a transform ncpath does not model is active (`G52`, `G92`, `G68`, `G51`, `G51.1`, `G12.1`, or a tilted plane given other than by Euler angles) | the path under it is not drawn |
+| `Transform` | `code` | motion while a transform ncpath does not model is active (`G68`, `G51`, `G51.1`, `G12.1`, or a tilted plane given other than by Euler angles), or under a shift (`G52`, `G92`) with a tilted plane or TCP | the path under it is not drawn |
+| `UnknownShift` | `code`, `axes` | an absolute move along axes whose work coordinate shift is unknown: `code` set it where its readings differ, or `G92` where the position was unknown (see `gcode.shifts` in [Settings](settings.md#gcodeshifts)) | set the shift again without doubt (`G52 X0 Y0 Z0`, or `G92` where the position is known) |
 | `ToolAxisControl` | `angles` | `G53.1` turns the rotary axes to the plane; the turn itself is not drawn | informational: `angles` are the resulting `[tilt, rotary]`, or `null` if unreachable |
 | `OffsetData` | `code` | `G10` / `G11` data setting | offsets written by the program are not applied |
 | `ForeignAxis` | `axes` | a move of an axis of the dialect the machine model does not have (`A` on a B/C table) | the block is not drawn; the other axes in it end where it says, later blocks are built as if these axes had not moved. Use a machine model with these axes, or accept the gap |

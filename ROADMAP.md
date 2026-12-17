@@ -51,6 +51,8 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
 - **Subprograms in the same file** (done): `M98 P` and Haas `M97 P` expanded
   with repeat counts, nested calls and the modal state carried through; a call
   that cannot be followed exactly is skipped with the reason.
+- **Work coordinate shifts** (done): `G52` and `G92` followed exactly; a
+  shift whose reading is in doubt is reported, not guessed.
 
 Exit criteria: corpus of at least 20 real programs passing; 24 h of fuzzing
 without a finding; release artifacts produced by CI only.
@@ -62,9 +64,9 @@ Goal: build what is skipped today, where it can be built exactly.
 - **Canned cycles** G73, G74, G76, G81-G89 with G98/G99, R, Q, P, L/K repeats,
   expanded into feed and rapid moves per the configured control. Cycle
   semantics go into `gcode` settings, not code.
-- **Coordinate transforms**: G52 local shift, G92 preset, G68 2-D rotation and
-  G51.1 mirror modelled exactly; scaling (G51) only when uniform. Unsupported
-  combinations stay skipped.
+- **Coordinate transforms**: G68 2-D rotation and G51.1 mirror modelled
+  exactly, and shifts with a tilted plane or TCP; scaling (G51) only when
+  uniform. Unsupported combinations stay skipped.
 - **Subprograms from other files**: M98 P / M198 resolved from a
   configurable program directory; missing programs reported as skipped, not
   errors. G65 and macro variables (`#`) only where nclex evaluates them.

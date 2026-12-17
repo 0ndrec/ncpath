@@ -85,6 +85,17 @@
           "M2",
           "M99"
         ],
+        "shifts": {
+          "local": [
+            "G52"
+          ],
+          "preset": [
+            "G92"
+          ],
+          "preset_cancel": [
+            "G92.1"
+          ]
+        },
         "subprogram_call": [
           "M97",
           "M98",
@@ -156,28 +167,6 @@
           ]
         },
         "transforms": [
-          {
-            "cancel": [],
-            "lost": "Linear",
-            "needs_axes": false,
-            "report_as": "Transform",
-            "set": [
-              "G52"
-            ],
-            "zero_cancels": true
-          },
-          {
-            "cancel": [
-              "G92.1"
-            ],
-            "lost": "All",
-            "needs_axes": true,
-            "report_as": "Transform",
-            "set": [
-              "G92"
-            ],
-            "zero_cancels": false
-          },
           {
             "cancel": [
               "G69"
@@ -604,6 +593,21 @@
             "$ref": "#/$defs/Code"
           }
         },
+        "shifts": {
+          "description": "Shifts of the work coordinates the builder follows exactly.",
+          "$ref": "#/$defs/ShiftCodes",
+          "default": {
+            "local": [
+              "G52"
+            ],
+            "preset": [
+              "G92"
+            ],
+            "preset_cancel": [
+              "G92.1"
+            ]
+          }
+        },
         "subprogram_call": {
           "description": "Subprogram or macro call. A call of `subprograms.call` or\n`subprograms.local_call` is expanded when it can be; any other, and one\nthat cannot be expanded, is skipped and positions after it are unknown.",
           "type": "array",
@@ -695,28 +699,6 @@
           "description": "Coordinate transforms the builder does not track: while any of them is\nactive, motion blocks are skipped.",
           "type": "array",
           "default": [
-            {
-              "cancel": [],
-              "lost": "Linear",
-              "needs_axes": false,
-              "report_as": "Transform",
-              "set": [
-                "G52"
-              ],
-              "zero_cancels": true
-            },
-            {
-              "cancel": [
-                "G92.1"
-              ],
-              "lost": "All",
-              "needs_axes": true,
-              "report_as": "Transform",
-              "set": [
-                "G92"
-              ],
-              "zero_cancels": false
-            },
             {
               "cancel": [
                 "G69"
@@ -1065,6 +1047,43 @@
         "dir",
         "centre"
       ]
+    },
+    "ShiftCodes": {
+      "description": "Shifts of the work coordinates (Haas: \"a global work coordinate shift\").\nThey move every work system (`G54`...) alike and stay when another is\nselected; no axis moves when one is set. Where the documented readings of a\nblock differ, the shift of the axis becomes unknown and moves along it are\nskipped (`UnknownShift`), never guessed.",
+      "type": "object",
+      "properties": {
+        "local": {
+          "description": "Local shift (`G52 X10.`): the shift of each axis named. Zero on all\naxes cancels it.",
+          "type": "array",
+          "default": [
+            "G52"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "preset": {
+          "description": "Preset (`G92 X10.`): the current position becomes the one given, and\nthe local shift of each axis named is cancelled. A block without axis\nwords (`G92 S3000`, a speed limit) shifts nothing.",
+          "type": "array",
+          "default": [
+            "G92"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "preset_cancel": {
+          "description": "Cancels the preset of the axes named, all if none (`G92.1`).",
+          "type": "array",
+          "default": [
+            "G92.1"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "SubprogramCodes": {
       "description": "Subprogram calls that are expanded: the body of the called program is\nread in place of the call, with the modal state of the call, as many\ntimes as the repeat word says. From Haas's pages for `M97`, `M98` and\n`M99`.",

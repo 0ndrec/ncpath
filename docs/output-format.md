@@ -73,7 +73,7 @@ expanded subprogram call come where the call is, once per repetition.
 | `kind` | `Rapid` (G0), `Linear` (G1), `Arc` (G2/G3, helical too) |
 | `mode` | `Plain` (no TCP, no tilted plane), `Tilted` (3+2), `Tcp` (5-axis TCP) |
 | `feed` | units per minute (G95 converted through S); `null` for G0 or unknown |
-| `modal` | `units`, `wcs`, `tool`, `length_offset`, `speed` (rpm; `null` under constant surface speed, G96), `spindle` (`Cw`/`Ccw`/`Stopped`), `coolant`, `cutter_comp` (`Off`/`Left`/`Right`) |
+| `modal` | `units`, `wcs`, `tool`, `length_offset`, `speed` (rpm; `null` under constant surface speed, G96), `spindle` (`Cw`/`Ccw`/`Stopped`), `coolant`, `cutter_comp` (`Off`/`Left`/`Right`), and `shift`: the work coordinate shift of `G52` and `G92` together, `[x, y, z, tilt, rotary]` (`null` where unknown), left out when there is none |
 | `frame` | tilted plane `{ "origin": [3], "rot": [[3],[3],[3]] }` (columns are the plane axes), or `null` |
 | `length`, `time` | tip path length; minutes (`null` for G0 or unknown feed) |
 | `rotary_speed`, `linear_speed` | highest axis speeds within the block |

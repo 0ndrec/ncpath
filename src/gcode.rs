@@ -127,6 +127,8 @@ pub struct GCode {
     pub machine_coordinates: Vec<Code>,
     /// Probing move.
     pub probe: Vec<Code>,
+    /// Shifts of the work coordinates the builder follows exactly.
+    pub shifts: ShiftCodes,
     /// Coordinate transforms the builder does not track: while any of them is
     /// active, motion blocks are skipped.
     pub transforms: Vec<TransformRule>,
@@ -135,6 +137,35 @@ pub struct GCode {
     /// them an axis is refused, and so is a program with one of them in a
     /// block that is not a call, a dwell or data setting. Empty: no check.
     pub turning_axes: Vec<char>,
+}
+
+/// Shifts of the work coordinates (Haas: "a global work coordinate shift").
+/// They move every work system (`G54`...) alike and stay when another is
+/// selected; no axis moves when one is set. Where the documented readings of a
+/// block differ, the shift of the axis becomes unknown and moves along it are
+/// skipped (`UnknownShift`), never guessed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShiftCodes {
+    /// Local shift (`G52 X10.`): the shift of each axis named. Zero on all
+    /// axes cancels it.
+    pub local: Vec<Code>,
+    /// Preset (`G92 X10.`): the current position becomes the one given, and
+    /// the local shift of each axis named is cancelled. A block without axis
+    /// words (`G92 S3000`, a speed limit) shifts nothing.
+    pub preset: Vec<Code>,
+    /// Cancels the preset of the axes named, all if none (`G92.1`).
+    pub preset_cancel: Vec<Code>,
+}
+
+impl Default for ShiftCodes {
+    fn default() -> Self {
+        Self {
+            local: codes(&[Code::g(52.0)]),
+            preset: codes(&[Code::g(92.0)]),
+            preset_cancel: codes(&[Code::g(92.1)]),
+        }
+    }
 }
 
 /// Subprogram calls that are expanded: the body of the called program is
@@ -306,19 +337,12 @@ impl Default for GCode {
             program_end: codes(&[m(30.0), m(2.0), m(99.0)]),
             subprogram_call: codes(&[m(97.0), m(98.0), m(198.0), g(65.0)]),
             subprograms: SubprogramCodes::default(),
+            shifts: ShiftCodes::default(),
             dwell: codes(&[g(4.0)]),
             data_setting: codes(&[g(10.0), g(11.0)]),
             machine_coordinates: codes(&[g(27.0), g(28.0), g(29.0), g(30.0), g(53.0)]),
             probe: codes(&[g(31.0)]),
             transforms: vec![
-                TransformRule {
-                    zero_cancels: true,
-                    ..rule(&[g(52.0)], &[], LostAxes::Linear)
-                },
-                TransformRule {
-                    needs_axes: true,
-                    ..rule(&[g(92.0)], &[g(92.1)], LostAxes::All)
-                },
                 rule(&[g(68.0)], &[g(69.0)], LostAxes::Linear),
                 rule(&[g(51.0)], &[g(50.0)], LostAxes::Linear),
                 rule(&[g(51.1)], &[g(50.1)], LostAxes::Linear),
@@ -393,6 +417,9 @@ impl GCode {
             &self.data_setting,
             &self.machine_coordinates,
             &self.probe,
+            &self.shifts.local,
+            &self.shifts.preset,
+            &self.shifts.preset_cancel,
         ]
         .into_iter()
         .flatten()
@@ -466,6 +493,19 @@ impl GCode {
                 return Err(format!(
                     "subprograms: {c} is a call to expand but not in subprogram_call, \
                      so it would not be skipped where it cannot be expanded"
+                ));
+            }
+        }
+        let sh = &self.shifts;
+        for c in sh.local.iter().chain(&sh.preset).chain(&sh.preset_cancel) {
+            if self
+                .transforms
+                .iter()
+                .flat_map(|r| r.set.iter().chain(&r.cancel))
+                .any(|t| t.same(*c))
+            {
+                return Err(format!(
+                    "shifts: {c} is also in transforms; a code is either followed or skipped"
                 ));
             }
         }

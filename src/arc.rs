@@ -36,6 +36,8 @@ pub(crate) struct ArcMove {
     pub clockwise: bool,
     pub start: V3,
     pub end: V3,
+    /// Added to centre words given absolutely: the work coordinate shift.
+    pub centre_shift: V3,
 }
 
 impl ArcMove {
@@ -57,7 +59,8 @@ impl ArcMove {
                 return Err(ArcError::NoCentre);
             }
             if rules.absolute_centres {
-                (iu.unwrap_or(su), iv.unwrap_or(sv))
+                let o = self.centre_shift;
+                (iu.map_or(su, |c| c + o[u]), iv.map_or(sv, |c| c + o[v]))
             } else {
                 (su + iu.unwrap_or(0.0), sv + iv.unwrap_or(0.0))
             }
@@ -158,5 +161,30 @@ mod tests {
             ..RULES
         };
         assert!(centre_from_radius((0.0, 0.0), (10.0, 0.0), 4.9995, false, &strict).is_none());
+    }
+
+    #[test]
+    fn absolute_centre_words_are_shifted_like_the_ends() {
+        // Program G3 X0 Y10. I0 J0 from X10. Y0 under a shift of X10.: in the
+        // work system from (20, 0) to (10, 10) about (10, 0).
+        let p = nclex::program::Program::new("G3X0Y10.I0J0", nclex::dialect::Dialect::fanuc_mill())
+            .unwrap();
+        let w = Words::of(&p.line(0).unwrap());
+        let arc = ArcMove {
+            plane: nclex::modal::Plane::XY,
+            clockwise: false,
+            start: [20.0, 0.0, 0.0],
+            end: [10.0, 10.0, 0.0],
+            centre_shift: [10.0, 0.0, 0.0],
+        };
+        let rules = ArcRules {
+            absolute_centres: true,
+            ..RULES
+        };
+        let points = arc.points(&w, &rules).unwrap();
+        for q in &points {
+            assert!(((q[0] - 10.0).hypot(q[1]) - 10.0).abs() < 1e-9, "{q:?}");
+        }
+        assert_eq!(points.last(), Some(&[10.0, 10.0, 0.0]));
     }
 }

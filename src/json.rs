@@ -342,7 +342,10 @@ impl Parts<'_> {
                     kind: s.kind,
                     mode: s.mode,
                     feed: s.feed,
-                    modal: s.modal.clone(),
+                    modal: Modal {
+                        shift: s.modal.shift.map(|v| v.map(|x| x.map(|x| self.r(x)))),
+                        ..s.modal.clone()
+                    },
                     frame: s.frame.map(|f| Frame {
                         origin: f.origin.map(|v| self.r(v)),
                         rot: f.rot.map(|row| row.map(|v| self.r(v))),

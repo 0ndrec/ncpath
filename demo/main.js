@@ -511,6 +511,7 @@ function update() {
     `${table ? 'machine' : 'tip'} ${tip.toArray().map((v) => fmt(v, 2)).join(' ')}`,
     s.modal?.tool != null ? `T${s.modal.tool}` : '',
     s.modal?.wcs ?? '',
+    s.modal?.shift ? `shift ${s.modal.shift.map((v) => (v == null ? '?' : fmt(v, 2))).join(' ')}` : '',
   ].filter(Boolean).join('   ');
 }
 

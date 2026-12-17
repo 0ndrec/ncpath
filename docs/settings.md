@@ -84,6 +84,7 @@ Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
 | `data_setting` | `G10 G11` | offset data; skipped |
 | `machine_coordinates` | `G27 G28 G29 G30 G53` | moves outside the work system; the axes mentioned are lost |
 | `probe` | `G31` | probing; the axes mentioned are lost |
+| `shifts` | see below | work coordinate shifts (`G52`, `G92`), followed exactly |
 | `transforms` | see below | coordinate transforms ncpath does not model |
 | `turning_axes` | `["U","W"]` | lathe-only axis letters: a program that moves one, or a turning dialect (default plane ZX) with one as an axis, is refused. Empty turns the check off, for a mill with such axes. A dialect with incremental addresses (`U` for `X`) is refused either way |
 
@@ -115,6 +116,38 @@ as before, with all positions lost, and the skipped block says why (`why`, see
 `subprogram_call` but in neither list (`G65`, `M198`) are never expanded.
 Lint diagnostics are of the program as written, not of the expanded lines.
 
+### `gcode.shifts`
+
+A shift moves every work system (`G54`...) alike and stays when another is
+selected; setting one moves no axis. Positions are kept in the work system:
+an absolute word `X10.` under a shift of 5 ends at 15, an incremental one
+moves by its value. Each segment has the shift it was drawn with in
+`modal.shift`. The rules are from Haas's pages for `G52` and `G92`.
+
+| field | default | meaning |
+|---|---|---|
+| `local` | `["G52"]` | local shift: the shift of each axis named; `G52 X0 Y0 Z0` cancels it |
+| `preset` | `["G92"]` | preset: the tool, where it is, gets the position given, and the local shift of each axis named is cancelled. Without axis words (`G92 S3000`, a speed limit) it shifts nothing |
+| `preset_cancel` | `["G92.1"]` | cancels the preset of the axes named, all if none. From Fanuc's manuals as remembered, not checked |
+
+Where the readings of a block differ, the shift of the axis becomes unknown
+and absolute moves along it are skipped as `UnknownShift`, until the shift is
+known again; incremental moves are still built. The readings differ:
+
+- for `G52` in `G91` over a shift that is not zero: set or added;
+- for an axis `G52` does not name, whose local shift is not zero: kept or
+  cancelled;
+- for an axis `G92` does not name, whose local shift is not zero: Haas's
+  `G52` page says `G92` cancels all of it, the `G92` page only the axes
+  named;
+- for `G92.1` over a local shift that is not zero.
+
+A shift is also unknown after `G92` where the position was unknown. A
+program starts with no shift, as after a reset; a control keeps a `G92` shift
+until power-off, so a program that relies on one from before needs it set
+again. How a shift combines with a tilted plane or TCP differs between
+controls: such moves are skipped as `Transform`.
+
 ### `gcode.transforms`
 
 While a transform is active, motion blocks are skipped (reason `Transform` or
@@ -124,12 +157,13 @@ While a transform is active, motion blocks are skipped (reason `Transform` or
 |---|---|
 | `set`, `cancel` | codes that activate and cancel it |
 | `lost` | `Linear` or `All`: which positions are lost when it changes |
-| `needs_axes` | only a block with axis words activates it (G92) |
-| `zero_cancels` | a block whose linear axis words are all zero cancels it (G52 X0 Y0 Z0) |
+| `needs_axes` | only a block with axis words activates it |
+| `zero_cancels` | a block whose linear axis words are all zero cancels it |
 | `report_as` | `Transform` or `Subprogram` |
 
-Defaults: `G52`, `G92`/`G92.1`, `G68`/`G69`, `G51`/`G50`, `G51.1`/`G50.1`,
-`G12.1`/`G13.1`, and modal macros `G66`/`G66.1`/`G67`.
+Defaults: `G68`/`G69`, `G51`/`G50`, `G51.1`/`G50.1`, `G12.1`/`G13.1`, and
+modal macros `G66`/`G66.1`/`G67`. A code may not be both a shift and a
+transform.
 
 Validation rejects letters used twice (an axis letter as an arc word, a rotary
 axis letter that clashes with X Y Z), reserved addresses (`G M N O F S T H`),
