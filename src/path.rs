@@ -82,9 +82,11 @@ pub enum CutterComp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Modal {
     pub units: Units,
-    /// Work coordinate system: `G54` ... `G59`, `G54.1 P1` .... The offset
-    /// values are unknown to the program: blocks of different systems each
-    /// lie in their own.
+    /// Work coordinate system: `G54` ... `G59`, `G54.1 P1` ..., or the code
+    /// of a preset (`G92`, `G50` on a lathe) given where the tool's position
+    /// was unknown, which begins a system of its own. The offset values are
+    /// unknown to the program: blocks of different systems each lie in their
+    /// own.
     pub wcs: String,
     /// Tool number (T).
     pub tool: Option<i64>,
@@ -194,7 +196,9 @@ pub enum SkipReason {
     /// yet or its position was lost (after a tilted plane, a machine coordinate
     /// move, probing, a subprogram, a cycle, a coordinate transform).
     UnknownPosition { axes: Vec<char> },
-    /// A canned cycle (`G81` ...) is not expanded.
+    /// A canned cycle (`G81` ..., on a lathe `G71` ... and `G90`) is not
+    /// expanded. On a lathe the blocks of the contour a cycle cuts (from
+    /// `G71 P Q` to the block numbered `Q`) are skipped with it.
     CannedCycle { code: String },
     /// An arc with neither a radius nor a centre in its plane.
     ArcWithoutCentre,
@@ -211,8 +215,9 @@ pub enum SkipReason {
     /// A subprogram or macro call (`M98`, `G65`; motion blocks under `G66`)
     /// that is not expanded, and why; positions after it are unknown.
     Subprogram { code: String, why: NotExpanded },
-    /// The work coordinate shift along these axes is unknown: `code` (`G92`)
-    /// set it where the position was unknown.
+    /// The work coordinate shift along these axes is unknown: `code` set it
+    /// by an incremental address (`G50 U10.`), which controls read
+    /// differently.
     UnknownShift { code: String, axes: Vec<char> },
     /// A coordinate transform the builder does not track is active
     /// (`G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`), or a shift (`G52`,
@@ -224,6 +229,13 @@ pub enum SkipReason {
     ToolAxisControl { angles: Option<[f64; 2]> },
     /// Offset or parameter data setting (`G10`, `G11`) is not modelled.
     OffsetData { code: String },
+    /// Threading (`G32`) is not built: the spindle and the feed are
+    /// synchronised. The tool ends where the block says.
+    Threading { code: String },
+    /// The block gives an axis both absolutely and by its incremental
+    /// address (`X` and `U`): controls differ in which they take. The axis
+    /// position is unknown after it.
+    AbsoluteAndIncremental { axes: Vec<char> },
     /// A move of axes the machine model does not have: axes of the dialect
     /// that are neither linear nor the machine's rotary axes, such as `A` on a
     /// B/C table. The block is not built; the other axes in it end where it
@@ -354,6 +366,62 @@ struct Tracker {
     preset: [Option<f64>; 5],
     /// The code that last left the shift of each axis not zero.
     shift_by: [Option<String>; 5],
+    /// Modal threading (lathe): its code.
+    threading: Option<String>,
+    /// The contour blocks of a cycle being skipped (lathe): the sequence
+    /// number of the last one, and the cycle's code.
+    contour: Option<(f64, String)>,
+}
+
+/// The program letters of the axes [X, Y, Z, tilt, rotary] and how their
+/// words are read.
+struct Axes {
+    /// `None` for an axis the machine does not have.
+    letters: [Option<char>; 5],
+    /// The dialect's incremental address of each axis (`U` for `X`).
+    incremental: [Option<char>; 5],
+    /// Factor from a word to the position: 0.5 for X given as a diameter.
+    scale: [f64; 5],
+}
+
+/// Where a block's words put one axis.
+enum End {
+    /// No word for the axis.
+    Same,
+    /// An absolute word, already in program units: the shift is to be added.
+    Absolute(f64),
+    /// A distance from the start.
+    By(f64),
+    /// Both an absolute word and its incremental address.
+    Both,
+}
+
+impl Axes {
+    /// The absolute and incremental-address words of axis `k`, scaled.
+    fn words(&self, w: &Words, k: usize) -> (Option<f64>, Option<f64>) {
+        let read = |a: Option<char>| a.and_then(|a| w.get(a)).map(|v| v * self.scale[k]);
+        (read(self.letters[k]), read(self.incremental[k]))
+    }
+
+    fn mentions(&self, w: &Words, k: usize) -> bool {
+        let (a, i) = self.words(w, k);
+        a.is_some() || i.is_some()
+    }
+
+    /// Where the words of the block put axis `k`, in distance mode `absolute`.
+    fn end(&self, w: &Words, k: usize, absolute: bool) -> End {
+        match self.words(w, k) {
+            (Some(_), Some(_)) => End::Both,
+            (Some(v), None) if absolute => End::Absolute(v),
+            (Some(v), None) | (None, Some(v)) => End::By(v),
+            (None, None) => End::Same,
+        }
+    }
+
+    /// The letter of axis `k`, for messages.
+    fn name(&self, k: usize) -> char {
+        self.letters[k].unwrap_or('?')
+    }
 }
 
 impl Tracker {
@@ -410,9 +478,29 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
     let g = &settings.gcode;
     let e = expand(original, g).map_err(|err| format!("expanding subprograms: {err}"))?;
     let program = e.program();
+    let d = program.dialect();
+    let lathe = settings.machine.lathe();
     let [tilt, rot] = m.letters();
     let [x, y, z] = g.linear_axes;
-    let letters = [x, y, z, tilt, rot];
+    // A lathe has X and Z; Y and the rotary axes of a lathe dialect are
+    // foreign to it.
+    let letters = match lathe {
+        Some(_) => [Some(x), None, Some(z), None, None],
+        None => [Some(x), Some(y), Some(z), tilt, rot],
+    };
+    let incremental_of = |a: char| {
+        d.incremental_addresses()
+            .find(|&(axis, _)| axis.eq_ignore_ascii_case(&a))
+            .map(|(_, address)| address.to_ascii_uppercase())
+    };
+    let ax = Axes {
+        letters,
+        incremental: letters.map(|l| l.and_then(incremental_of)),
+        scale: match lathe {
+            Some(l) if l.diameter => [0.5, 1.0, 1.0, 1.0, 1.0],
+            _ => [1.0; 5],
+        },
+    };
     let walk_end = e.end().map_or(program.line_count(), |end| end + 1);
 
     // Axes the program mentions, in the lines the build reads (up to the
@@ -423,8 +511,8 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
     for line in program.lines_in(0..walk_end) {
         let w = Words::of(&line);
         if !not_axis_words(&w, g) {
-            for (k, a) in letters.into_iter().enumerate() {
-                used[k] |= w.get(a).is_some();
+            for (k, u) in used.iter_mut().enumerate() {
+                *u |= ax.mentions(&w, k);
             }
         }
         if w.any(&g.tilted_plane.tool_axis_control).is_some() {
@@ -432,19 +520,42 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             used[4] = true;
         }
     }
-    // Axes of the dialect the machine model does not have.
-    let foreign: Vec<char> = program
-        .dialect()
+    // Axes of the dialect the machine model does not have, with their
+    // incremental addresses.
+    let foreign: Vec<(char, Option<char>)> = d
         .axes()
-        .filter(|a| !letters.contains(a))
+        .filter(|&a| !letters.contains(&Some(a)))
+        .map(|a| (a, incremental_of(a)))
         .collect();
     let init = &settings.initial;
+    // An axis the machine does not have stays at 0.
     let pos: [Option<f64>; 5] = std::array::from_fn(|k| match init.position[k] {
-        Some(v) => Some(v),
+        _ if letters[k].is_none() => Some(0.0),
+        Some(v) => Some(v * ax.scale[k]),
         None if !used[k] && init.unused_axes_zero => Some(0.0),
         None => None,
     });
-    let tracked: [bool; 5] = std::array::from_fn(|k| used[k] || pos[k].is_none());
+    let tracked: [bool; 5] =
+        std::array::from_fn(|k| letters[k].is_some() && (used[k] || pos[k].is_none()));
+    // The sequence number of each line, to find the end of a cycle's contour.
+    let numbers: Vec<Option<f64>> = program
+        .lines_in(0..walk_end)
+        .map(|line| Words::of(&line).get('N'))
+        .collect();
+    // Codes that end modal threading: those of another motion.
+    let motion_codes: Vec<Code> = d
+        .codes()
+        .filter(|(letter, _, code)| {
+            letter.eq_ignore_ascii_case(&'G')
+                && code
+                    .effects()
+                    .iter()
+                    .any(|e| matches!(e, modal::Effect::Motion(_)))
+        })
+        .map(|(_, number, _)| Code::g(number.to_f64()))
+        .chain(g.turning.cycles.iter().copied())
+        .chain(g.turning.contour_cycles.iter().copied())
+        .collect();
 
     let mut b = Builder {
         m,
@@ -459,8 +570,11 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             min_move: settings.min_move,
             max_points: settings.max_poses_per_segment,
         },
-        letters,
+        ax,
+        lathe: lathe.is_some(),
         foreign,
+        numbers,
+        motion_codes,
         t: Tracker {
             tcp: Tcp::Off,
             frame: None,
@@ -473,6 +587,8 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             local: [Some(0.0); 5],
             preset: [Some(0.0); 5],
             shift_by: Default::default(),
+            threading: None,
+            contour: None,
         },
     };
     let mut out = Toolpath {
@@ -485,7 +601,7 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
     for (walk, (line, state)) in states(program).enumerate().take(walk_end) {
         let w = Words::of(&line);
         let at = e.line(walk);
-        match b.block(&line, &state, &w, e.role(walk)) {
+        match b.block(&line, &state, &w, e.role(walk), walk) {
             Outcome::Segment(mut s) => {
                 s.line = at;
                 s.calls = e.calls(walk).to_vec();
@@ -517,18 +633,66 @@ struct Builder<'a> {
     g: &'a GCode,
     settings: &'a Settings,
     arc: ArcRules,
-    letters: [char; 5],
-    /// Dialect axes that are not in `letters`.
-    foreign: Vec<char>,
+    ax: Axes,
+    /// The machine is a lathe: `gcode.turning` is read.
+    lathe: bool,
+    /// Dialect axes that are not in `ax.letters`, with their incremental
+    /// addresses.
+    foreign: Vec<(char, Option<char>)>,
+    /// The sequence number (`N`) of each line walked.
+    numbers: Vec<Option<f64>>,
+    /// G codes of a motion other than threading.
+    motion_codes: Vec<Code>,
     t: Tracker,
 }
 
 impl Builder<'_> {
-    /// Axes mentioned in the line.
+    /// Axes mentioned in the line, by an absolute word or an incremental
+    /// address.
     fn mentioned(&self, w: &Words) -> Vec<usize> {
-        (0..5)
-            .filter(|&k| w.get(self.letters[k]).is_some())
-            .collect()
+        (0..5).filter(|&k| self.ax.mentions(w, k)).collect()
+    }
+
+    /// Moves the tracked position to where the block's words put each axis,
+    /// for a block that is not built. Where that cannot be known (a shift
+    /// unknown, both kinds of word) the position becomes unknown.
+    fn advance(&mut self, w: &Words, absolute: bool, shift: &[Option<f64>; 5]) {
+        for (k, sh) in shift.iter().enumerate() {
+            match self.ax.end(w, k, absolute) {
+                End::Same => {}
+                End::Absolute(v) => self.t.pos[k] = sh.map(|s| v + s),
+                End::By(v) => self.t.pos[k] = self.t.pos[k].map(|p| p + v),
+                End::Both => self.t.pos[k] = None,
+            }
+        }
+    }
+
+    /// The turning cycles and their contours, on a lathe: `Some` for a block
+    /// that is one of them.
+    fn turning_cycle(&mut self, w: &Words, walk: usize) -> Option<Outcome> {
+        if let Some((q, code)) = self.t.contour.clone() {
+            if w.get('N') == Some(q) {
+                self.t.contour = None;
+            }
+            return Some(if self.mentioned(w).is_empty() {
+                Outcome::Nothing
+            } else {
+                Outcome::Skip(SkipReason::CannedCycle { code })
+            });
+        }
+        let t = &self.g.turning;
+        let contour = w.any(&t.contour_cycles);
+        let code = contour.or_else(|| w.any(&t.cycles))?.to_string();
+        self.t.forget_linear();
+        // The control runs on after the contour's last block, if there is one
+        // ahead; otherwise only this block is the cycle's.
+        if contour.is_some()
+            && let Some(q) = w.get(t.contour_end)
+            && self.numbers[walk + 1..].contains(&Some(q))
+        {
+            self.t.contour = Some((q, code.clone()));
+        }
+        Some(Outcome::Skip(SkipReason::CannedCycle { code }))
     }
 
     /// How many pieces a turn of `turn` degrees needs (at least 1).
@@ -542,9 +706,24 @@ impl Builder<'_> {
         }
     }
 
-    fn block(&mut self, line: &Line<'_>, state: &State, w: &Words, role: Role) -> Outcome {
+    fn block(
+        &mut self,
+        line: &Line<'_>,
+        state: &State,
+        w: &Words,
+        role: Role,
+        walk: usize,
+    ) -> Outcome {
         let m = self.m;
         let g = self.g;
+
+        // Turning cycles first: their words are parameters, and their codes
+        // (G92 on a lathe) may be in the lists for a mill.
+        if self.lathe
+            && let Some(outcome) = self.turning_cycle(w, walk)
+        {
+            return outcome;
+        }
 
         // Work coordinate system.
         if let Some(code) = w.any(&g.work_offsets.extended) {
@@ -674,15 +853,38 @@ impl Builder<'_> {
             }
         }
 
-        if !state.moves() {
+        let absolute = state.distance() == Distance::Absolute;
+        // Positions are in the work system: an absolute word is shifted.
+        let shift: [Option<f64>; 5] = std::array::from_fn(|k| self.t.shift(k));
+
+        // Threading on a lathe, modal until another motion code.
+        if self.lathe {
+            if let Some(code) = w.any(&g.turning.threading) {
+                self.t.threading = Some(code.to_string());
+            } else if w.any(&self.motion_codes).is_some() {
+                self.t.threading = None;
+            }
+            if let Some(code) = self.t.threading.clone() {
+                if self.mentioned(w).is_empty() {
+                    return Outcome::Nothing;
+                }
+                self.advance(w, absolute, &shift);
+                return Outcome::Skip(SkipReason::Threading { code });
+            }
+        }
+
+        // A turning cycle stays modal (G90 X..): nclex may not count its
+        // blocks as moves, the cycle branch below must see them.
+        let cycle = matches!(state.motion(), Some(Motion::Cycle(_)));
+        if !state.moves() && !(self.lathe && cycle) {
             return Outcome::Nothing;
         }
 
         let foreign: Vec<char> = self
             .foreign
             .iter()
-            .copied()
-            .filter(|&a| w.get(a).is_some())
+            .filter(|(a, inc)| w.get(*a).is_some() || inc.is_some_and(|i| w.get(i).is_some()))
+            .map(|&(a, _)| a)
             .collect();
 
         // A line with no axis words (and no new vector) goes nowhere.
@@ -709,35 +911,34 @@ impl Builder<'_> {
             return Outcome::Skip(reason);
         }
 
-        let absolute = state.distance() == Distance::Absolute;
-        // Positions are in the work system: an absolute word is shifted.
-        let shift: [Option<f64>; 5] = std::array::from_fn(|k| self.t.shift(k));
-        if !foreign.is_empty() {
-            for k in 0..5 {
-                match w.get(self.letters[k]) {
-                    Some(v) if absolute => self.t.pos[k] = shift[k].map(|s| v + s),
-                    Some(v) => self.t.pos[k] = self.t.pos[k].map(|p| p + v),
-                    None => {}
-                }
-            }
-            return Outcome::Skip(SkipReason::ForeignAxis { axes: foreign });
-        }
+        // A cycle before a foreign axis: its Z words are the hole bottom or
+        // the turning end, not where the tool stays.
         if let Some(Motion::Cycle(n)) = state.motion() {
-            // A cycle ends above the hole: X Y are known if given absolutely;
-            // Z depends on the return mode and R.
-            for k in 0..2 {
-                match w.get(self.letters[k]) {
-                    Some(v) if absolute => self.t.pos[k] = shift[k].map(|s| v + s),
-                    Some(_) => self.t.forget([k]),
-                    None => {}
+            if self.lathe {
+                // Turning, threading and drilling cycles on a lathe end
+                // where the control says, not where the words say.
+                self.t.forget_linear();
+            } else {
+                // A cycle ends above the hole: X Y are known if given
+                // absolutely; Z depends on the return mode and R.
+                for k in 0..2 {
+                    match self.ax.end(w, k, absolute) {
+                        End::Absolute(v) => self.t.pos[k] = shift[k].map(|s| v + s),
+                        End::By(_) | End::Both => self.t.forget([k]),
+                        End::Same => {}
+                    }
                 }
+                self.t.forget([2]);
             }
             let rotary: Vec<usize> = self.mentioned(w).into_iter().filter(|&k| k >= 3).collect();
             self.t.forget(rotary);
-            self.t.forget([2]);
             return Outcome::Skip(SkipReason::CannedCycle {
                 code: Code::g(f64::from(n)).to_string(),
             });
+        }
+        if !foreign.is_empty() {
+            self.advance(w, absolute, &shift);
+            return Outcome::Skip(SkipReason::ForeignAxis { axes: foreign });
         }
 
         // Start and end along each axis.
@@ -745,17 +946,22 @@ impl Builder<'_> {
         let mut end = [0.0; 5];
         let mut missing = Vec::new();
         let mut unshifted = Vec::new();
+        let mut both = Vec::new();
         for k in 0..5 {
             let s = self.t.pos[k];
-            let e = match w.get(self.letters[k]) {
-                Some(v) if absolute => {
+            let e = match self.ax.end(w, k, absolute) {
+                End::Absolute(v) => {
                     if shift[k].is_none() {
                         unshifted.push(k);
                     }
                     shift[k].map(|sh| v + sh)
                 }
-                Some(v) => s.map(|s| s + v),
-                None => s,
+                End::By(v) => s.map(|s| s + v),
+                End::Same => s,
+                End::Both => {
+                    both.push(self.ax.name(k));
+                    None
+                }
             };
             self.t.pos[k] = e;
             match (s, e) {
@@ -763,13 +969,16 @@ impl Builder<'_> {
                     start[k] = s;
                     end[k] = e;
                 }
-                _ => missing.push(self.letters[k]),
+                _ => missing.push(self.ax.name(k)),
             }
+        }
+        if !both.is_empty() {
+            return Outcome::Skip(SkipReason::AbsoluteAndIncremental { axes: both });
         }
         if let Some(&k) = unshifted.first() {
             return Outcome::Skip(SkipReason::UnknownShift {
                 code: self.t.shift_by[k].clone().unwrap_or_default(),
-                axes: unshifted.iter().map(|&k| self.letters[k]).collect(),
+                axes: unshifted.iter().map(|&k| self.ax.name(k)).collect(),
             });
         }
         if !missing.is_empty() {
@@ -929,7 +1138,7 @@ impl Builder<'_> {
                             code: self.t.shift_by[k].clone().unwrap_or_default(),
                             axes: (0..3)
                                 .filter(|&k| shift[k].is_none())
-                                .map(|k| self.letters[k])
+                                .map(|k| self.ax.name(k))
                                 .collect(),
                         });
                     }
@@ -1047,9 +1256,25 @@ impl Builder<'_> {
 
     /// Sets and cancels the work coordinate shifts of `gcode.shifts`. `true`:
     /// the line is a shift, and it is not motion.
+    ///
+    /// On a lathe the preset is `gcode.turning.preset` (`G50`); `G92` is a
+    /// threading cycle there, taken before. A value given by an incremental
+    /// address (`G50 U10.`) makes the shift of its axis unknown: controls
+    /// differ in what it means.
     fn shifts(&mut self, w: &Words) -> bool {
         let sh = &self.g.shifts;
-        let named: [Option<f64>; 5] = self.letters.map(|a| w.get(a));
+        let preset_codes = if self.lathe {
+            &self.g.turning.preset
+        } else {
+            &sh.preset
+        };
+        // Each axis named: `Some(v)` for an absolute value, `None` for an
+        // incremental address.
+        let named: [Option<Option<f64>>; 5] = std::array::from_fn(|k| match self.ax.words(w, k) {
+            (Some(v), None) => Some(Some(v)),
+            (None, None) => None,
+            _ => Some(None),
+        });
         if let Some(code) = w.any(&sh.local) {
             // Each axis named gets the value as its shift, in G91 too; the
             // others keep theirs.
@@ -1057,20 +1282,31 @@ impl Builder<'_> {
             for (k, v) in named.into_iter().enumerate() {
                 if let Some(v) = v {
                     let preset = self.t.preset[k];
-                    self.t.reshift(k, Some(v), preset, &code);
+                    self.t.reshift(k, v, preset, &code);
                 }
             }
             return true;
         }
-        if let Some(code) = w.any(&sh.preset) {
+        if let Some(code) = w.any(preset_codes) {
             // The tool, where it is, gets the position given, and the local
             // shift of the axis is cancelled; the axes not named keep theirs.
             // Without axis words (G92 S, a speed limit) nothing is shifted.
             let code = code.to_string();
             for (k, v) in named.into_iter().enumerate() {
-                if let Some(v) = v {
-                    let preset = self.t.pos[k].map(|p| p - v);
-                    self.t.reshift(k, Some(0.0), preset, &code);
+                match (v, self.t.pos[k]) {
+                    (None, _) => {}
+                    (Some(Some(v)), None) => {
+                        // Where the tool is, unknown (after G28): a system of
+                        // its own begins, as a work system whose offset is
+                        // unknown. The tool is at `v` in it.
+                        self.t.reshift(k, Some(0.0), Some(0.0), &code);
+                        self.t.pos[k] = Some(v);
+                        self.t.wcs = code.clone();
+                    }
+                    (Some(v), p) => {
+                        let preset = v.zip(p).map(|(v, p)| p - v);
+                        self.t.reshift(k, Some(0.0), preset, &code);
+                    }
                 }
             }
             return true;
@@ -1109,8 +1345,8 @@ impl Builder<'_> {
                 continue;
             };
             touched = true;
-            let linear: Vec<f64> = self.letters[..3].iter().filter_map(|&a| w.get(a)).collect();
-            let any_axis = self.letters.iter().any(|&a| w.get(a).is_some());
+            let linear: Vec<f64> = (0..3).filter_map(|k| self.ax.words(w, k).0).collect();
+            let any_axis = !self.mentioned(w).is_empty();
             if rule.zero_cancels && linear.iter().all(|&v| v == 0.0) {
                 if active {
                     cancel(&mut self.t);
@@ -1563,24 +1799,17 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_where_the_position_is_unknown_is_not_guessed() {
+    fn a_preset_where_the_position_is_unknown_begins_a_system_of_its_own() {
+        // After G28 nobody knows where the tool is, but G92 says where it is
+        // from now on: the blocks after it lie in a system of its own.
         let src = "G92X0Y0Z0\nG0X1.Y1.Z1.\nG91G0X1.\nM30\n";
+        assert_eq!(reasons(src), []);
+        let segs = run(src);
         assert_eq!(
-            reasons(src),
-            [
-                (
-                    1,
-                    SkipReason::UnknownShift {
-                        code: "G92".into(),
-                        axes: vec!['X', 'Y', 'Z'],
-                    }
-                ),
-                (2, unknown("XYZ"))
-            ]
+            ends(src),
+            [(1, [1.0, 1.0, 1.0], None), (2, [2.0, 1.0, 1.0], None)]
         );
-        // An absolute move with an unknown shift leaves the position unknown,
-        // so the incremental one after it starts from an unknown place.
-        assert!(run(src).is_empty());
+        assert!(segs.iter().all(|s| s.modal.wcs == "G92"));
         // A shift with TCP is not drawn.
         let src = "G90G0X0Y0Z10.B0C0\nG52X1.\nG43.4H1\nG1X2.F100\nG49\nG1X3.\nM30\n";
         assert_eq!(
@@ -1704,7 +1933,9 @@ mod tests {
         };
         let tp = run_with("G90G0X30.Y0Z5.B0C0\nG0X0Y30.B20.C90.\nM30\n", &settings);
         let s = &tp.segments[0];
-        let Machine::TableTable(m) = settings.machine;
+        let Machine::TableTable(m) = settings.machine else {
+            unreachable!()
+        };
         for p in &s.poses {
             assert!(close(m.machine_to_part(p.machine, p.rotary), p.tip));
             assert!(close(m.tool_axis(p.rotary), p.axis));
@@ -1723,5 +1954,194 @@ mod tests {
         };
         let tp = run_with("G90G0X0Y0Z0B0C0\nG43.4H1\nG0X10.Y4.\nM30\n", &settings);
         assert_eq!(tp.segments.last().unwrap().poses.len(), 2);
+    }
+
+    fn lathe_with(src: &str, f: impl FnOnce(&mut Settings)) -> Toolpath {
+        let mut s = Settings::default();
+        s.dialect = crate::settings::DialectSource::Builtin("fanuc-turn".into());
+        s.machine = Machine::Lathe(crate::kinematics::Lathe::default());
+        s.initial.position = [Some(200.0), None, Some(100.0), None, None];
+        f(&mut s);
+        run_with(src, &s)
+    }
+
+    fn lathe(src: &str) -> Toolpath {
+        lathe_with(src, |_| {})
+    }
+
+    /// (line, end of the tip [x, z]) of each segment.
+    fn xz(tp: &Toolpath) -> Vec<(usize, [f64; 2])> {
+        tp.segments
+            .iter()
+            .map(|s| {
+                let e = s.tips().last().unwrap();
+                (s.line, [e[0], e[2]])
+            })
+            .collect()
+    }
+
+    fn skips(tp: &Toolpath) -> Vec<(usize, SkipReason)> {
+        tp.skipped
+            .iter()
+            .map(|s| (s.line, s.reason.clone()))
+            .collect()
+    }
+
+    fn cycle(code: &str) -> SkipReason {
+        SkipReason::CannedCycle { code: code.into() }
+    }
+
+    #[test]
+    fn a_lathe_reads_x_as_a_diameter_and_u_w_as_increments() {
+        let src = "G21G99\nG97S1000M3\nG0X20.Z2.\nG1Z0F0.2\nG3X40.Z-10.R10.\n\
+                   G1W-20.\nU10.W-5.\nG2X60.Z-40.R5.\nM30\n";
+        let tp = lathe(src);
+        assert_eq!(skips(&tp), []);
+        assert_eq!(
+            xz(&tp),
+            [
+                (2, [10.0, 2.0]),
+                (3, [10.0, 0.0]),
+                (4, [20.0, -10.0]),
+                (5, [20.0, -30.0]),
+                (6, [25.0, -35.0]),
+                (7, [30.0, -40.0]),
+            ]
+        );
+        // Every tip lies in the XZ half-plane; the tool points along +X.
+        for s in &tp.segments {
+            assert!(
+                s.poses
+                    .iter()
+                    .all(|p| p.tip[1] == 0.0 && p.axis == [1.0, 0.0, 0.0])
+            );
+            assert!(
+                s.poses
+                    .iter()
+                    .all(|p| p.rotary == [0.0, 0.0] && p.machine == p.tip)
+            );
+        }
+        // G3 turning towards the chuck is a convex corner: centre (10, -10),
+        // so the middle of the arc bulges out to (17.07, -2.93).
+        let arc = &tp.segments[2];
+        assert_eq!(arc.kind, Kind::Arc);
+        let c = [10.0, 0.0, -10.0];
+        for p in &arc.poses {
+            assert!((dist(p.tip, c) - 10.0).abs() < 1e-9);
+            assert!(p.tip[0] >= 10.0 - 1e-9 && p.tip[2] >= -10.0 - 1e-9);
+        }
+        // G2 between the larger diameters is concave: centre (30, -35).
+        let arc = &tp.segments[5];
+        for p in &arc.poses {
+            assert!((dist(p.tip, [30.0, 0.0, -35.0]) - 5.0).abs() < 1e-9);
+        }
+        // G99 F0.2 at 1000 rpm: 200 mm/min.
+        assert_eq!(tp.segments[1].feed, Some(200.0));
+        // With X as a radius, X20. is 20 from the axis.
+        let tp = lathe_with("G0X20.Z2.\nM30\n", |s| {
+            s.machine = Machine::Lathe(crate::kinematics::Lathe {
+                diameter: false,
+                ..Default::default()
+            });
+        });
+        assert_eq!(xz(&tp), [(0, [20.0, 2.0])]);
+    }
+
+    #[test]
+    fn turning_cycles_and_their_contours_are_skipped() {
+        let src = "G0X52.Z2.\nG71U1.5R0.5\nG71P100Q200U0.4W0.1F0.25\nN100G0X20.\n\
+                   G1Z-15.F0.1\nN200X52.\nG70P100Q200\nG0X200.Z100.\nG0X50.Z2.\n\
+                   G90X46.Z-30.F0.2\nX42.\nG0X60.Z5.\nG1X10.\nM30\n";
+        let tp = lathe(src);
+        assert_eq!(
+            skips(&tp),
+            [
+                (1, cycle("G71")),
+                (2, cycle("G71")),
+                (3, cycle("G71")),
+                (4, cycle("G71")),
+                (5, cycle("G71")),
+                (6, cycle("G70")),
+                // Where a cycle leaves the tool is not assumed.
+                (7, unknown("XZ")),
+                (9, cycle("G90")),
+                (10, cycle("G90")),
+                (11, unknown("XZ")),
+            ]
+        );
+        assert_eq!(
+            xz(&tp),
+            [(0, [26.0, 2.0]), (8, [25.0, 2.0]), (12, [5.0, 5.0])]
+        );
+        // A contour whose last block is not ahead: only the cycle is skipped.
+        let tp = lathe("G0X52.Z2.\nG71P100Q300U0.4W0.1F0.25\nG0X60.Z5.\nG0X70.\nM30\n");
+        assert_eq!(skips(&tp), [(1, cycle("G71")), (2, unknown("XZ"))]);
+        assert_eq!(lines(&tp.segments), [0, 3]);
+    }
+
+    #[test]
+    fn threading_is_modal_and_ends_where_it_says() {
+        let src = "G0X60.Z5.\nG32Z-20.F1.5\nX62.\nG0Z5.\nG32W-10.\nG1X70.F0.1\nM30\n";
+        let tp = lathe(src);
+        let thread = || SkipReason::Threading { code: "G32".into() };
+        assert_eq!(skips(&tp), [(1, thread()), (2, thread()), (4, thread())]);
+        assert_eq!(
+            xz(&tp),
+            [(0, [30.0, 5.0]), (3, [31.0, 5.0]), (5, [35.0, -5.0])]
+        );
+    }
+
+    #[test]
+    fn g50_presets_and_doubtful_words_on_a_lathe() {
+        // G50 after G28: a system of its own, the tool at X200 Z100 in it.
+        let src = "G28U0W0\nG50X200.Z100.\nG0X20.Z2.\nG50X0Z0\nG0X10.Z0\nM30\n";
+        let tp = lathe(src);
+        assert_eq!(
+            skips(&tp),
+            [(0, SkipReason::MachineCoordinates { code: "G28".into() })]
+        );
+        // G50 where the tool is known shifts: X0 Z0 is at (10, 2).
+        assert_eq!(xz(&tp), [(2, [10.0, 2.0]), (4, [15.0, 2.0])]);
+        assert_eq!(tp.segments[0].modal.wcs, "G50");
+        assert_eq!(
+            tp.segments[1].modal.shift,
+            Some([Some(10.0), Some(0.0), Some(2.0), Some(0.0), Some(0.0)])
+        );
+        // G50 S is a speed limit; G92 on a lathe is a threading cycle.
+        let tp = lathe("G50S2000\nG0X20.Z2.\nG92X19.Z-20.F1.5\nM30\n");
+        assert_eq!(skips(&tp), [(2, cycle("G92"))]);
+        assert_eq!(xz(&tp), [(1, [10.0, 2.0])]);
+        // An incremental preset, and X with U in one block, are not guessed.
+        let tp = lathe("G50U10.\nG0X20.Z2.\nG0X30.U4.\nG0Z0\nM30\n");
+        assert_eq!(
+            skips(&tp),
+            [
+                (
+                    1,
+                    SkipReason::UnknownShift {
+                        code: "G50".into(),
+                        axes: vec!['X'],
+                    }
+                ),
+                (2, SkipReason::AbsoluteAndIncremental { axes: vec!['X'] }),
+                (3, unknown("X")),
+            ]
+        );
+    }
+
+    #[test]
+    fn y_and_c_are_foreign_to_a_lathe() {
+        let src = "G0X20.Z2.\nG0C90.\nG0H10.\nG1Y5.F0.1\nG0X30.\nM30\n";
+        let tp = lathe(src);
+        let foreign = |a: char| SkipReason::ForeignAxis { axes: vec![a] };
+        assert_eq!(
+            skips(&tp),
+            [(1, foreign('C')), (2, foreign('C')), (3, foreign('Y'))]
+        );
+        assert_eq!(xz(&tp), [(0, [10.0, 2.0]), (4, [15.0, 2.0])]);
+        // Constant surface speed: the revolutions, and so the feed, unknown.
+        let tp = lathe("G0X20.Z2.\nG96S150M3\nG1Z0F0.1\nM30\n");
+        assert_eq!(tp.segments[1].feed, None);
+        assert_eq!(tp.segments[1].modal.speed, None);
     }
 }

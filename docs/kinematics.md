@@ -1,8 +1,8 @@
 # Kinematics
 
 Path building and analysis know the machine only through the `Kinematics`
-trait (`src/kinematics/mod.rs`). Today there is one implementation,
-`TableTable`.
+trait (`src/kinematics/mod.rs`). There are two implementations:
+`TableTable` and `Lathe`.
 
 ## Conventions
 
@@ -17,7 +17,7 @@ trait (`src/kinematics/mod.rs`). Today there is one implementation,
 
 | method | meaning |
 |---|---|
-| `letters()` | program letters of `[tilt, rotary]` |
+| `letters()` | program letters of `[tilt, rotary]`; `None` for an axis the machine does not have (it stays at 0) |
 | `limits()` | tilt and rotary limits, X Y Z travel |
 | `tool_axis(angles)` | tool axis in part coordinates |
 | `part_to_machine(p, angles)` / `machine_to_part(m, angles)` | point transforms, inverse of each other |
@@ -48,6 +48,25 @@ the spindle only moves in X Y Z. It checks every pose against ncpath's
 The default is a Doosan DVF 5000 (B about -Y with centre Z=50, C about -Z),
 taken from a SolidCAM machine file. The centres matter only without TCP; with
 TCP only the directions matter.
+
+## Lathe
+
+A two-axis lathe: the part turns about Z, the tool moves in X and Z. There
+are no rotary axes to position, so `letters()` gives none, the angles are
+always 0 and `angles` answers only for the tool's own direction. Part and
+machine coordinates are the same point, `[radius, 0, z]`: the path is the
+profile the tool tip follows in the XZ half-plane. The tool axis is
+`tool_direction`. X as a diameter is read in path building, not here: the
+kinematics sees radii.
+
+Arcs follow the same rule as on a mill in the ZX plane (`G18`): seen from +Y,
+`G2` is clockwise. On a lathe drawn with Z to the right and X up, that makes
+`G3` the convex corner when turning towards the chuck to a larger diameter
+and `G2` the concave one, as lathe programming guides show it.
+
+The [demo](../demo/README.md) shows a lathe path from the front, Z to the
+right and X up, with the spindle centreline, the profile mirrored across it
+and the stock the feed moves cut.
 
 ## Adding a machine type
 

@@ -12,10 +12,12 @@ use nclex::modal::{Effect, Plane};
 /// [`toolpath`](crate::path::toolpath).
 ///
 /// Refused, so that no move is lost or misread:
-/// - a dialect with incremental addresses (`U` for `X`, as on a Fanuc lathe):
-///   ncpath reads positions only from axis words;
-/// - a turning dialect: default plane ZX (nclex: "ZX on a lathe, XY on a
-///   mill") with a letter of [`GCode::turning_axes`] as an axis;
+/// - on a milling machine, a dialect with incremental addresses (`U` for `X`,
+///   as on a Fanuc lathe), and a turning dialect: default plane ZX (nclex:
+///   "ZX on a lathe, XY on a mill") with a letter of [`GCode::turning_axes`]
+///   as an axis;
+/// - on a lathe, a dialect that is not a turning one (default plane other
+///   than ZX): its feed modes and cycles would be misread;
 /// - a code whose axis words the dialect says are not a move (a dwell, offset
 ///   data, a call, a position setting) but that the `gcode` settings do not
 ///   handle, see [`unhandled_axis_word_codes`].
@@ -30,6 +32,30 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
             serde_json::from_str(&text).map_err(|e| format!("dialect {}: {e}", path.display()))?
         }
     };
+    let lathe = settings.machine.lathe().is_some();
+    if lathe {
+        if d.default_plane() != Plane::ZX {
+            return Err(format!(
+                "dialect: {:?} is not a turning dialect (default plane ZX), and the machine is \
+                 a Lathe: its feed modes and cycles would be misread. Use one such as \
+                 \"fanuc-turn\"",
+                d.name()
+            )
+            .into());
+        }
+        if let Some(problem) = unhandled_axis_word_codes(&d, &settings.gcode, true).first() {
+            return Err(format!("dialect: {problem}").into());
+        }
+        // Not the five-axis codes: one in a lathe program stays unknown to
+        // nclex's lint.
+        let g = &settings.gcode;
+        let five_axis = g.five_axis_codes();
+        let codes = g.all_codes().into_iter().chain(g.turning.all_codes());
+        for code in codes.filter(|c| !five_axis.iter().any(|f| f.same(*c))) {
+            d = register(d, code)?;
+        }
+        return Ok(d);
+    }
     let turning: Vec<char> = settings
         .gcode
         .turning_axes
@@ -43,7 +69,7 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
         .collect();
     if !incremental.is_empty() {
         let lathe = if d.default_plane() == Plane::ZX {
-            " It is a turning dialect; ncpath models milling machines only."
+            " It is a turning dialect: for a lathe, set machine.type to \"Lathe\"."
         } else {
             ""
         };
@@ -55,25 +81,32 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
         )
         .into());
     }
-    if let Some(problem) = unhandled_axis_word_codes(&d, &settings.gcode).first() {
+    if let Some(problem) = unhandled_axis_word_codes(&d, &settings.gcode, false).first() {
         return Err(format!("dialect: {problem}").into());
     }
     if d.default_plane() == Plane::ZX && !turning.is_empty() {
         return Err(format!(
             "dialect: {:?} is a turning dialect (default plane ZX, axes {turning:?}); \
-             ncpath models milling machines only (gcode.turning_axes)",
+             the machine is a mill (gcode.turning_axes); for a lathe, set machine.type to \
+             \"Lathe\"",
             d.name()
         )
         .into());
     }
     for code in settings.gcode.all_codes() {
-        let number = format!("{}", code)[1..].parse()?;
-        if d.code(code.letter, number).is_none() {
-            let text = format!("{code}: from ncpath settings");
-            d = d.with_code(code.letter, number, Code::new().with_description(text)?)?;
-        }
+        d = register(d, code)?;
     }
     Ok(d)
+}
+
+/// `d` with `code`, added without effects if it lacks it.
+fn register(d: Dialect, code: gcode::Code) -> Result<Dialect, crate::Error> {
+    let number = format!("{}", code)[1..].parse()?;
+    if d.code(code.letter, number).is_some() {
+        return Ok(d);
+    }
+    let text = format!("{code}: from ncpath settings");
+    Ok(d.with_code(code.letter, number, Code::new().with_description(text)?)?)
 }
 
 /// The codes whose axis words the dialect says are not a move, with the
@@ -83,7 +116,17 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
 /// - `no-move` (a dwell time, offset data, a local coordinate system):
 ///   `dwell`, `data_setting`, or a transform in `transforms`;
 /// - `set-position` (the words become the current position): a transform.
-pub fn unhandled_axis_word_codes(d: &Dialect, g: &GCode) -> Vec<String> {
+///
+/// On a lathe (`lathe`) the codes of `gcode.turning` handle them too: cycles
+/// a call or a no-move, presets a set-position.
+pub fn unhandled_axis_word_codes(d: &Dialect, g: &GCode, lathe: bool) -> Vec<String> {
+    let t = &g.turning;
+    let cycles: Vec<gcode::Code> = if lathe {
+        t.cycles.iter().chain(&t.contour_cycles).copied().collect()
+    } else {
+        Vec::new()
+    };
+    let presets: &[gcode::Code] = if lathe { &t.preset } else { &[] };
     let transforms: Vec<gcode::Code> = g
         .transforms
         .iter()
@@ -103,11 +146,14 @@ pub fn unhandled_axis_word_codes(d: &Dialect, g: &GCode) -> Vec<String> {
         let (effect, handled, settings) = if effects.contains(Effect::Call) {
             (
                 "call",
-                listed(&g.subprogram_call, c),
+                listed(&g.subprogram_call, c) || listed(&cycles, c),
                 "gcode.subprogram_call",
             )
         } else if effects.contains(Effect::NoMove) {
-            let ok = listed(&g.dwell, c) || listed(&g.data_setting, c) || listed(&transforms, c);
+            let ok = listed(&g.dwell, c)
+                || listed(&g.data_setting, c)
+                || listed(&transforms, c)
+                || listed(&cycles, c);
             (
                 "no-move",
                 ok,
@@ -116,15 +162,17 @@ pub fn unhandled_axis_word_codes(d: &Dialect, g: &GCode) -> Vec<String> {
         } else if effects.contains(Effect::SetPosition) {
             (
                 "set-position",
-                listed(&transforms, c),
+                listed(&transforms, c) || listed(presets, c),
                 "gcode.shifts or gcode.transforms",
             )
         } else {
             continue;
         };
         if !handled {
+            let turning = if lathe { " or gcode.turning" } else { "" };
             out.push(format!(
-                "{c} is {effect} in {:?} (its axis words are not a move), but not in {settings}",
+                "{c} is {effect} in {:?} (its axis words are not a move), but not in \
+                 {settings}{turning}",
                 d.name()
             ));
         }
@@ -172,6 +220,35 @@ mod tests {
     }
 
     #[test]
+    fn a_lathe_needs_a_turning_dialect_and_takes_its_codes() {
+        let mut s = Settings::default();
+        s.machine = crate::kinematics::Machine::Lathe(Default::default());
+        let e = dialect(&s).unwrap_err().to_string();
+        assert!(e.contains("not a turning dialect"), "{e}");
+        s.dialect = DialectSource::Builtin("fanuc-turn".into());
+        let d = dialect(&s).unwrap();
+        // G34 and G12.1 are not in fanuc-turn; the lathe's codes are
+        // registered, the five-axis ones are not.
+        assert!(d.code('G', "34".parse().unwrap()).is_some());
+        assert!(d.code('G', "12.1".parse().unwrap()).is_some());
+        assert!(d.code('G', "43.4".parse().unwrap()).is_none());
+        assert!(d.code('G', "68.2".parse().unwrap()).is_none());
+        // Without the turning cycles, their calls are not handled.
+        s.gcode.turning.cycles.clear();
+        s.gcode.turning.contour_cycles.clear();
+        let e = dialect(&s).unwrap_err().to_string();
+        assert!(
+            e.starts_with("dialect: G70 is no-move") && e.ends_with("or gcode.turning"),
+            "{e}"
+        );
+        // A mill with a turning dialect is told what to set.
+        let mut s = Settings::default();
+        s.dialect = DialectSource::Builtin("fanuc-turn".into());
+        let e = dialect(&s).unwrap_err().to_string();
+        assert!(e.contains("machine.type"), "{e}");
+    }
+
+    #[test]
     fn every_built_in_mill_dialect_is_accepted() {
         for name in Dialect::BUILT_IN.iter().filter(|&&n| n != "fanuc-turn") {
             let mut s = Settings::default();
@@ -184,7 +261,7 @@ mod tests {
     fn codes_whose_axis_words_are_not_a_move_must_be_handled() {
         let d = Dialect::fanuc_mill();
         assert_eq!(
-            unhandled_axis_word_codes(&d, &Settings::default().gcode),
+            unhandled_axis_word_codes(&d, &Settings::default().gcode, false),
             Vec::<String>::new()
         );
         let mut g = Settings::default().gcode;
@@ -196,7 +273,7 @@ mod tests {
             preset: Vec::new(),
             preset_cancel: Vec::new(),
         };
-        let problems = unhandled_axis_word_codes(&d, &g);
+        let problems = unhandled_axis_word_codes(&d, &g, false);
         for (code, effect) in [("G65", "call"), ("G4", "no-move"), ("G92", "set-position")] {
             let p = format!("{code} is {effect} in");
             assert!(

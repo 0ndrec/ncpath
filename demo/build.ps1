@@ -8,7 +8,10 @@ Copy-Item target/wasm32-wasip1/release/ncpath.wasm demo/ncpath.wasm
 cargo build --release
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 foreach ($p in Get-ChildItem demo/programs/*.nc) {
-    & ./target/release/ncpath.exe -s demo/settings.json $p.FullName -o "demo/data/$($p.BaseName).json"
+    # An example with settings of its own (a lathe) runs with them.
+    $settings = "demo/programs/$($p.BaseName).settings.json"
+    if (-not (Test-Path $settings)) { $settings = 'demo/settings.json' }
+    & ./target/release/ncpath.exe -s $settings $p.FullName -o "demo/data/$($p.BaseName).json"
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
 Write-Host 'demo ready: serve the demo directory, for example: python -m http.server -d demo'

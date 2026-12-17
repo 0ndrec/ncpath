@@ -128,7 +128,33 @@ fn turning_programs_and_dialects_exit_with_1() {
     std::fs::write(&settings, r#"{"dialect":{"builtin":"fanuc-turn"}}"#).unwrap();
     let out = ncpath(&["-s", settings.to_str().unwrap(), SAMPLE]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("turning dialect"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("turning dialect") && err.contains("machine.type"),
+        "{err}"
+    );
+
+    // On a lathe the same program is built: X as a diameter.
+    let lathe = dir.join("lathe.json");
+    std::fs::write(
+        &lathe,
+        r#"{"dialect":{"builtin":"fanuc-turn"},"machine":{"type":"Lathe"}}"#,
+    )
+    .unwrap();
+    let v = ok(&ncpath(&[
+        "-s",
+        lathe.to_str().unwrap(),
+        program.to_str().unwrap(),
+    ]));
+    let segments = v["segments"].as_array().unwrap();
+    assert_eq!(segments.len(), 1);
+    let tip: Vec<f64> = segments[0]["tip"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_f64().unwrap())
+        .collect();
+    assert_eq!(tip, [25.0, 0.0, 2.0, 25.0, 0.0, -10.0]);
     std::fs::remove_dir_all(dir).ok();
 }
 

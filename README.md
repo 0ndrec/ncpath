@@ -15,6 +15,9 @@ everything a simulator needs. One binary for **Windows**, **Linux** and **WASI**
   `G69`, `G53.1` through inverse kinematics.
 - **5 axes**: TCP by angles (`G43.4`) and by vector (`G43.5`); without TCP, the
   machine's forward kinematics (table-table; Doosan DVF 5000 by default).
+- **Two-axis lathe** (FANUC G code system A): X as a diameter, `U`/`W`
+  increments, feed per revolution, `G50` presets; turning cycles and
+  threading are reported, not guessed.
 - **G0** as a straight line or as a dogleg along the machine axes.
 - **Analysis**: axis limits, pole passes, angle jumps, plane mismatch, dither,
   axis speeds, cutting time.

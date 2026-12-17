@@ -73,8 +73,8 @@ impl TableTable {
 }
 
 impl Kinematics for TableTable {
-    fn letters(&self) -> [char; 2] {
-        [self.tilt.letter, self.rotary.letter]
+    fn letters(&self) -> [Option<char>; 2] {
+        [Some(self.tilt.letter), Some(self.rotary.letter)]
     }
 
     fn limits(&self) -> Limits {

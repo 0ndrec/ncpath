@@ -86,7 +86,8 @@ Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
 | `probe` | `G31` | probing; the axes mentioned are lost |
 | `shifts` | see below | work coordinate shifts (`G52`, `G92`), followed exactly |
 | `transforms` | see below | coordinate transforms ncpath does not model |
-| `turning_axes` | `["U","W"]` | lathe-only axis letters: a program that moves one, or a turning dialect (default plane ZX) with one as an axis, is refused. Empty turns the check off, for a mill with such axes. A dialect with incremental addresses (`U` for `X`) is refused either way |
+| `turning_axes` | `["U","W"]` | lathe-only axis letters: on a milling machine a program that moves one, or a turning dialect (default plane ZX) with one as an axis, is refused. Empty turns the check off, for a mill with such axes. A dialect with incremental addresses (`U` for `X`) is refused on a mill either way. Not used on a lathe |
+| `turning` | see below | the codes of a lathe, read only when `machine.type` is `Lathe` |
 
 ### `gcode.subprograms`
 
@@ -131,14 +132,32 @@ moves by its value. Each segment has the shift it was drawn with in
 | `preset` | `["G92"]` | preset: the tool, where it is, gets the position given, and the local shift of each axis named is cancelled; the axes not named keep both their shifts. Without axis words (`G92 S3000`, a speed limit) nothing is shifted |
 | `preset_cancel` | `["G92.1"]` | work system preset (`G92.1 X0`): the axes named lose every shift, local and preset; the others are not touched, and without axis words nothing is |
 
-A `G92` where the position of an axis is unknown makes its shift unknown:
-absolute moves along it are then skipped as `UnknownShift` until the shift is
-known again (`G92` where the position is known, or `G92.1`); incremental moves
-are still built. A program starts with no shift, as after a reset; a control
+A preset where the position of an axis is unknown (`G92` after `G28`)
+begins a system of its own along it, as a work system whose offset is
+unknown: the tool is at the position given, the blocks after it lie in that
+system, and `modal.wcs` names the code. A preset or local shift given by an
+incremental address (`G50 U10.` on a lathe) makes the shift unknown, as
+controls read it differently: absolute moves along that axis are then skipped
+as `UnknownShift` until the shift is known again. A program starts with no shift, as after a reset; a control
 may keep a shift past the program end (FANUC parameter 1202#3 for `G52`; `G92`
 until power-off on a Haas), so a program that relies on one from before needs
 it set again. How a shift combines with a tilted plane or TCP differs between
 controls: such moves are skipped as `Transform`.
+
+### `gcode.turning`
+
+Read only when the machine is a `Lathe`, and there before every other list:
+on a lathe `G92` is a threading cycle, not a preset, and `G50` a preset, not
+the end of scaling. The defaults follow FANUC's G code system A, as nclex's
+`fanuc-turn` does.
+
+| field | default | meaning |
+|---|---|---|
+| `cycles` | `G70`-`G76`, `G90`, `G92`, `G94` | turning, threading and grooving cycles, not expanded: skipped as `CannedCycle`, and so are the blocks after while the cycle stays modal (`G90 X..` then `X..`). Their words are cycle parameters (`U` in `G71 U1.5 R0.5` is a depth of cut). Where the tool is after a cycle is unknown |
+| `contour_cycles` | `G71 G72 G73` | cycles that cut a contour given by sequence numbers (`G71 P100 Q200`): the blocks from the cycle to the one numbered `Q` are the cycle's data and are skipped with it as `CannedCycle`, since the control runs on after the last of them. If no block with that number follows, only the cycle block is skipped |
+| `contour_end` | `"Q"` | the word with the sequence number of the contour's last block |
+| `threading` | `G32 G34` | threading, modal: each block skipped as `Threading` until another motion code; the tool ends where the block says |
+| `preset` | `["G50"]` | preset, as `shifts.preset` (`G92` on a mill): `G50 X200. Z100.` gives the tool that position; `G50 S2500`, a speed limit, shifts nothing |
 
 ### `gcode.transforms`
 
@@ -167,7 +186,7 @@ Euler axes other than X Y Z, negative code numbers and transforms without a
 | field | default | meaning |
 |---|---|---|
 | `wcs` | `"G54"` | work coordinate system before the first line |
-| `position` | `[null, null, null, null, null]` | `[X, Y, Z, tilt, rotary]`; `null` is unknown |
+| `position` | `[null, null, null, null, null]` | `[X, Y, Z, tilt, rotary]`; `null` is unknown. On a lathe X is as the program gives it (a diameter), and the axes it does not have are 0 |
 | `unused_axes_zero` | `true` | axes the program never mentions stand at 0 |
 
 With an unknown start, the first move of an axis is skipped (`UnknownPosition`):
@@ -206,6 +225,35 @@ under TCP too; many controls move G0 along a straight tip line under TCP.
 the axis in machine coordinates at zero angles. The centres matter only for
 blocks without TCP. See [Kinematics](kinematics.md) for the model and its
 requirements.
+
+A two-axis lathe needs a turning dialect, such as `fanuc-turn`:
+
+```json
+{
+  "dialect": { "builtin": "fanuc-turn" },
+  "machine": { "type": "Lathe", "diameter": true, "tool_direction": [1, 0, 0], "travel": null }
+}
+```
+
+| field | default | meaning |
+|---|---|---|
+| `diameter` | `true` | X words and their incremental address `U` give the diameter (diameter programming); `I` and `R` are radii either way. False: X is a radius |
+| `tool_direction` | `[1, 0, 0]` | unit vector from the tool tip towards the holder, given as the tool axis of every pose |
+| `travel` | `null` | `[[x_min, x_max], [z_min, z_max]]`, X as a radius; `null` is not checked |
+
+The path is the profile the tool tip follows: `tip` is `[radius, 0, z]`, the
+same in machine coordinates, and the rotary angles are 0. `U` and `W` (the
+dialect's incremental addresses) move X and Z by their value, whatever the
+distance mode; a block with both `X` and `U` is skipped as
+`AbsoluteAndIncremental`. `initial.position` gives X as the program would, as
+a diameter. Y and C (and their addresses `V`, `H`) are axes of the dialect a
+two-axis lathe does not have: their moves are skipped as `ForeignAxis`, so
+milling with live tools is not drawn. The feed per revolution (`G99`) becomes
+units per minute through S under `G97`; under constant surface speed (`G96`)
+the revolutions, and so `feed` and `time`, are unknown. Where X is a
+diameter, nclex's checks `arc-r-too-small` and `arc-radius-mismatch` are not
+run: they measure the chord with X as a radius. ncpath's own radius check
+(`ArcRadiusTooSmall`) reads X right.
 
 ## `checks`
 

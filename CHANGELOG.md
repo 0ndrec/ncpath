@@ -32,9 +32,27 @@ Output format version 3: consumers that match exhaustively must be updated.
   FANUC's, axis by axis: `G52` sets the shift of the axes it names, in
   `G91` too; `G92` cancels it on the axes it names only; `G92.1` clears
   every shift of the axes it names. A `G92` where the position is unknown
-  makes the shift unknown, and absolute moves along it are skipped with the
-  new reason `UnknownShift`. Settings `gcode.shifts`; `G52` and `G92` leave
-  `gcode.transforms`.
+  (after `G28`) begins a system of its own, which `modal.wcs` names; a shift
+  given by an incremental address is unknown, and absolute moves along it
+  are skipped with the new reason `UnknownShift`. Settings `gcode.shifts`;
+  `G52` and `G92` leave `gcode.transforms`.
+- **Two-axis lathe**: `machine.type` `Lathe` (`diameter`, `tool_direction`,
+  `travel`) with a turning dialect such as `fanuc-turn` (FANUC's G code
+  system A). X is read as a diameter and `I`, `R` as radii; `U` and `W` move
+  X and Z by their value; `G99` feed per revolution becomes units per minute
+  through S under `G97`; `G50 X Z` is a preset. The path is the tip's profile,
+  `[radius, 0, z]`. Turning cycles (`G70`-`G76`, `G90`, `G92`, `G94`) are
+  skipped as `CannedCycle`, with the contour blocks of `G71`-`G73 P Q`;
+  threading (`G32`) is skipped with the new reason `Threading`, and a block
+  with both `X` and `U` with the new reason `AbsoluteAndIncremental`. Y and
+  C of a lathe dialect are `ForeignAxis`. Settings `gcode.turning`. nclex's
+  `arc-r-too-small` and `arc-radius-mismatch` are not run where X is a
+  diameter. A turning program on a milling machine is still refused, and the
+  message says to set `machine.type`; a lathe with a dialect that is not a
+  turning one is refused too.
+- Demo: the *Shaft* lathe example with its own settings, a front view of the
+  lathe (Z to the right, X up) with the centreline, the mirrored profile and
+  the stock, and X as a diameter in the HUD.
 - Demo: the *Fixture* example (`G52`, nested `M98` with `L`, `G92`), colour by
   subprogram call and by work shift, and the call lines and shift in the HUD.
   The legend sits under the HUD lines and no longer covers them.

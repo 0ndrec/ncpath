@@ -103,19 +103,29 @@ impl Counts {
     }
 }
 
+/// Checks of nclex's lint that measure an arc's chord with X as a radius:
+/// wrong where X is a diameter, so not run there. ncpath's own radius check
+/// (`ArcRadiusTooSmall`) reads X right.
+pub const X_AS_RADIUS: [&str; 2] = ["arc-r-too-small", "arc-radius-mismatch"];
+
 /// The diagnostics of the program, in nclex's order: whole-program ones first,
 /// then by line and by severity. None when they are off. The settings must
-/// pass [`DiagnosticSettings::validate`].
-pub fn diagnostics(program: &Program, settings: &DiagnosticSettings) -> Vec<Diagnostic> {
+/// pass [`DiagnosticSettings::validate`]. With `x_diameter` (a lathe that
+/// reads X as a diameter) the checks of [`X_AS_RADIUS`] are not run.
+pub fn diagnostics(
+    program: &Program,
+    settings: &DiagnosticSettings,
+    x_diameter: bool,
+) -> Vec<Diagnostic> {
     if !settings.enabled {
         return Vec::new();
     }
     let mut lint = Lint::new();
-    if !settings.ignore.is_empty() {
-        let wanted: Vec<&str> = lint
-            .codes()
-            .filter(|c| !settings.ignore.iter().any(|i| i == c))
-            .collect();
+    let skip = |c: &str| {
+        settings.ignore.iter().any(|i| i == c) || (x_diameter && X_AS_RADIUS.contains(&c))
+    };
+    if lint.codes().any(skip) {
+        let wanted: Vec<&str> = lint.codes().filter(|c| !skip(c)).collect();
         lint = Lint::new().only(wanted);
     }
     lint.run(program)
@@ -145,7 +155,17 @@ mod tests {
     use nclex::dialect::Dialect;
 
     fn run(src: &str, s: &DiagnosticSettings) -> Vec<Diagnostic> {
-        diagnostics(&Program::new(src, Dialect::fanuc_mill()).unwrap(), s)
+        diagnostics(&Program::new(src, Dialect::fanuc_mill()).unwrap(), s, false)
+    }
+
+    #[test]
+    fn arcs_are_not_measured_with_x_as_a_radius_where_it_is_a_diameter() {
+        let p = Program::new("G0X20.Z0\nG3X40.Z-10.R10.\nM30\n", Dialect::fanuc_turn()).unwrap();
+        let s = DiagnosticSettings::default();
+        let codes =
+            |x| -> Vec<String> { diagnostics(&p, &s, x).into_iter().map(|d| d.code).collect() };
+        assert!(codes(false).contains(&"arc-r-too-small".to_string()));
+        assert!(!codes(true).contains(&"arc-r-too-small".to_string()));
     }
 
     #[test]

@@ -169,13 +169,16 @@ fn load_settings(path: Option<&str>) -> Result<Settings, String> {
     Ok(settings)
 }
 
-/// The tool path of `program`; a turning program is an error, not a path
-/// built with milling kinematics.
+/// The tool path of `program`; a turning program on a milling machine is an
+/// error, not a path built with milling kinematics.
 fn build(program: &nclex::program::Program, settings: &Settings) -> Result<Toolpath, Error> {
-    if let Some((line, letter, block)) = turning_word(program, &settings.gcode) {
+    if settings.machine.lathe().is_none()
+        && let Some((line, letter, block)) = turning_word(program, &settings.gcode)
+    {
         return Err(format!(
             "line {} ({block:?}): {letter} is a lathe axis (gcode.turning_axes): this looks like \
-             a turning program, and ncpath models milling machines only",
+             a turning program, and the machine is a mill; for a lathe, set machine.type to \
+             \"Lathe\"",
             line + 1
         )
         .into());
@@ -207,7 +210,8 @@ fn run(a: &Args, out: &mut dyn Write) -> Result<(), Error> {
     let program = nclex::program::Program::new(src, dialect(&settings)?)?;
     let tp = build(&program, &settings)?;
     let analysis = analyze(&tp.segments, &settings);
-    let diagnostics = diagnostics::diagnostics(&program, &settings.diagnostics);
+    let diagnostics =
+        diagnostics::diagnostics(&program, &settings.diagnostics, settings.x_diameter());
     let parts = Parts {
         program: &program,
         toolpath: &tp,
@@ -331,7 +335,8 @@ pub(crate) mod testutil {
         let program = Program::new(source, dialect(settings)?)?;
         let tp = crate::build(&program, settings)?;
         let analysis = analyze(&tp.segments, settings);
-        let diagnostics = crate::diagnostics::diagnostics(&program, &settings.diagnostics);
+        let diagnostics =
+            crate::diagnostics::diagnostics(&program, &settings.diagnostics, settings.x_diameter());
         Ok(Parts {
             program: &program,
             toolpath: &tp,

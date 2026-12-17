@@ -522,7 +522,7 @@ mod tests {
             program: &program,
             toolpath: &tp,
             analysis: &analysis,
-            diagnostics: &crate::diagnostics::diagnostics(&program, &settings.diagnostics),
+            diagnostics: &crate::diagnostics::diagnostics(&program, &settings.diagnostics, false),
             settings: &settings,
             digits: Some(4),
         };

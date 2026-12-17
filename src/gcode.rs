@@ -133,10 +133,73 @@ pub struct GCode {
     /// active, motion blocks are skipped.
     pub transforms: Vec<TransformRule>,
     /// Axis letters only a lathe has (Fanuc: `U` and `W`, the incremental X
-    /// and Z). ncpath models milling machines: a dialect that makes one of
-    /// them an axis is refused, and so is a program with one of them in a
-    /// block that is not a call, a dwell or data setting. Empty: no check.
+    /// and Z). On a milling machine a dialect that makes one of them an axis
+    /// is refused, and so is a program with one of them in a block that is
+    /// not a call, a dwell or data setting. Empty: no check. Not used on a
+    /// lathe.
     pub turning_axes: Vec<char>,
+    /// Codes of a lathe, read only when the machine is a `Lathe`.
+    pub turning: TurningCodes,
+}
+
+/// Codes of a lathe in FANUC's G code system A. They are read only when the
+/// machine is a `Lathe`, and there they come before every other list: `G92`
+/// is a threading cycle on a lathe, not a preset, and `G50` a preset, not
+/// the end of scaling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct TurningCodes {
+    /// Turning cycles, not expanded: the block is skipped as `CannedCycle`,
+    /// and so are the blocks after it while the cycle stays modal (`G90`,
+    /// `G92`, `G94`). The tool's position after a cycle is unknown. The
+    /// words of these blocks are cycle parameters (`U` in `G71 U1.5 R0.5`
+    /// is a depth of cut), never moves.
+    pub cycles: Vec<Code>,
+    /// Cycles that cut a contour given by sequence numbers (`G71 P100
+    /// Q200`): the contour blocks, from the cycle to the block numbered by
+    /// `contour_end` (`N200`), are the cycle's data and are skipped with it,
+    /// as the control runs on after the last of them. Cycles too, whether or
+    /// not also in `cycles`.
+    pub contour_cycles: Vec<Code>,
+    /// The word with the sequence number of the contour's last block.
+    pub contour_end: char,
+    /// Threading (`G32`), modal: each block is skipped as `Threading`; the
+    /// tool ends where it says.
+    pub threading: Vec<Code>,
+    /// Preset (`G50 X100. Z50.`), as `shifts.preset`: the tool, where it is,
+    /// gets the position given. `G50 S2000`, a speed limit, shifts nothing.
+    pub preset: Vec<Code>,
+}
+
+impl Default for TurningCodes {
+    fn default() -> Self {
+        let g = Code::g;
+        Self {
+            cycles: [70.0, 71.0, 72.0, 73.0, 74.0, 75.0, 76.0, 90.0, 92.0, 94.0]
+                .map(g)
+                .to_vec(),
+            contour_cycles: codes(&[g(71.0), g(72.0), g(73.0)]),
+            contour_end: 'Q',
+            threading: codes(&[g(32.0), g(34.0)]),
+            preset: codes(&[g(50.0)]),
+        }
+    }
+}
+
+impl TurningCodes {
+    /// Every code, to register in a lathe's dialect.
+    pub fn all_codes(&self) -> Vec<Code> {
+        [
+            &self.cycles,
+            &self.contour_cycles,
+            &self.threading,
+            &self.preset,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect()
+    }
 }
 
 /// Shifts of the work coordinates. They move every work system (`G54`...)
@@ -354,6 +417,7 @@ impl Default for GCode {
                 },
             ],
             turning_axes: vec!['U', 'W'],
+            turning: TurningCodes::default(),
         }
     }
 }
@@ -399,6 +463,24 @@ impl Default for WorkOffsetCodes {
 const RESERVED: [char; 8] = ['G', 'M', 'N', 'O', 'F', 'S', 'T', 'H'];
 
 impl GCode {
+    /// The codes of TCP and the tilted plane, which a lathe does not have.
+    pub fn five_axis_codes(&self) -> Vec<Code> {
+        let (t, p) = (&self.tcp, &self.tilted_plane);
+        [
+            &t.angles,
+            &t.vector,
+            &t.cancel,
+            &p.set,
+            &p.incremental,
+            &p.cancel,
+            &p.tool_axis_control,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect()
+    }
+
     /// Every G code in the settings, to register in the dialect.
     pub fn all_codes(&self) -> Vec<Code> {
         let mut v: Vec<Code> = [
@@ -433,7 +515,7 @@ impl GCode {
     }
 
     /// Checks letters and codes; `rotary` are the machine's rotary axis letters.
-    pub fn validate(&self, rotary: [char; 2]) -> Result<(), String> {
+    pub fn validate(&self, rotary: &[char]) -> Result<(), String> {
         let letter = |name: &str, c: char| {
             if c.is_ascii_uppercase() && !RESERVED.contains(&c) {
                 Ok(())
@@ -443,7 +525,7 @@ impl GCode {
                 ))
             }
         };
-        let axes: Vec<char> = self.linear_axes.iter().chain(&rotary).copied().collect();
+        let axes: Vec<char> = self.linear_axes.iter().chain(rotary).copied().collect();
         for (i, &a) in axes.iter().enumerate() {
             letter("axis", a)?;
             if axes[..i].contains(&a) {
@@ -521,6 +603,12 @@ impl GCode {
                 ));
             }
         }
+        letter("turning.contour_end", self.turning.contour_end)?;
+        for code in self.turning.all_codes() {
+            if !(code.number.is_finite() && code.number >= 0.0) {
+                return Err(format!("code {code}: the number must not be negative"));
+            }
+        }
         for &c in &self.tilted_plane.euler_order {
             if !['X', 'Y', 'Z'].contains(&c) {
                 return Err(format!(
@@ -560,7 +648,7 @@ mod tests {
     #[test]
     fn defaults_validate_and_round_trip() {
         let g = GCode::default();
-        g.validate(['B', 'C']).unwrap();
+        g.validate(&['B', 'C']).unwrap();
         let text = serde_json::to_string(&g).unwrap();
         assert_eq!(serde_json::from_str::<GCode>(&text).unwrap(), g);
     }
@@ -568,22 +656,22 @@ mod tests {
     #[test]
     fn letter_conflicts_are_errors() {
         let g = GCode::default();
-        assert!(g.validate(['B', 'X']).is_err());
-        assert!(g.validate(['I', 'C']).is_err());
-        assert!(g.validate(['B', 'F']).is_err());
+        assert!(g.validate(&['B', 'X']).is_err());
+        assert!(g.validate(&['I', 'C']).is_err());
+        assert!(g.validate(&['B', 'F']).is_err());
         let mut g2 = GCode::default();
         g2.tilted_plane.euler_order = ['Z', 'Q', 'Z'];
-        assert!(g2.validate(['B', 'C']).is_err());
+        assert!(g2.validate(&['B', 'C']).is_err());
         let mut g3 = GCode::default();
         g3.turning_axes = vec!['U', 'C'];
         assert!(
-            g3.validate(['B', 'C'])
+            g3.validate(&['B', 'C'])
                 .unwrap_err()
                 .starts_with("turning_axes")
         );
         g3.turning_axes = vec!['u'];
         assert!(
-            g3.validate(['B', 'C'])
+            g3.validate(&['B', 'C'])
                 .unwrap_err()
                 .starts_with("turning_axes")
         );

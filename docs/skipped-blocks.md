@@ -35,7 +35,9 @@ move is skipped: the one that brings the axis back to a known place.
 | reason | fields | what happened | what to do |
 |---|---|---|---|
 | `UnknownPosition` | `axes` | the start or end along these axes is unknown | expected once after each event above; set `initial.position` for the program start |
-| `CannedCycle` | `code` | a canned cycle (`G81` ...) is not expanded | the holes are not drawn; planned, see the roadmap |
+| `CannedCycle` | `code` | a canned cycle (`G81` ...; on a lathe `G70`-`G76`, `G90`, `G92`, `G94`) is not expanded. On a lathe the contour blocks of `G71`-`G73` (from the cycle to the block numbered `Q`) are skipped with the cycle | the holes and turning passes are not drawn; planned, see the roadmap. The next move is skipped too (`UnknownPosition`) |
+| `Threading` | `code` | threading (`G32`) on a lathe, modal | the thread is not drawn; the tool ends where the block says |
+| `AbsoluteAndIncremental` | `axes` | a block gives an axis both absolutely and by its incremental address (`X` and `U`): controls differ in which they take | fix the block; the axis is unknown after it |
 | `ArcWithoutCentre` | | an arc with neither R nor a centre word in its plane | the program is wrong for the active plane |
 | `ArcRadiusTooSmall` | | R is below half the chord by more than `arc_radius_tolerance` | the control would alarm; check the program |
 | `TooManyPoses` | `needed`, `limit` | the block needs more poses than `max_poses_per_segment` | raise the limit, or `tol` / `angle_step` |
@@ -43,7 +45,7 @@ move is skipped: the one that brings the axis back to a known place.
 | `Probe` | `code` | a probing move: where it stops is unknown | expected |
 | `Subprogram` | `code`, `why` | a subprogram or macro call that was not expanded, or motion under a modal macro (`G66`) | see [below](#subprogram-calls) |
 | `Transform` | `code` | motion while a transform ncpath does not model is active (`G68`, `G51`, `G51.1`, `G12.1`, or a tilted plane given other than by Euler angles), or under a shift (`G52`, `G92`) with a tilted plane or TCP | the path under it is not drawn |
-| `UnknownShift` | `code`, `axes` | an absolute move along axes whose work coordinate shift is unknown: `code` (`G92`) was given where the position was unknown (see `gcode.shifts` in [Settings](settings.md#gcodeshifts)) | give the position first, or set `initial.position` |
+| `UnknownShift` | `code`, `axes` | an absolute move along axes whose work coordinate shift is unknown: `code` set it by an incremental address (`G50 U10.`), which controls read differently (see `gcode.shifts` in [Settings](settings.md#gcodeshifts)) | set the shift with an absolute value |
 | `ToolAxisControl` | `angles` | `G53.1` turns the rotary axes to the plane; the turn itself is not drawn | informational: `angles` are the resulting `[tilt, rotary]`, or `null` if unreachable |
 | `OffsetData` | `code` | `G10` / `G11` data setting | offsets written by the program are not applied |
 | `ForeignAxis` | `axes` | a move of an axis of the dialect the machine model does not have (`A` on a B/C table) | the block is not drawn; the other axes in it end where it says, later blocks are built as if these axes had not moved. Use a machine model with these axes, or accept the gap |
@@ -84,11 +86,12 @@ expanded when a call inside its body is not.
 - **Expanded calls** are not skipped: their bodies are built where the call is,
   and their blocks have `calls`. See `gcode.subprograms` in
   [Settings](settings.md#gcodesubprograms).
-- **Turning programs are refused**, not skipped: a block with a lathe axis
-  word (`gcode.turning_axes`, `U` and `W` by default) outside a call, a dwell
-  or data setting ends the run with exit code 1, and so does a turning dialect
-  (default plane ZX with these letters as axes) or any dialect with incremental
-  addresses, such as `fanuc-turn` from nclex 0.7. ncpath models milling
-  machines; a lathe program read as a mill program would give a path that
-  looks right and is not.
+- **Turning programs on a milling machine are refused**, not skipped: a block
+  with a lathe axis word (`gcode.turning_axes`, `U` and `W` by default)
+  outside a call, a dwell or data setting ends the run with exit code 1, and
+  so does a turning dialect (default plane ZX with these letters as axes) or
+  any dialect with incremental addresses, such as `fanuc-turn`. A lathe
+  program read as a mill program would give a path that looks right and is
+  not. With `machine.type` `Lathe` they are built; a lathe with a dialect
+  that is not a turning one is refused the same way.
 - **Blocks without movement** (every pose within `min_move`) are not output.

@@ -34,6 +34,12 @@ access the first time.
   (the blocks of one called body share a colour, the main program is grey) or
   by **work shift**; switch between part coordinates, machine coordinates and
   **table motion**.
+- The *Shaft* example runs on a two-axis lathe with its own settings
+  (`programs/shaft.settings.json`): facing, a `G71` roughing cycle whose
+  contour is skipped with it, a finishing contour with both arc directions, a
+  groove and a `G92` threading cycle. A lathe is shown from the front, Z to
+  the right and X up, with the spindle centreline, the profile mirrored
+  across it and the stock; the HUD gives X as a diameter.
 - The *Fixture* example cuts four parts placed by `G52`, each by `M98 P100`,
   which calls `M98 P200 L3` for three slots stepped in `G91`, and a circle
   around a `G92` origin.
@@ -63,4 +69,5 @@ access the first time.
 | `test-wasi.mjs` | runs `wasi.js` in Node and checks its output equals the native binary's |
 | `programs/*.nc` | example programs |
 | `settings.json` | settings the examples run with |
+| `programs/<name>.settings.json` | settings of an example that needs its own (the lathe); the build scripts and `tests/demo.rs` use them |
 | `data/*.json` | pre-built output; `tests/demo.rs` fails when it is stale |

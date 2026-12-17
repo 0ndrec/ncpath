@@ -179,7 +179,8 @@ pub fn analyze(segments: &[Segment], settings: &Settings) -> Analysis {
     let m: &dyn Kinematics = &settings.machine;
     let lim = m.limits();
     let ch = &settings.checks;
-    let names = m.letters();
+    // A machine without rotary axes never turns them: no finding names one.
+    let names = m.letters().map(|l| l.unwrap_or('-'));
     let mut a = Analysis {
         stats: Vec::with_capacity(segments.len()),
         findings: Vec::new(),

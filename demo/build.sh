@@ -8,6 +8,9 @@ cp target/wasm32-wasip1/release/ncpath.wasm demo/ncpath.wasm
 cargo build --release
 for p in demo/programs/*.nc; do
   name=$(basename "$p" .nc)
-  ./target/release/ncpath -s demo/settings.json "$p" -o "demo/data/$name.json"
+  # An example with settings of its own (a lathe) runs with them.
+  settings=demo/programs/$name.settings.json
+  [ -f "$settings" ] || settings=demo/settings.json
+  ./target/release/ncpath -s "$settings" "$p" -o "demo/data/$name.json"
 done
 echo "demo ready: serve the demo directory, for example: python3 -m http.server -d demo"

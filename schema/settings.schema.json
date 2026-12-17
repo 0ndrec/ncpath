@@ -229,6 +229,33 @@
             "zero_cancels": false
           }
         ],
+        "turning": {
+          "contour_cycles": [
+            "G71",
+            "G72",
+            "G73"
+          ],
+          "contour_end": "Q",
+          "cycles": [
+            "G70",
+            "G71",
+            "G72",
+            "G73",
+            "G74",
+            "G75",
+            "G76",
+            "G90",
+            "G92",
+            "G94"
+          ],
+          "preset": [
+            "G50"
+          ],
+          "threading": [
+            "G32",
+            "G34"
+          ]
+        },
         "turning_axes": [
           "U",
           "W"
@@ -765,8 +792,39 @@
             "$ref": "#/$defs/TransformRule"
           }
         },
+        "turning": {
+          "description": "Codes of a lathe, read only when the machine is a `Lathe`.",
+          "$ref": "#/$defs/TurningCodes",
+          "default": {
+            "contour_cycles": [
+              "G71",
+              "G72",
+              "G73"
+            ],
+            "contour_end": "Q",
+            "cycles": [
+              "G70",
+              "G71",
+              "G72",
+              "G73",
+              "G74",
+              "G75",
+              "G76",
+              "G90",
+              "G92",
+              "G94"
+            ],
+            "preset": [
+              "G50"
+            ],
+            "threading": [
+              "G32",
+              "G34"
+            ]
+          }
+        },
         "turning_axes": {
-          "description": "Axis letters only a lathe has (Fanuc: `U` and `W`, the incremental X\nand Z). ncpath models milling machines: a dialect that makes one of\nthem an axis is refused, and so is a program with one of them in a\nblock that is not a call, a dwell or data setting. Empty: no check.",
+          "description": "Axis letters only a lathe has (Fanuc: `U` and `W`, the incremental X\nand Z). On a milling machine a dialect that makes one of them an axis\nis refused, and so is a program with one of them in a block that is\nnot a call, a dwell or data setting. Empty: no check. Not used on a\nlathe.",
           "type": "array",
           "default": [
             "U",
@@ -932,6 +990,65 @@
             "rotary",
             "tilt_range",
             "travel"
+          ]
+        },
+        {
+          "description": "Two-axis lathe (X and Z): needs a turning dialect such as\n`fanuc-turn`.",
+          "type": "object",
+          "properties": {
+            "diameter": {
+              "description": "X words (and their incremental address, `U`) give the diameter, as\nusual on a lathe (FANUC: diameter programming). Arc centres (`I`)\nand radii (`R`) are radii either way. False: X gives the radius.",
+              "type": "boolean",
+              "default": true
+            },
+            "tool_direction": {
+              "description": "Unit vector from the tool tip towards the tool holder, in part\ncoordinates: what the output gives as the tool axis.",
+              "type": "array",
+              "default": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "maxItems": 3,
+              "minItems": 3
+            },
+            "travel": {
+              "description": "X (radius) and Z travel; `null` means not checked.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "default": null,
+              "items": {
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "number",
+                    "format": "double"
+                  },
+                  {
+                    "type": "number",
+                    "format": "double"
+                  }
+                ]
+              },
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "type": {
+              "type": "string",
+              "const": "Lathe"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
           ]
         }
       ]
@@ -1354,6 +1471,72 @@
         "set",
         "lost"
       ]
+    },
+    "TurningCodes": {
+      "description": "Codes of a lathe in FANUC's G code system A. They are read only when the\nmachine is a `Lathe`, and there they come before every other list: `G92`\nis a threading cycle on a lathe, not a preset, and `G50` a preset, not\nthe end of scaling.",
+      "type": "object",
+      "properties": {
+        "contour_cycles": {
+          "description": "Cycles that cut a contour given by sequence numbers (`G71 P100\nQ200`): the contour blocks, from the cycle to the block numbered by\n`contour_end` (`N200`), are the cycle's data and are skipped with it,\nas the control runs on after the last of them. Cycles too, whether or\nnot also in `cycles`.",
+          "type": "array",
+          "default": [
+            "G71",
+            "G72",
+            "G73"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "contour_end": {
+          "description": "The word with the sequence number of the contour's last block.",
+          "type": "string",
+          "default": "Q",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "cycles": {
+          "description": "Turning cycles, not expanded: the block is skipped as `CannedCycle`,\nand so are the blocks after it while the cycle stays modal (`G90`,\n`G92`, `G94`). The tool's position after a cycle is unknown. The\nwords of these blocks are cycle parameters (`U` in `G71 U1.5 R0.5`\nis a depth of cut), never moves.",
+          "type": "array",
+          "default": [
+            "G70",
+            "G71",
+            "G72",
+            "G73",
+            "G74",
+            "G75",
+            "G76",
+            "G90",
+            "G92",
+            "G94"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "preset": {
+          "description": "Preset (`G50 X100. Z50.`), as `shifts.preset`: the tool, where it is,\ngets the position given. `G50 S2000`, a speed limit, shifts nothing.",
+          "type": "array",
+          "default": [
+            "G50"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "threading": {
+          "description": "Threading (`G32`), modal: each block is skipped as `Threading`; the\ntool ends where it says.",
+          "type": "array",
+          "default": [
+            "G32",
+            "G34"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "WorkOffsetCodes": {
       "description": "Work coordinate systems.",

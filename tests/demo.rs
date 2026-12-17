@@ -1,5 +1,7 @@
 //! The pre-built JSON in `demo/data` matches what the binary prints for the
-//! demo programs, so the demo never shows stale output.
+//! demo programs, so the demo never shows stale output. A program runs with
+//! `demo/programs/<name>.settings.json` if there is one, else with
+//! `demo/settings.json`.
 
 use std::path::Path;
 use std::process::Command;
@@ -17,9 +19,16 @@ fn demo_data_is_fresh() {
     names.sort();
     assert!(!names.is_empty());
     for program in names {
+        // An example with settings of its own (a lathe) runs with them.
+        let own = program.with_extension("settings.json");
+        let settings = if own.exists() {
+            own
+        } else {
+            Path::new(ROOT).join("demo/settings.json")
+        };
         let out = Command::new(env!("CARGO_BIN_EXE_ncpath"))
             .arg("-s")
-            .arg(Path::new(ROOT).join("demo/settings.json"))
+            .arg(settings)
             .arg(&program)
             .output()
             .unwrap();

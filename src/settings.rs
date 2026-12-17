@@ -43,6 +43,13 @@ pub struct Settings {
     pub diagnostics: DiagnosticSettings,
 }
 
+impl Settings {
+    /// The machine is a lathe that reads X as a diameter.
+    pub fn x_diameter(&self) -> bool {
+        self.machine.lathe().is_some_and(|l| l.diameter)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -209,7 +216,14 @@ impl Settings {
             .validate()
             .map_err(|e| format!("machine: {e}"))?;
         self.gcode
-            .validate(self.machine.letters())
+            .validate(
+                &self
+                    .machine
+                    .letters()
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>(),
+            )
             .map_err(|e| format!("gcode: {e}"))?;
         if self.initial.wcs.trim().is_empty() {
             return Err("initial.wcs: empty string".into());
@@ -318,11 +332,15 @@ mod tests {
         s.checks.dither_count = 0;
         assert!(s.validate().is_err());
         let mut s = Settings::default();
-        let Machine::TableTable(m) = &mut s.machine;
+        let Machine::TableTable(m) = &mut s.machine else {
+            unreachable!()
+        };
         m.tilt.letter = 'Y';
         assert!(s.validate().unwrap_err().starts_with("gcode:"));
         let mut s = Settings::default();
-        let Machine::TableTable(m) = &mut s.machine;
+        let Machine::TableTable(m) = &mut s.machine else {
+            unreachable!()
+        };
         m.tilt.letter = '1';
         assert!(s.validate().unwrap_err().starts_with("machine:"));
         let mut s = Settings::default();

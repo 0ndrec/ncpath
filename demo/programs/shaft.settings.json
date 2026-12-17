@@ -1,0 +1,5 @@
+{
+  "dialect": { "builtin": "fanuc-turn" },
+  "machine": { "type": "Lathe", "travel": [[-5, 160], [-400, 110]] },
+  "rapid": { "type": "Dogleg", "rates": [15000, 15000, 24000, 1000, 1000], "tcp": false }
+}

@@ -51,8 +51,14 @@ const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100000);
 camera.up.set(0, 0, 1); // machine convention: Z up
 camera.position.set(120, -160, 140);
 
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true;
+let controls = makeControls();
+
+/** Orbit controls about `camera.up`, which they read only when made. */
+function makeControls() {
+  const c = new OrbitControls(camera, renderer.domElement);
+  c.enableDamping = true;
+  return c;
+}
 
 scene.add(new THREE.AmbientLight(0xffffff, 0.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.2);
@@ -103,10 +109,14 @@ let playing = false;
 let cursor = 0; // pose index, fractional while playing
 let wasm = null; // compiled ncpath.wasm, or null when not available
 let scale = 100; // size of the path's bounding box
+let focus = null; // on a lathe: the box of the feed moves, both sides of the axis
 let table = null; // { machine, tilt, rotary } groups while the table moves
 let tableError = null; // largest gap between the table model and ncpath's machine coordinates
 
 // ---------------------------------------------------------------- building
+
+/** The lathe settings of the document, or null for another machine. */
+const lathe = () => (doc?.settings?.machine?.type === 'Lathe' ? doc.settings.machine : null);
 
 function vec(arr, i) {
   return new THREE.Vector3(arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]);
@@ -281,7 +291,22 @@ function buildScene() {
   for (const s of doc.segments) {
     for (let i = 0; i < s[space].length / 3; i++) box.expandByPoint(vec(s[space], i));
   }
-  scale = box.isEmpty() ? 100 : box.getSize(new THREE.Vector3()).length() || 100;
+  // On a lathe the part is what the feed moves cut: rapids to the turret's
+  // home point would make it small. Both sides of the axis are shown.
+  focus = null;
+  if (lathe()) {
+    const cut = new THREE.Box3();
+    for (const s of doc.segments) {
+      if (s.kind === 'Rapid') continue;
+      for (let i = 0; i < s.tip.length / 3; i++) {
+        const p = vec(s.tip, i);
+        cut.expandByPoint(p).expandByPoint(p.clone().setX(-p.x));
+      }
+    }
+    if (!cut.isEmpty()) focus = cut;
+  }
+  const sized = focus ?? box;
+  scale = sized.isEmpty() ? 100 : sized.getSize(new THREE.Vector3()).length() || 100;
   const axisLength = scale * AXIS_FRACTION;
   tool.scale.setScalar((scale * TOOL_FRACTION) / TOOL_LENGTH);
 
@@ -290,6 +315,9 @@ function buildScene() {
     grid.position.z = table.floor;
     tableError = checkTable();
   }
+  // A lathe's path lies in the XZ plane: the grid lies there too, behind it.
+  grid.rotation.x = lathe() ? 0 : Math.PI / 2;
+  grid.position.y = lathe() ? -scale * 0.01 : 0;
 
   const positions = [];
   const colors = [];
@@ -315,7 +343,8 @@ function buildScene() {
       // Tool axis whiskers on feed moves where the axis is not plain vertical.
       const a = vec(s.axis, i);
       const p = vec(pts, i);
-      if (s.kind !== 'Rapid' && (s.mode !== 'Plain' || a.z < 0.9999) && !(lastWhisker && lastWhisker.distanceTo(p) < gap)) {
+      // A lathe's tool never turns: no whiskers.
+      if (!lathe() && s.kind !== 'Rapid' && (s.mode !== 'Plain' || a.z < 0.9999) && !(lastWhisker && lastWhisker.distanceTo(p) < gap)) {
         const q = p.clone().addScaledVector(a, axisLength);
         axisLines.push(p.x, p.y, p.z, q.x, q.y, q.z);
         lastWhisker = p;
@@ -334,6 +363,7 @@ function buildScene() {
   const played = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true }));
   parent.add(full, played);
   paths = { full, played };
+  if (lathe()) parent.add(latheParts(positions));
 
   if (axisLines.length) {
     const g = new THREE.BufferGeometry();
@@ -376,17 +406,67 @@ function buildScene() {
   renderLegend();
 }
 
+/**
+ * What a lathe path stands for: the spindle centreline, the path mirrored
+ * across it (the part is round) and the stock the feed moves cut, as a
+ * faint cylinder about Z.
+ */
+function latheParts(positions) {
+  const g = new THREE.Group();
+  let zMin = Infinity;
+  let zMax = -Infinity;
+  let rMax = 0;
+  for (const s of doc.segments) {
+    if (s.kind === 'Rapid') continue;
+    for (let i = 0; i < s.tip.length; i += 3) {
+      rMax = Math.max(rMax, Math.abs(s.tip[i]));
+      zMin = Math.min(zMin, s.tip[i + 2]);
+      zMax = Math.max(zMax, s.tip[i + 2]);
+    }
+  }
+  const box = new THREE.Box3();
+  for (let i = 0; i < positions.length; i += 3) box.expandByPoint(new THREE.Vector3(positions[i], positions[i + 1], positions[i + 2]));
+  const centre = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, box.min.z - scale * 0.05),
+    new THREE.Vector3(0, 0, box.max.z + scale * 0.05),
+  ]);
+  const line = new THREE.Line(centre, new THREE.LineDashedMaterial({ color: 0x64748b, dashSize: scale * 0.02, gapSize: scale * 0.01 }));
+  line.computeLineDistances();
+  const mirrored = new THREE.BufferGeometry();
+  mirrored.setAttribute('position', new THREE.Float32BufferAttribute(positions.map((v, i) => (i % 3 === 0 ? -v : v)), 3));
+  g.add(line, new THREE.LineSegments(mirrored, new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.35 })));
+  if (rMax > 0 && zMax > zMin) {
+    const stock = new THREE.Mesh(
+      new THREE.CylinderGeometry(rMax, rMax, zMax - zMin, 48, 1, true),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    stock.rotation.x = Math.PI / 2; // the cylinder's axis is Y; the spindle's is Z
+    stock.position.z = (zMin + zMax) / 2;
+    g.add(stock);
+  }
+  return g;
+}
+
 function fitCamera() {
   if (!paths) return;
   world.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(table ? world : paths.full);
+  const box = focus ?? new THREE.Box3().setFromObject(table ? world : paths.full);
   if (box.isEmpty()) return;
   const centre = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3()).length() || 100;
-  controls.target.copy(centre);
   // The table view looks across the tilt axis, so the tilt is seen side-on.
-  const dir = table ? table.view.clone().normalize() : new THREE.Vector3(0.6, -0.9, 0.7);
-  camera.position.copy(centre).add(dir.multiplyScalar(size * (table ? 1.1 : 1)));
+  // A lathe is seen as drawn: Z to the right, X up, from slightly in front.
+  const up = new THREE.Vector3(...(lathe() ? [1, 0, 0] : [0, 0, 1]));
+  if (!up.equals(camera.up)) {
+    camera.up.copy(up);
+    controls.dispose();
+    controls = makeControls();
+  }
+  controls.target.copy(centre);
+  const dir = table
+    ? table.view.clone().normalize()
+    : lathe() ? new THREE.Vector3(0.2, 1, 0.1) : new THREE.Vector3(0.6, -0.9, 0.7);
+  camera.position.copy(centre).add(dir.multiplyScalar(size * (table ? 1.1 : lathe() ? 1.3 : 1)));
   camera.near = size / 1000;
   camera.far = size * 100;
   camera.updateProjectionMatrix();
@@ -430,8 +510,12 @@ function renderPanels() {
     ['cutting length', fmt(s.cutting_length)],
     ['rapid length', fmt(s.rapid_length)],
     ['cutting time', `${fmt(s.cutting_time, 3)} min`],
-    [`${letters[0]} used`, s.tilt_used ? `${fmt(s.tilt_used[0], 1)} .. ${fmt(s.tilt_used[1], 1)} deg` : '-'],
-    [`${letters[1]} travel`, `${fmt(s.rotary_travel, 1)} deg`],
+    ...(lathe()
+      ? [['machine', `lathe, X as ${lathe().diameter === false ? 'a radius' : 'a diameter'}`]]
+      : [
+          [`${letters[0]} used`, s.tilt_used ? `${fmt(s.tilt_used[0], 1)} .. ${fmt(s.tilt_used[1], 1)} deg` : '-'],
+          [`${letters[1]} travel`, `${fmt(s.rotary_travel, 1)} deg`],
+        ]),
     ['bounds', s.bounds ? `${s.bounds.min.map((v) => fmt(v, 1)).join(', ')} / ${s.bounds.max.map((v) => fmt(v, 1)).join(', ')}` : '-'],
     // Older documents (format 1) have no program_end.
     ['program end', s.program_end
@@ -539,8 +623,10 @@ function update() {
   ui.hudState.textContent = [
     `${s.kind} / ${s.mode}`,
     s.feed != null ? `F${fmt(s.feed, 0)}` : 'rapid',
-    `${letters[0]}${fmt(r[i * 2], 2)} ${letters[1]}${fmt(r[i * 2 + 1], 2)}`,
-    `${table ? 'machine' : 'tip'} ${tip.toArray().map((v) => fmt(v, 2)).join(' ')}`,
+    lathe() ? '' : `${letters[0]}${fmt(r[i * 2], 2)} ${letters[1]}${fmt(r[i * 2 + 1], 2)}`,
+    lathe()
+      ? `tip X${lathe().diameter === false ? '' : '⌀'}${fmt(tip.x * (lathe().diameter === false ? 1 : 2), 2)} Z${fmt(tip.z, 2)}`
+      : `${table ? 'machine' : 'tip'} ${tip.toArray().map((v) => fmt(v, 2)).join(' ')}`,
     s.modal?.tool != null ? `T${s.modal.tool}` : '',
     s.modal?.wcs ?? '',
     s.modal?.shift ? `shift ${s.modal.shift.map((v) => (v == null ? '?' : fmt(v, 2))).join(' ')}` : '',
@@ -689,9 +775,11 @@ async function run() {
 }
 
 async function loadExample(name) {
+  // An example may have settings of its own (a lathe does).
+  const own = 'settings' in (ui.program.selectedOptions[0]?.dataset ?? {});
   const [gcode, settings] = await Promise.all([
     fetch(`programs/${name}.nc`).then((r) => r.text()),
-    fetch('settings.json').then((r) => r.text()),
+    fetch(own ? `programs/${name}.settings.json` : 'settings.json').then((r) => r.text()),
   ]);
   ui.gcode.value = gcode;
   ui.settings.value = settings;
@@ -740,4 +828,10 @@ await loadWasm();
 await loadExample(ui.program.value);
 
 // For checks from the console or tests.
-window.ncpathDemo = { tableError: () => tableError, seek, doc: () => doc };
+window.ncpathDemo = {
+  tableError: () => tableError,
+  seek,
+  doc: () => doc,
+  // Where a point of the scene is on the screen, in -1..1 (x right, y up).
+  project: (p) => new THREE.Vector3(...p).project(camera).toArray(),
+};

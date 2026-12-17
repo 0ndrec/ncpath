@@ -13,8 +13,10 @@
 //!   axes relative to the G54 origin at zero angles;
 //! - angles `[tilt, rotary]` are in degrees; rotary is not wrapped to 0-360.
 
+mod lathe;
 mod table_table;
 
+pub use lathe::Lathe;
 pub use table_table::TableTable;
 
 use crate::geom::V3;
@@ -34,10 +36,12 @@ pub struct Limits {
     pub travel: [(f64, f64); 3],
 }
 
-/// Kinematics of a five-axis machine with two rotary axes.
+/// Kinematics of a machine with up to two rotary axes.
 pub trait Kinematics {
-    /// Axis letters in the program: [tilt, rotary].
-    fn letters(&self) -> [char; 2];
+    /// Axis letters in the program: [tilt, rotary]; `None` for an axis the
+    /// machine does not have (a lathe has neither). An axis it lacks stays
+    /// at angle 0.
+    fn letters(&self) -> [Option<char>; 2];
 
     fn limits(&self) -> Limits;
 
@@ -66,6 +70,9 @@ pub trait Kinematics {
 pub enum Machine {
     /// Table-table: a rotary table on a tilting axis, fixed spindle.
     TableTable(TableTable),
+    /// Two-axis lathe (X and Z): needs a turning dialect such as
+    /// `fanuc-turn`.
+    Lathe(Lathe),
 }
 
 impl Default for Machine {
@@ -78,12 +85,21 @@ impl Machine {
     fn inner(&self) -> &dyn Kinematics {
         match self {
             Machine::TableTable(m) => m,
+            Machine::Lathe(m) => m,
+        }
+    }
+
+    /// The lathe, if the machine is one.
+    pub fn lathe(&self) -> Option<&Lathe> {
+        match self {
+            Machine::Lathe(l) => Some(l),
+            _ => None,
         }
     }
 }
 
 impl Kinematics for Machine {
-    fn letters(&self) -> [char; 2] {
+    fn letters(&self) -> [Option<char>; 2] {
         self.inner().letters()
     }
     fn limits(&self) -> Limits {
