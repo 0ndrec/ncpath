@@ -1,6 +1,9 @@
 # Architecture
 
-ncpath is one binary crate. Data flows in one direction:
+ncpath is one crate: a library (`src/lib.rs`, the pipeline) and the
+command around it (`src/main.rs`). The library is not published and its
+interface may change; it exists so that the command, the tests and the fuzz
+targets run the same code. Data flows in one direction:
 
 ```
  settings JSON ──► settings::Settings ──validate──┐
@@ -12,6 +15,7 @@ ncpath is one binary crate. Data flows in one direction:
 | module | responsibility |
 |---|---|
 | `main.rs` | arguments, reading input, atomic output file, exit codes |
+| `lib.rs` | the pipeline in one call (`with_parts`), the turning-program refusal |
 | `settings` | every parameter, defaults, validation that names the field |
 | `gcode` | program syntax as data: codes, letters, transform rules (Fanuc defaults) |
 | `dialect` | builds the nclex dialect from the settings and registers missing codes |
@@ -45,5 +49,27 @@ ncpath is one binary crate. Data flows in one direction:
 | `tests/cli.rs` | the binary as a pipeline: stdin, NDJSON, exit codes, invalid settings, atomic `-o` |
 | `tests/schema.rs` | committed schemas equal the generated ones; output validates |
 | `tests/demo.rs` | the demo's pre-built JSON is fresh |
+| `tests/properties.rs` | property tests (proptest) through the whole pipeline: arcs by centre and by R in every plane, helical too, and dogleg rapids. `PROPTEST_CASES` sets how many cases (256 by default) |
+| `fuzz/` | cargo-fuzz targets: arbitrary programs on six machine setups (`program`) and arbitrary settings on four programs (`settings`); a run must refuse or give a document and NDJSON that validate against the schemas and agree |
 | `demo/test-wasi.mjs` | the WASI build in the browser host gives the native output |
 | CI | fmt, clippy, tests on Linux and Windows; WASI output equals native under wasmtime |
+
+## Fuzzing
+
+libFuzzer needs a nightly toolchain and, on Windows, the address sanitizer
+runtime of MSVC; on Linux (or WSL) it works as is:
+
+```sh
+cargo install cargo-fuzz
+sh fuzz/seed.sh   # the example programs and settings as a start
+cargo +nightly fuzz run program fuzz/corpus/program -- -dict=fuzz/gcode.dict -max_total_time=600
+cargo +nightly fuzz run settings fuzz/corpus/settings -- -max_total_time=600
+```
+
+`program` reads its input as a few choices (machine and dialect, `tol`,
+`angle_step`, `max_poses_per_segment`, rapids, a known start, digits) and
+then the program text; `fuzz/seed.sh` puts the example programs behind ten
+bytes of such choices. CI runs each target for two minutes. A finding is saved in `fuzz/artifacts/`; run it
+again with `cargo +nightly fuzz run <target> <file>`, and add the input as a
+test when it is fixed.
+

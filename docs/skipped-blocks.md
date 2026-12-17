@@ -29,6 +29,7 @@ move is skipped: the one that brings the axis back to a known place.
 | canned cycle | Z, and X Y when given incrementally |
 | transform set or cancelled | per rule: X Y Z or all |
 | tool axis control (`G53.1`) | none: the angles come from inverse kinematics; lost only if there is no solution |
+| a move in other units than the path's (`UnitsChanged`) | the axes it moves |
 
 ## Reasons
 
@@ -37,6 +38,7 @@ move is skipped: the one that brings the axis back to a known place.
 | `UnknownPosition` | `axes` | the start or end along these axes is unknown | expected once after each event above; set `initial.position` for the program start |
 | `CannedCycle` | `code` | a canned cycle (`G81` ...; on a lathe `G70`-`G76`, `G90`, `G92`, `G94`) is not expanded. On a lathe the contour blocks of `G71`-`G73` (from the cycle to the block numbered `Q`) are skipped with the cycle | the holes and turning passes are not drawn; planned, see the roadmap. The next move is skipped too (`UnknownPosition`) |
 | `Threading` | `code` | threading (`G32`) on a lathe, modal | the thread is not drawn; the tool ends where the block says |
+| `UnitsChanged` | `units` | a move in other units (`Mm`, `Inch`) than the path's, which are those of its first move or shift: ncpath does not convert (see [Units](settings.md#units)) | keep one unit in a program; the axes moved are unknown after it |
 | `AbsoluteAndIncremental` | `axes` | a block gives an axis both absolutely and by its incremental address (`X` and `U`): controls differ in which they take | fix the block; the axis is unknown after it |
 | `ArcWithoutCentre` | | an arc with neither R nor a centre word in its plane | the program is wrong for the active plane |
 | `ArcRadiusTooSmall` | | R is below half the chord by more than `arc_radius_tolerance` | the control would alarm; check the program |

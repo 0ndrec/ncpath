@@ -53,3 +53,20 @@ jobs:
         with:
           name: ncpath-wasi
           path: target/wasm32-wasip1/release/ncpath.wasm
+
+  fuzz:
+    # A short run of each fuzz target: no panic, output valid. Long runs are
+    # done by hand (docs/architecture.md).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - run: sh fuzz/seed.sh
+      - run: cargo fuzz run program fuzz/corpus/program -- -dict=fuzz/gcode.dict -max_total_time=120
+      - run: cargo fuzz run settings fuzz/corpus/settings -- -max_total_time=120
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts

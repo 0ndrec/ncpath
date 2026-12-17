@@ -57,6 +57,11 @@ Output format version 3: consumers that match exhaustively must be updated.
   the programmed point.
 - Finding `NewSystem`: a preset where the position is unknown begins a
   coordinate system of its own, and the output says so first.
+- Property tests of arcs (by centre and by R, every plane, helical) and
+  dogleg rapids through the whole pipeline, and cargo-fuzz targets for
+  arbitrary programs and arbitrary settings whose output must validate
+  against the schemas (`tests/properties.rs`, `fuzz/`). The pipeline is a
+  library inside the crate for them; the command is unchanged.
 - Demo: the *Shaft* lathe example with its own settings and tool table, a
   front view of the lathe (Z to the right, X up) with the centreline, the
   mirrored profile and the stock, the insert of each tool on its holder, and
@@ -69,6 +74,12 @@ Output format version 3: consumers that match exhaustively must be updated.
 
 ### Fixed
 
+- A program that changed units after its first move (`G20` after `G21`)
+  kept its positions in the old units and drew moves that do not exist,
+  with feeds in the wrong units. The path now keeps the units of its first
+  move or shift: a move in others is skipped with the new reason
+  `UnitsChanged` and loses its axes, a shift given in others is unknown, a
+  feed given in others is `null`. See [Units](docs/settings.md#units).
 - Under constant surface speed (`G96`) the `S` word is a surface speed, not
   revolutions: a feed per revolution (`G95`) was multiplied by it, so the
   feed per minute and the time were wrong without a word. `modal.speed`,

@@ -8,26 +8,34 @@ when its geometry is exact or its limits are reported as skipped blocks.
 Each milestone has a goal, the work, and exit criteria. Versions are targets,
 not dates.
 
-## Where we are: 0.2 (experimental)
+## Where we are: 0.2, with 0.3 nearly done (experimental)
 
 - Command-line pipeline tool for Windows, Linux and WASI; one JSON document or
   NDJSON; JSON Schemas checked by tests.
 - 3 axes (G0/G1/G2/G3, helical arcs, planes), 3+2 (G68.2/G68.4/G53.1 with
   Euler angles), 5-axis TCP (G43.4 angles, G43.5 vector).
 - Table-table kinematics with a property-test suite; dogleg rapids.
-- Own position tracking with 12 explicit skip reasons.
+- Two-axis lathe (FANUC G code system A): X as a diameter, `U`/`W`, feed per
+  revolution, `G50`, tool and offset from `T`, a tool table for the insert.
+- Subprograms in the same file (`M98`, `M97`) expanded; work coordinate
+  shifts (`G52`, `G92`, `G92.1`) followed exactly; nclex's lint diagnostics
+  beside the path.
+- Own position tracking with 16 explicit skip reasons.
 - Every code, letter and threshold configurable; nclex dialect selectable or
   loaded from a file.
 - Kinematic analysis: limits, pole, angle jumps, frame mismatch, dither, speeds,
-  cutting time.
-- Browser demo running the WASI build with three.js.
-- No silent losses known (0.2): moves of axes the machine lacks are skipped
-  with a reason, the program end and the blocks after it are reported, and
-  turning programs are refused rather than built with milling kinematics.
+  cutting time; a preset that begins a system of its own and a tool missing
+  from a lathe's table are reported.
+- Property tests of arcs and rapids and fuzzing of the whole pipeline.
+- Browser demo running the WASI build with three.js, mills and lathes.
+- No silent losses known: moves of axes the machine lacks, a change of units,
+  the program end and the blocks after it are reported, and turning programs
+  are refused on a milling machine.
 
-Known gaps: canned cycles, subprograms and coordinate transforms are skipped,
-not built; one machine type, milling only; time ignores acceleration;
-validated only against synthetic programs.
+Known gaps: canned cycles (milling and turning), threading and coordinate
+transforms are skipped, not built; one milling machine type; time ignores
+acceleration; validated against synthetic programs and a few private ones,
+not yet against a control or a trusted simulator.
 
 ## 0.3: Trust
 
@@ -36,16 +44,18 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
 - **Reference corpus.** Real programs from CAM posts (Fanuc, Haas, Siemens ISO)
   with expected output checked against a control or a trusted simulator, kept
   as golden tests with a tolerance. Each new feature adds cases.
-- **Fuzzing and property tests.** `cargo fuzz` on the whole pipeline (arbitrary
-  text and arbitrary settings: no panic, output always validates against the
-  schema); property tests for arcs (endpoints, radius, chord tolerance) and the
-  dogleg (monotonic, time-optimal per axis).
-- **Releases.** Tagged releases build Windows, Linux (x86_64, aarch64, static
+- **Fuzzing and property tests** (done; the 24 h run is the exit criterion
+  below): `cargo fuzz` on the whole pipeline (arbitrary text and arbitrary
+  settings: no panic, output always validates against the schema); property
+  tests for arcs (endpoints, radius, chord tolerance, direction, helix) and
+  the dogleg (monotonic, time-optimal per axis).
+- **Releases** (done). Tagged releases build Windows, Linux (x86_64, aarch64, static
   musl) and WASI binaries with checksums; a changelog that lists every format
   change.
 - **Demo on GitHub Pages**, built by CI from the release `.wasm`.
-- **Inch programs.** Tests that G20 output stays in inches end to end, and a
-  documented choice about unit conversion.
+- **Inch programs** (done): G20 output stays in inches end to end; ncpath
+  converts no units, and a program that changes units after its first move
+  is reported, not drawn in mixed units.
 - **Diagnostics** (done): nclex's lint in the output, so that a consumer sees
   unknown codes, conflicting words and doubtful arcs beside the path.
 - **Subprograms in the same file** (done): `M98 P` and Haas `M97 P` expanded

@@ -183,6 +183,21 @@ axis letter that clashes with X Y Z), reserved addresses (`G M N O F S T H`),
 Euler axes other than X Y Z, negative code numbers and transforms without a
 `set` code.
 
+## Units
+
+ncpath converts no units. The output is in the program's units
+(`modal.units`), and so are the lengths in the settings: `tol`, `min_move`,
+`initial.position`, the machine's centres, travel and nose radii, the rapid
+rates and `checks.max_linear_speed`. An inch program (`G20`) needs settings
+in inches; the defaults are millimetres.
+
+The path keeps the units of its first move or shift. A program that changes
+units after it (`G20` after moves in `G21`) is not converted: its moves in
+the other units are skipped as `UnitsChanged` and lose the axes they move,
+a shift given in the other units is unknown, and a feed given in them is not
+a feed (`null`) until `F` is given again. A change before the first move,
+or back and forth between moves without moving, is free.
+
 ## `initial`
 
 | field | default | meaning |
