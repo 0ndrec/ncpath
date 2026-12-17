@@ -16,8 +16,9 @@ everything a simulator needs. One binary for **Windows**, **Linux** and **WASI**
 - **5 axes**: TCP by angles (`G43.4`) and by vector (`G43.5`); without TCP, the
   machine's forward kinematics (table-table; Doosan DVF 5000 by default).
 - **Two-axis lathe** (FANUC G code system A): X as a diameter, `U`/`W`
-  increments, feed per revolution, `G50` presets; turning cycles and
-  threading are reported, not guessed.
+  increments, feed per revolution, `G50` presets, `T0303` as tool and
+  offset, a tool table with tip number and nose radius for the simulator;
+  turning cycles and threading are reported, not guessed.
 - **G0** as a straight line or as a dogleg along the machine axes.
 - **Analysis**: axis limits, pole passes, angle jumps, plane mismatch, dither,
   axis speeds, cutting time.
@@ -71,7 +72,8 @@ Only JSON goes to stdout; errors go to stderr. Exit codes: 0 done, 1 error,
 
 [`demo/`](demo) is a three.js page that runs the WASI build in the browser:
 edit G-code, run it, play the tool along the path, watch the table tilt and
-turn under a fixed spindle, inspect findings and skipped blocks.
+turn under a fixed spindle or a lathe insert follow the profile, inspect
+findings and skipped blocks.
 
 ```sh
 ./demo/build.sh            # or: pwsh demo/build.ps1
