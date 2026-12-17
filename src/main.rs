@@ -177,7 +177,7 @@ fn build(program: &nclex::program::Program, settings: &Settings) -> Result<Toolp
         )
         .into());
     }
-    Ok(toolpath(program, settings))
+    Ok(toolpath(program, settings)?)
 }
 
 fn run(a: &Args, out: &mut dyn Write) -> Result<(), Error> {
@@ -313,7 +313,7 @@ pub(crate) mod testutil {
     pub fn run_with(src: &str, settings: &Settings) -> Toolpath {
         settings.validate().unwrap();
         let program = Program::new(src, dialect(settings).unwrap()).unwrap();
-        toolpath(&program, settings)
+        toolpath(&program, settings).unwrap()
     }
 
     /// Everything at once, like the CLI without writing: for output tests.

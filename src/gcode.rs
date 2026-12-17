@@ -16,6 +16,11 @@ pub struct Code {
 }
 
 impl Code {
+    /// The same code: same letter, numbers equal to 1e-6.
+    pub fn same(self, other: Code) -> bool {
+        self.letter == other.letter && (self.number - other.number).abs() < 1e-6
+    }
+
     pub const fn g(number: f64) -> Self {
         Self {
             letter: 'G',

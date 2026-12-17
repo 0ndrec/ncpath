@@ -1029,7 +1029,7 @@
           "format": "int64"
         },
         "speed": {
-          "description": "Spindle speed (S).",
+          "description": "Spindle speed (S), in revolutions per minute. `None` when unknown, and\nunder constant surface speed (G96), where S is a surface speed and the\nrevolutions change with the tool position.",
           "type": [
             "number",
             "null"

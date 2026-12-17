@@ -14,7 +14,7 @@ use crate::rapid::{Joints, dogleg};
 use crate::settings::{Rapid, Settings};
 use crate::words::Words;
 use nclex::lex::TokenKind;
-use nclex::modal::{self, Distance, FeedMode, Motion};
+use nclex::modal::{self, Distance, FeedMode, Motion, SpeedMode};
 use nclex::program::{Line, Program};
 use nclex::state::{State, states};
 use schemars::JsonSchema;
@@ -89,7 +89,9 @@ pub struct Modal {
     pub tool: Option<i64>,
     /// Length offset (H).
     pub length_offset: Option<i64>,
-    /// Spindle speed (S).
+    /// Spindle speed (S), in revolutions per minute. `None` when unknown, and
+    /// under constant surface speed (G96), where S is a surface speed and the
+    /// revolutions change with the tool position.
     pub speed: Option<f64>,
     pub spindle: Spindle,
     pub coolant: bool,
@@ -97,8 +99,10 @@ pub struct Modal {
 }
 
 impl Modal {
-    fn of(state: &State, wcs: &str) -> Self {
-        Self {
+    /// `Err` for a state this build cannot name: a newer nclex than the one
+    /// in `Cargo.lock` reports it. Never guessed.
+    fn of(state: &State, wcs: &str) -> Result<Self, String> {
+        Ok(Self {
             units: match state.units() {
                 modal::Units::Millimetre => Units::Mm,
                 modal::Units::Inch => Units::Inch,
@@ -106,11 +110,16 @@ impl Modal {
             wcs: wcs.to_string(),
             tool: state.tool(),
             length_offset: state.length_offset(),
-            speed: state.speed().map(|s| s.to_f64()),
+            speed: rpm(state),
             spindle: match state.spindle() {
                 modal::Spindle::Clockwise => Spindle::Cw,
                 modal::Spindle::CounterClockwise => Spindle::Ccw,
                 modal::Spindle::Stopped => Spindle::Stopped,
+                other => {
+                    return Err(format!(
+                        "nclex reports a spindle state {other:?} that this ncpath does not know"
+                    ));
+                }
             },
             coolant: state.coolant(),
             cutter_comp: match state.compensation() {
@@ -118,7 +127,7 @@ impl Modal {
                 modal::Compensation::Left => CutterComp::Left,
                 modal::Compensation::Right => CutterComp::Right,
             },
-        }
+        })
     }
 }
 
@@ -232,6 +241,15 @@ pub struct Toolpath {
     pub end: Option<ProgramEnd>,
 }
 
+/// The spindle speed in revolutions per minute: the S word in G97, `None`
+/// under constant surface speed (G96), where S is a surface speed.
+fn rpm(state: &State) -> Option<f64> {
+    match state.speed_mode() {
+        SpeedMode::Rpm => state.speed().map(|s| s.to_f64()),
+        _ => None,
+    }
+}
+
 /// Whether the line's words are not axis positions: a subprogram or macro
 /// call (its words are arguments), a dwell (time) or data setting (offsets).
 fn not_axis_words(w: &Words, g: &GCode) -> bool {
@@ -323,10 +341,16 @@ enum Outcome {
     Segment(Box<Segment>),
     Skip(SkipReason),
     Nothing,
+    /// The build cannot go on: see [`Modal::of`].
+    Fail(String),
 }
 
 /// Builds the path. The settings must pass [`Settings::validate`].
-pub fn toolpath(program: &Program, settings: &Settings) -> Toolpath {
+///
+/// # Errors
+///
+/// A state this build cannot name (see [`Modal::of`]), with its line.
+pub fn toolpath(program: &Program, settings: &Settings) -> Result<Toolpath, String> {
     let m: &dyn Kinematics = &settings.machine;
     let g = &settings.gcode;
     let [tilt, rot] = m.letters();
@@ -403,6 +427,7 @@ pub fn toolpath(program: &Program, settings: &Settings) -> Toolpath {
                 reason,
             }),
             Outcome::Nothing => {}
+            Outcome::Fail(e) => return Err(format!("line {}: {e}", line.index() + 1)),
         }
         if let Some(code) = w.any(&g.program_end) {
             let blocks_after = program
@@ -420,7 +445,7 @@ pub fn toolpath(program: &Program, settings: &Settings) -> Toolpath {
             break;
         }
     }
-    out
+    Ok(out)
 }
 
 struct Builder<'a> {
@@ -702,10 +727,11 @@ impl Builder<'_> {
             Some(Motion::Rapid) => None,
             _ => match state.feed_mode() {
                 FeedMode::PerMinute => state.feed().map(|f| f.to_f64()),
-                FeedMode::PerRevolution => state
-                    .feed()
-                    .zip(state.speed())
-                    .map(|(f, s)| f.to_f64() * s.to_f64()),
+                FeedMode::PerRevolution => {
+                    state.feed().zip(rpm(state)).map(|(f, s)| f.to_f64() * s)
+                }
+                // Inverse time or another mode this build does not know.
+                _ => None,
             },
         };
 
@@ -825,7 +851,10 @@ impl Builder<'_> {
             kind,
             mode,
             feed,
-            modal: Modal::of(state, &self.t.wcs),
+            modal: match Modal::of(state, &self.t.wcs) {
+                Ok(m) => m,
+                Err(e) => return Outcome::Fail(e),
+            },
             frame: self.t.frame,
             poses,
         }))
@@ -1099,6 +1128,22 @@ mod tests {
         ));
         assert!(close(segs[1].tips().last().unwrap(), [10.0, 5.0, 0.0]));
         assert!(close(segs[2].tips().last().unwrap(), [0.0, 5.0, 0.0]));
+    }
+
+    #[test]
+    fn feed_per_revolution_needs_revolutions_per_minute() {
+        // G95: F per revolution. G97: S in rpm; G96: S a surface speed, so the
+        // revolutions, the feed per minute and the time are unknown.
+        let segs = run(
+            "G21G90G17G0X0Y0Z0\nG95G97S1000M3\nG1X10.F0.2\nG96S200\nG1X20.\nG97S500\nG1X30.\nM30\n",
+        );
+        let feeds: Vec<_> = segs
+            .iter()
+            .map(|s| s.feed.map(|f| (f * 1e6).round() / 1e6))
+            .collect();
+        assert_eq!(feeds, [Some(200.0), None, Some(100.0)]);
+        let speeds: Vec<_> = segs.iter().map(|s| s.modal.speed).collect();
+        assert_eq!(speeds, [Some(1000.0), None, Some(500.0)]);
     }
 
     #[test]

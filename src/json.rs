@@ -459,7 +459,7 @@ mod tests {
     fn ndjson_has_header_records_and_matching_end() {
         let settings = Settings::default();
         let program = Program::new(SRC, crate::dialect::dialect(&settings).unwrap()).unwrap();
-        let tp = crate::path::toolpath(&program, &settings);
+        let tp = crate::path::toolpath(&program, &settings).unwrap();
         let analysis = crate::analysis::analyze(&tp.segments, &settings);
         let parts = Parts {
             program: &program,

@@ -1,8 +1,9 @@
 //! The G-code dialect from the settings.
 
+use crate::gcode::{self, GCode};
 use crate::settings::{DialectSource, Settings};
 use nclex::dialect::{Code, Dialect};
-use nclex::modal::Plane;
+use nclex::modal::{Effect, Plane};
 
 /// The nclex dialect named by [`Settings::dialect`], plus the codes from
 /// [`Settings::gcode`] it lacks (for example the 5-axis `G43.4` and `G68.2`
@@ -10,9 +11,14 @@ use nclex::modal::Plane;
 /// modal effects in nclex, so TCP and tilted plane modes are tracked by
 /// [`toolpath`](crate::path::toolpath).
 ///
-/// A turning dialect is refused: one whose default plane is ZX (nclex: "ZX on
-/// a lathe, XY on a mill") and which makes a letter of
-/// [`GCode::turning_axes`](crate::gcode::GCode::turning_axes) an axis.
+/// Refused, so that no move is lost or misread:
+/// - a dialect with incremental addresses (`U` for `X`, as on a Fanuc lathe):
+///   ncpath reads positions only from axis words;
+/// - a turning dialect: default plane ZX (nclex: "ZX on a lathe, XY on a
+///   mill") with a letter of [`GCode::turning_axes`] as an axis;
+/// - a code whose axis words the dialect says are not a move (a dwell, offset
+///   data, a call, a position setting) but that the `gcode` settings do not
+///   handle, see [`unhandled_axis_word_codes`].
 pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
     let mut d = match &settings.dialect {
         DialectSource::Builtin(name) => {
@@ -31,6 +37,27 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
         .copied()
         .filter(|&c| d.is_axis(c))
         .collect();
+    let incremental: Vec<String> = d
+        .incremental_addresses()
+        .map(|(axis, address)| format!("{address} for {axis}"))
+        .collect();
+    if !incremental.is_empty() {
+        let lathe = if d.default_plane() == Plane::ZX {
+            " It is a turning dialect; ncpath models milling machines only."
+        } else {
+            ""
+        };
+        return Err(format!(
+            "dialect: {:?} has incremental addresses ({}), which ncpath does not read: \
+             their moves would be lost.{lathe}",
+            d.name(),
+            incremental.join(", ")
+        )
+        .into());
+    }
+    if let Some(problem) = unhandled_axis_word_codes(&d, &settings.gcode).first() {
+        return Err(format!("dialect: {problem}").into());
+    }
     if d.default_plane() == Plane::ZX && !turning.is_empty() {
         return Err(format!(
             "dialect: {:?} is a turning dialect (default plane ZX, axes {turning:?}); \
@@ -47,6 +74,55 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
         }
     }
     Ok(d)
+}
+
+/// The codes whose axis words the dialect says are not a move, with the
+/// `gcode` settings that do not handle them. ncpath tracks positions from the
+/// axis words itself, so it must skip such a block as the dialect reads it:
+/// - `call` (a macro call, whose words are arguments): `subprogram_call`;
+/// - `no-move` (a dwell time, offset data, a local coordinate system):
+///   `dwell`, `data_setting`, or a transform in `transforms`;
+/// - `set-position` (the words become the current position): a transform.
+pub fn unhandled_axis_word_codes(d: &Dialect, g: &GCode) -> Vec<String> {
+    let transforms: Vec<gcode::Code> = g
+        .transforms
+        .iter()
+        .flat_map(|r| r.set.iter().chain(&r.cancel).copied())
+        .collect();
+    let listed = |list: &[gcode::Code], c: gcode::Code| list.iter().any(|&l| l.same(c));
+    let mut out = Vec::new();
+    for (letter, number, code) in d.codes() {
+        let c = gcode::Code {
+            letter: letter.to_ascii_uppercase(),
+            number: number.to_f64(),
+        };
+        let effects = code.effects();
+        let (effect, handled, settings) = if effects.contains(Effect::Call) {
+            (
+                "call",
+                listed(&g.subprogram_call, c),
+                "gcode.subprogram_call",
+            )
+        } else if effects.contains(Effect::NoMove) {
+            let ok = listed(&g.dwell, c) || listed(&g.data_setting, c) || listed(&transforms, c);
+            (
+                "no-move",
+                ok,
+                "gcode.dwell, gcode.data_setting or gcode.transforms",
+            )
+        } else if effects.contains(Effect::SetPosition) {
+            ("set-position", listed(&transforms, c), "gcode.transforms")
+        } else {
+            continue;
+        };
+        if !handled {
+            out.push(format!(
+                "{c} is {effect} in {:?} (its axis words are not a move), but not in {settings}",
+                d.name()
+            ));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -72,17 +148,75 @@ mod tests {
     }
 
     #[test]
-    fn turning_dialect_is_refused_unless_the_check_is_off() {
+    fn turning_dialect_is_refused_even_with_the_check_off() {
         let mut s = Settings::default();
         s.dialect = DialectSource::Builtin("fanuc-turn".into());
         let e = dialect(&s).unwrap_err().to_string();
-        assert!(e.starts_with("dialect:") && e.contains("turning"), "{e}");
+        assert!(
+            e.contains("incremental addresses (U for X") && e.contains("turning"),
+            "{e}"
+        );
+        // Its U and W move X and Z: without the check they would still be lost.
+        s.gcode.turning_axes.clear();
+        assert!(dialect(&s).is_err());
         // ISO has U V W as further axes of a mill: not a lathe.
         s.dialect = DialectSource::Builtin("generic-iso".into());
         dialect(&s).unwrap();
-        s.dialect = DialectSource::Builtin("fanuc-turn".into());
-        s.gcode.turning_axes.clear();
-        dialect(&s).unwrap();
+    }
+
+    #[test]
+    fn every_built_in_mill_dialect_is_accepted() {
+        for name in Dialect::BUILT_IN.iter().filter(|&&n| n != "fanuc-turn") {
+            let mut s = Settings::default();
+            s.dialect = DialectSource::Builtin((*name).into());
+            dialect(&s).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+
+    #[test]
+    fn codes_whose_axis_words_are_not_a_move_must_be_handled() {
+        let d = Dialect::fanuc_mill();
+        assert_eq!(
+            unhandled_axis_word_codes(&d, &Settings::default().gcode),
+            Vec::<String>::new()
+        );
+        let mut g = Settings::default().gcode;
+        g.subprogram_call.retain(|c| !c.same(GCode::g(65.0)));
+        g.dwell.clear();
+        g.transforms.clear();
+        let problems = unhandled_axis_word_codes(&d, &g);
+        for (code, effect) in [("G65", "call"), ("G4", "no-move"), ("G92", "set-position")] {
+            let p = format!("{code} is {effect} in");
+            assert!(
+                problems.iter().any(|e| e.starts_with(&p)),
+                "{p}: {problems:?}"
+            );
+        }
+        let mut s = Settings::default();
+        s.gcode = g;
+        let e = dialect(&s).unwrap_err().to_string();
+        assert!(e.starts_with("dialect: G"), "{e}");
+    }
+
+    #[test]
+    fn incremental_addresses_are_refused_on_a_mill_too() {
+        let dir = std::env::temp_dir().join(format!("ncpath-incr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.json");
+        let rev = Dialect::built_in_revision("fanuc-mill").unwrap();
+        let text = format!(
+            r#"{{"format":2,"name":"shop","base":"fanuc-mill","base_revision":{rev},
+               "axes":["X","Y","Z","A","B","C"],"incremental_addresses":{{"X":"U"}}}}"#
+        );
+        std::fs::write(&path, text).unwrap();
+        let mut s = Settings::default();
+        s.dialect = DialectSource::File(path);
+        let e = dialect(&s).unwrap_err().to_string();
+        assert!(
+            e.contains("incremental addresses (U for X)") && !e.contains("turning"),
+            "{e}"
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

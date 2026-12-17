@@ -40,13 +40,20 @@ Built-in dialects: `fanuc-mill`, `fanuc-turn`, `haas-mill`, `siemens-iso`,
 in JSON (format 2), for example one that extends a built-in:
 
 ```json
-{ "format": 2, "name": "shop", "base": "fanuc-mill", "base_revision": 4 }
+{ "format": 2, "name": "shop", "base": "fanuc-mill", "base_revision": 5 }
 ```
 
-`base_revision` must match the nclex release ncpath is built with (4 for fanuc-mill in nclex 0.6); nclex reports
+`base_revision` must match the nclex release ncpath is built with (5 for fanuc-mill in nclex 0.7); nclex reports
 the expected value if it does not. A relative path is resolved against the
 directory of the settings file. Codes named in `gcode` that the dialect does not
 know are added to it.
+
+A dialect is refused when ncpath could not follow it: it has incremental
+addresses (`U` moving `X`), or a code whose axis words it says are not a move
+(`call`, `no-move`, `set-position`) is missing from the `gcode` setting that
+handles it: `subprogram_call` for a call; `dwell`, `data_setting` or
+`transforms` for no move; `transforms` for setting the position. The message
+names the code and the setting.
 
 ## `gcode`
 
@@ -76,7 +83,7 @@ Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
 | `machine_coordinates` | `G27 G28 G29 G30 G53` | moves outside the work system; the axes mentioned are lost |
 | `probe` | `G31` | probing; the axes mentioned are lost |
 | `transforms` | see below | coordinate transforms ncpath does not model |
-| `turning_axes` | `["U","W"]` | lathe-only axis letters: a program that moves one, or a turning dialect (default plane ZX) with one as an axis, is refused. Empty turns the check off, for a mill with such axes |
+| `turning_axes` | `["U","W"]` | lathe-only axis letters: a program that moves one, or a turning dialect (default plane ZX) with one as an axis, is refused. Empty turns the check off, for a mill with such axes. A dialect with incremental addresses (`U` for `X`) is refused either way |
 
 ### `gcode.transforms`
 

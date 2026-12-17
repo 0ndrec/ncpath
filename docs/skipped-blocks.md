@@ -60,7 +60,8 @@ move is skipped: the one that brings the axis back to a known place.
 - **Turning programs are refused**, not skipped: a block with a lathe axis
   word (`gcode.turning_axes`, `U` and `W` by default) outside a call, a dwell
   or data setting ends the run with exit code 1, and so does a turning dialect
-  (default plane ZX with these letters as axes). ncpath models milling
+  (default plane ZX with these letters as axes) or any dialect with incremental
+  addresses, such as `fanuc-turn` from nclex 0.7. ncpath models milling
   machines; a lathe program read as a mill program would give a path that
   looks right and is not.
 - **Blocks without movement** (every pose within `min_move`) are not output.

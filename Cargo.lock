@@ -297,9 +297,9 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 
 [[package]]
 name = "nclex"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8712666298e80a68721cd966caeab5eb16f5d573cd49de9381fa1a8a39dd4597"
+checksum = "6c9fe0d3262f4d65eebf06bbd12c2d0e0b6a57e2bc2e67e82cfcb0f7560e23a1"
 dependencies = [
  "libm",
  "serde",

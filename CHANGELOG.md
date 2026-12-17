@@ -4,6 +4,36 @@ All notable changes, including every change of the output and settings
 formats. ncpath is at an experimental stage: until 1.0, minor versions may
 change the formats (see [docs/output-format.md](docs/output-format.md)).
 
+## Unreleased
+
+Output format version 2 is unchanged: the same fields and values, two of
+which are now `null` where they were wrong.
+
+### Fixed
+
+- Under constant surface speed (`G96`) the `S` word is a surface speed, not
+  revolutions: a feed per revolution (`G95`) was multiplied by it, so the
+  feed per minute and the time were wrong without a word. `modal.speed`,
+  `feed` and the time are now `null` there.
+- A spindle speed limit (`G92 S` on a mill, `G50 S` on a lathe) was shown as
+  the spindle speed in `modal.speed`. nclex 0.7 keeps it apart.
+
+### Changed
+
+- nclex 0.7 (feature `state`, formerly `sim`). Dialect revisions:
+  `fanuc-mill`, `fanuc-turn`, `haas-mill` and `siemens-iso` 5,
+  `generic-iso` 6; a dialect file must name them in `base_revision`.
+- A dialect with incremental addresses (`U` moving `X`, as in `fanuc-turn`
+  now) is refused, even with `gcode.turning_axes` empty: ncpath reads
+  positions only from axis words, so such moves would be lost.
+- A dialect whose codes have axis words that are not a move (`call`,
+  `no-move`, `set-position` in nclex 0.7) is refused unless the `gcode`
+  settings handle each such code: as a call, a dwell, data setting or a
+  transform. The built-in mill dialects pass with the default settings.
+- A feed mode or spindle state that a newer nclex might add is reported:
+  an unknown feed mode gives `feed: null`, an unknown spindle state ends the
+  run with exit code 1 instead of a guessed value.
+
 ## 0.2.0 (2026-12-14)
 
 Output format version 2 and new settings: consumers that match exhaustively
