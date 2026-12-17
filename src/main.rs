@@ -6,51 +6,15 @@
 //! `-o` file is written to a temporary file next to it and renamed only after
 //! a successful write, so a truncated file under the target name never exists.
 //!
-//! Modules:
-//!
-//! | module       | what it does                                              |
-//! |--------------|-----------------------------------------------------------|
-//! | `settings`   | every parameter: machine, syntax, thresholds (from JSON)  |
-//! | `gcode`      | program codes and letters as settings (Fanuc by default)  |
-//! | `dialect`    | the nclex dialect built from the settings                 |
-//! | `kinematics` | machine kinematics trait; table-table                     |
-//! | `geom`       | vectors, matrices, frames                                 |
-//! | `path`       | G-code -> blocks of poses, and skipped blocks with reasons |
-//! | `arc`        | G2/G3 arcs                                                |
-//! | `rapid`      | G0 as a dogleg along machine axes                         |
-//! | `analysis`   | limits, pole, jumps, dither, time, speeds                 |
-//! | `json`       | document, NDJSON and JSON Schema                          |
-//!
-//! Reliability over completeness: a block that cannot be built exactly is not
-//! built; it goes to `skipped` with a reason.
+//! The pipeline is the `ncpath` library (`src/lib.rs`); this is the command
+//! line around it.
 
-#![cfg_attr(test, allow(clippy::field_reassign_with_default))]
-
-mod analysis;
-mod arc;
-mod diagnostics;
-mod dialect;
-mod gcode;
-mod geom;
-mod json;
-mod kinematics;
-mod path;
-mod rapid;
-mod settings;
-mod subprogram;
-mod words;
-
-use analysis::analyze;
-use dialect::dialect;
-use json::{Parts, SchemaKind, schema};
-use path::{Toolpath, toolpath, turning_word};
-use settings::{DialectSource, Settings};
+use ncpath::Error;
+use ncpath::json::{Parts, SchemaKind, schema};
+use ncpath::settings::{DialectSource, Settings};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-
-/// An error in the settings, the program or the output.
-type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const HELP: &str = "\
 ncpath - tool path and metadata from G-code, as JSON
@@ -169,23 +133,6 @@ fn load_settings(path: Option<&str>) -> Result<Settings, String> {
     Ok(settings)
 }
 
-/// The tool path of `program`; a turning program on a milling machine is an
-/// error, not a path built with milling kinematics.
-fn build(program: &nclex::program::Program, settings: &Settings) -> Result<Toolpath, Error> {
-    if settings.machine.lathe().is_none()
-        && let Some((line, letter, block)) = turning_word(program, &settings.gcode)
-    {
-        return Err(format!(
-            "line {} ({block:?}): {letter} is a lathe axis (gcode.turning_axes): this looks like \
-             a turning program, and the machine is a mill; for a lathe, set machine.type to \
-             \"Lathe\"",
-            line + 1
-        )
-        .into());
-    }
-    Ok(toolpath(program, settings)?)
-}
-
 fn run(a: &Args, out: &mut dyn Write) -> Result<(), Error> {
     if let Some(kind) = a.print_schema {
         serde_json::to_writer_pretty(&mut *out, &schema(kind))?;
@@ -207,19 +154,11 @@ fn run(a: &Args, out: &mut dyn Write) -> Result<(), Error> {
         }
         Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
     };
-    let program = nclex::program::Program::new(src, dialect(&settings)?)?;
-    let tp = build(&program, &settings)?;
-    let analysis = analyze(&tp, &settings);
-    let diagnostics =
-        diagnostics::diagnostics(&program, &settings.diagnostics, settings.x_diameter());
-    let parts = Parts {
-        program: &program,
-        toolpath: &tp,
-        analysis: &analysis,
-        diagnostics: &diagnostics,
-        settings: &settings,
-        digits: a.digits,
-    };
+    ncpath::with_parts(&src, &settings, a.digits, |parts| write(parts, a, out))?
+}
+
+/// The document or the NDJSON stream of `parts`, as the options say.
+fn write(parts: &Parts, a: &Args, out: &mut dyn Write) -> Result<(), Error> {
     if a.ndjson {
         parts.write_ndjson(&mut *out)?;
     } else {
@@ -298,53 +237,5 @@ fn main() -> ExitCode {
             eprintln!("ncpath: {e}\n\n{HELP}");
             ExitCode::from(2)
         }
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod testutil {
-    use crate::dialect::dialect;
-    use crate::geom::{V3, dist};
-    use crate::json::{Document, Parts};
-    use crate::path::{Segment, Toolpath, toolpath};
-    use crate::settings::Settings;
-    use crate::{Error, analysis::analyze};
-    use nclex::program::Program;
-
-    pub fn close(a: V3, b: V3) -> bool {
-        dist(a, b) < 1e-9
-    }
-
-    pub fn run(src: &str) -> Vec<Segment> {
-        run_with(src, &Settings::default()).segments
-    }
-
-    pub fn run_with(src: &str, settings: &Settings) -> Toolpath {
-        settings.validate().unwrap();
-        let program = Program::new(src, dialect(settings).unwrap()).unwrap();
-        toolpath(&program, settings).unwrap()
-    }
-
-    /// Everything at once, like the CLI without writing: for output tests.
-    pub fn process(
-        source: &str,
-        settings: &Settings,
-        digits: Option<u32>,
-    ) -> Result<Document, Error> {
-        settings.validate()?;
-        let program = Program::new(source, dialect(settings)?)?;
-        let tp = crate::build(&program, settings)?;
-        let analysis = analyze(&tp, settings);
-        let diagnostics =
-            crate::diagnostics::diagnostics(&program, &settings.diagnostics, settings.x_diameter());
-        Ok(Parts {
-            program: &program,
-            toolpath: &tp,
-            analysis: &analysis,
-            diagnostics: &diagnostics,
-            settings,
-            digits,
-        }
-        .document())
     }
 }

@@ -65,6 +65,15 @@ pub enum Units {
     Inch,
 }
 
+impl Units {
+    fn of(state: &State) -> Self {
+        match state.units() {
+            modal::Units::Millimetre => Units::Mm,
+            modal::Units::Inch => Units::Inch,
+        }
+    }
+}
+
 /// Cutter radius compensation. The path does not apply it: with `Left` and
 /// `Right` the pose tips are the programmed contour, not the cutter centre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -117,10 +126,7 @@ impl Modal {
     fn of(state: &State, wcs: &str, shift: Shift) -> Result<Self, String> {
         Ok(Self {
             shift: shift.iter().any(|&s| s != Some(0.0)).then_some(shift),
-            units: match state.units() {
-                modal::Units::Millimetre => Units::Mm,
-                modal::Units::Inch => Units::Inch,
-            },
+            units: Units::of(state),
             wcs: wcs.to_string(),
             tool: state.tool(),
             length_offset: state.length_offset(),
@@ -217,7 +223,7 @@ pub enum SkipReason {
     Subprogram { code: String, why: NotExpanded },
     /// The work coordinate shift along these axes is unknown: `code` set it
     /// by an incremental address (`G50 U10.`), which controls read
-    /// differently.
+    /// differently, or in other units than the path's.
     UnknownShift { code: String, axes: Vec<char> },
     /// A coordinate transform the builder does not track is active
     /// (`G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`), or a shift (`G52`,
@@ -236,6 +242,11 @@ pub enum SkipReason {
     /// address (`X` and `U`): controls differ in which they take. The axis
     /// position is unknown after it.
     AbsoluteAndIncremental { axes: Vec<char> },
+    /// A move in other units than the path's: the program changed units
+    /// (`G20` after `G21`) after its first move or shift. Positions,
+    /// shifts and the settings are in the units of the first; ncpath does
+    /// not convert. The axes it moves are unknown after it.
+    UnitsChanged { units: Units },
     /// A move of axes the machine model does not have: axes of the dialect
     /// that are neither linear nor the machine's rotary axes, such as `A` on a
     /// B/C table. The block is not built; the other axes in it end where it
@@ -384,6 +395,11 @@ struct Tracker {
     /// The contour blocks of a cycle being skipped (lathe): the sequence
     /// number of the last one, and the cycle's code.
     contour: Option<(f64, String)>,
+    /// The units of the path: those of the first move or shift. `None`
+    /// before it.
+    units: Option<Units>,
+    /// The units the feed was last given in.
+    feed_units: Option<Units>,
 }
 
 /// The program letters of the axes [X, Y, Z, tilt, rotary] and how their
@@ -479,13 +495,14 @@ enum Outcome {
     Fail(String),
 }
 
-/// Builds the path. The settings must pass [`Settings::validate`]. Subprogram
-/// calls are expanded first ([`expand`]): the build walks the expanded lines,
-/// and every line in the result is a line of `program`.
+/// Builds the path. The settings must pass [`Settings::validate`].
+/// Subprogram calls are expanded first (`subprogram::expand`): the build
+/// walks the expanded lines, and every line in the result is a line of
+/// `program`.
 ///
 /// # Errors
 ///
-/// A state this build cannot name (see [`Modal::of`]), with its line.
+/// A state this build cannot name (see `Modal::of`), with its line.
 pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, String> {
     let m: &dyn Kinematics = &settings.machine;
     let g = &settings.gcode;
@@ -589,6 +606,7 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         numbers,
         motion_codes,
         new_system: None,
+        feed_letter: program.dialect().address(nclex::dialect::WordRole::Feed),
         t: Tracker {
             tcp: Tcp::Off,
             frame: None,
@@ -603,6 +621,8 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             shift_by: Default::default(),
             threading: None,
             contour: None,
+            units: None,
+            feed_units: None,
         },
     };
     let mut out = Toolpath {
@@ -668,6 +688,8 @@ struct Builder<'a> {
     /// The code and axes of a preset of this block that began a system of
     /// its own.
     new_system: Option<(String, Vec<char>)>,
+    /// The dialect's feed address.
+    feed_letter: Option<char>,
     t: Tracker,
 }
 
@@ -741,6 +763,12 @@ impl Builder<'_> {
     ) -> Outcome {
         let m = self.m;
         let g = self.g;
+        let units = Units::of(state);
+        if let Some(f) = self.feed_letter
+            && w.get(f).is_some()
+        {
+            self.t.feed_units = Some(units);
+        }
 
         // Turning cycles first: their words are parameters, and their codes
         // (G92 on a lathe) may be in the lists for a mill.
@@ -770,7 +798,7 @@ impl Builder<'_> {
         }
 
         // Work coordinate shifts.
-        if self.shifts(w) {
+        if self.shifts(w, units) {
             return Outcome::Nothing;
         }
 
@@ -881,6 +909,28 @@ impl Builder<'_> {
         let absolute = state.distance() == Distance::Absolute;
         // Positions are in the work system: an absolute word is shifted.
         let shift: [Option<f64>; 5] = std::array::from_fn(|k| self.t.shift(k));
+
+        // The path keeps the units of its first move: a move in others is
+        // not converted, and its axes are lost.
+        let moving = state.moves()
+            || matches!(state.motion(), Some(Motion::Cycle(_)))
+            || self.t.threading.is_some()
+            || (self.lathe && w.any(&g.turning.threading).is_some());
+        let mentioned = self.mentioned(w);
+        let foreign_word = self
+            .foreign
+            .iter()
+            .any(|(a, inc)| w.get(*a).is_some() || inc.is_some_and(|i| w.get(i).is_some()));
+        if moving && (!mentioned.is_empty() || foreign_word) {
+            match self.t.units {
+                None => self.t.units = Some(units),
+                Some(u) if u != units => {
+                    self.t.forget(mentioned);
+                    return Outcome::Skip(SkipReason::UnitsChanged { units });
+                }
+                Some(_) => {}
+            }
+        }
 
         // Threading on a lathe, modal until another motion code.
         if self.lathe {
@@ -1061,6 +1111,8 @@ impl Builder<'_> {
         };
         let feed = match state.motion() {
             Some(Motion::Rapid) => None,
+            // Given in other units: not converted.
+            _ if self.t.feed_units.is_some_and(|f| f != units) => None,
             _ => match state.feed_mode() {
                 FeedMode::PerMinute => state.feed().map(|f| f.to_f64()),
                 FeedMode::PerRevolution => {
@@ -1286,7 +1338,7 @@ impl Builder<'_> {
     /// threading cycle there, taken before. A value given by an incremental
     /// address (`G50 U10.`) makes the shift of its axis unknown: controls
     /// differ in what it means.
-    fn shifts(&mut self, w: &Words) -> bool {
+    fn shifts(&mut self, w: &Words, units: Units) -> bool {
         let sh = &self.g.shifts;
         let preset_codes = if self.lathe {
             &self.g.turning.preset
@@ -1300,6 +1352,25 @@ impl Builder<'_> {
             (None, None) => None,
             _ => Some(None),
         });
+        // A shift is in the units of the path; one given in others (or the
+        // path's first, which fixes them) is not converted: unknown.
+        if let Some(code) = w.any(&sh.local).or_else(|| w.any(preset_codes))
+            && named.iter().any(Option::is_some)
+        {
+            match self.t.units {
+                None => self.t.units = Some(units),
+                Some(u) if u != units => {
+                    let code = code.to_string();
+                    for (k, v) in named.iter().enumerate() {
+                        if v.is_some() {
+                            self.t.reshift(k, None, None, &code);
+                        }
+                    }
+                    return true;
+                }
+                Some(_) => {}
+            }
+        }
         if let Some(code) = w.any(&sh.local) {
             // Each axis named gets the value as its shift, in G91 too; the
             // others keep theirs.
@@ -1422,6 +1493,70 @@ mod tests {
 
     fn lines(segs: &[Segment]) -> Vec<usize> {
         segs.iter().map(|s| s.line).collect()
+    }
+
+    #[test]
+    fn an_inch_program_stays_in_inches() {
+        // Positions, arcs, feed and the arc tolerance are in the program's
+        // units: nothing is converted.
+        let src = "G20G90G94G17\nG0X0Y0Z1.B0C0\nG1X1.F10.\nG3X2.Y1.I0J1.\nM30\n";
+        let mut s = Settings::default();
+        s.initial.position = [Some(0.0), Some(0.0), Some(1.0), Some(0.0), Some(0.0)];
+        let tp = run_with(src, &s);
+        assert_eq!(tp.skipped, []);
+        assert!(tp.segments.iter().all(|g| g.modal.units == Units::Inch));
+        // The G0 to where the tool already is moves nothing: not output.
+        assert_eq!(tp.segments[0].feed, Some(10.0));
+        let arc = &tp.segments[1];
+        assert!(close(arc.tips().last().unwrap(), [2.0, 1.0, 1.0]));
+        for p in arc.tips() {
+            // About (1, 1) with radius 1 inch, chords within tol = 0.01 inch.
+            assert!(((p[0] - 1.0).hypot(p[1] - 1.0) - 1.0).abs() < 1e-9);
+        }
+        let n = arc.tips().count();
+        let step = std::f64::consts::FRAC_PI_2 / (n - 1) as f64;
+        assert!(1.0 - (step / 2.0).cos() <= s.tol);
+        assert!(
+            1.0 - (2.0 * step / 2.0).cos() > s.tol,
+            "not more chords than needed"
+        );
+    }
+
+    #[test]
+    fn a_change_of_units_after_the_first_move_is_not_converted() {
+        let src = "G21G90G17\nG0X0Y0Z25.4B0C0\nG1X25.4F254.\nG20\nG1X2.F10.\nG91G1X1.\n\
+                   G21\nG90G1X0\nG1X10.Y5.\nG20F1.\nG21\nG1X20.\nG20\nG52X1.\nG21\n\
+                   G1X5.\nM30\n";
+        let inch = SkipReason::UnitsChanged { units: Units::Inch };
+        assert_eq!(
+            reasons(src),
+            [
+                (1, unknown("XYZBC")),
+                (4, inch.clone()),
+                (5, inch),
+                // Back in millimetres X is lost: where the inch moves went
+                // is not converted.
+                (7, unknown("X")),
+                // A shift given in inches is unknown in millimetres.
+                (
+                    15,
+                    SkipReason::UnknownShift {
+                        code: "G52".into(),
+                        axes: vec!['X']
+                    }
+                ),
+            ]
+        );
+        let segs = run(src);
+        // A feed given in inches is not a feed in millimetres.
+        let feeds: Vec<_> = segs.iter().map(|g| (g.line, g.feed)).collect();
+        assert_eq!(feeds, [(2, Some(254.0)), (8, None), (11, None)]);
+        // Units before the first move are free: an inch program may begin
+        // in millimetres.
+        assert_eq!(
+            reasons("G21\nG20G90\nG0X0Y0Z1.B0C0\nG1X1.F10.\nM30\n").len(),
+            1
+        );
     }
 
     #[test]

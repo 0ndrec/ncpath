@@ -2290,7 +2290,7 @@
           ]
         },
         {
-          "description": "The work coordinate shift along these axes is unknown: `code` set it\nby an incremental address (`G50 U10.`), which controls read\ndifferently.",
+          "description": "The work coordinate shift along these axes is unknown: `code` set it\nby an incremental address (`G50 U10.`), which controls read\ndifferently, or in other units than the path's.",
           "type": "object",
           "properties": {
             "axes": {
@@ -2411,6 +2411,23 @@
           "required": [
             "reason",
             "axes"
+          ]
+        },
+        {
+          "description": "A move in other units than the path's: the program changed units\n(`G20` after `G21`) after its first move or shift. Positions,\nshifts and the settings are in the units of the first; ncpath does\nnot convert. The axes it moves are unknown after it.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "UnitsChanged"
+            },
+            "units": {
+              "$ref": "#/$defs/Units"
+            }
+          },
+          "required": [
+            "reason",
+            "units"
           ]
         },
         {

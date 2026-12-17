@@ -1,0 +1,33 @@
+[package]
+name = "ncpath-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+ncpath = { path = ".." }
+serde_json = "1"
+jsonschema = { version = "0.65", default-features = false }
+
+# Not a member of a workspace of the crate above.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "program"
+path = "fuzz_targets/program.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "settings"
+path = "fuzz_targets/settings.rs"
+test = false
+doc = false
+bench = false
