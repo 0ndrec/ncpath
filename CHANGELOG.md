@@ -69,6 +69,9 @@ Output format version 3: consumers that match exhaustively must be updated.
 - Demo: the *Fixture* example (`G52`, nested `M98` with `L`, `G92`), colour by
   subprogram call and by work shift, and the call lines and shift in the HUD.
   The legend sits under the HUD lines and no longer covers them.
+- The demo is published on GitHub Pages, https://0ndrec.github.io/ncpath/,
+  from `main`, with the `.wasm` of the same commit, after checking its
+  output against the native binary for every example.
 - Demo: an **Open** button (and Ctrl+O) for your own files, so phones can
   open them too: a program, settings, ncpath output, or a program with its
   settings at once. A file that is not UTF-8 is refused, as on the command

@@ -52,7 +52,10 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
 - **Releases** (done). Tagged releases build Windows, Linux (x86_64, aarch64, static
   musl) and WASI binaries with checksums; a changelog that lists every format
   change.
-- **Demo on GitHub Pages**, built by CI from the release `.wasm`.
+- **Demo on GitHub Pages** (done): https://0ndrec.github.io/ncpath/, published
+  from `main` by `.github/workflows/pages.yml` with the `.wasm` built from the
+  same commit, once the pre-built JSON matches the native binary and the
+  browser's WASI host gives the same output for every example.
 - **Inch programs** (done): G20 output stays in inches end to end; ncpath
   converts no units, and a program that changes units after its first move
   is reported, not drawn in mixed units.

@@ -73,7 +73,9 @@ Only JSON goes to stdout; errors go to stderr. Exit codes: 0 done, 1 error,
 [`demo/`](demo) is a three.js page that runs the WASI build in the browser:
 edit G-code, run it, play the tool along the path, watch the table tilt and
 turn under a fixed spindle or a lathe insert follow the profile, inspect
-findings and skipped blocks.
+findings and skipped blocks, open your own programs. It is online at
+**https://0ndrec.github.io/ncpath/**, published from `main`; to run it
+locally:
 
 ```sh
 ./demo/build.sh            # or: pwsh demo/build.ps1

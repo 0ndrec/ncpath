@@ -8,6 +8,14 @@ calls the same binary as the command line, through a minimal WASI host in
 
 ## Run
 
+Online: **https://0ndrec.github.io/ncpath/**. Every push to `main` publishes
+it (`.github/workflows/pages.yml`): the workflow builds `ncpath.wasm` from
+that commit, checks that `data/` is what the native binary prints and that
+`wasi.js` gives the same output for every example, and publishes the page
+and the files it loads, nothing else.
+
+Locally:
+
 ```sh
 ./demo/build.sh                     # or: pwsh demo/build.ps1
 python3 -m http.server -d demo      # from the repository root; any static file server works
