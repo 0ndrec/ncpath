@@ -8,7 +8,7 @@ when its geometry is exact or its limits are reported as skipped blocks.
 Each milestone has a goal, the work, and exit criteria. Versions are targets,
 not dates.
 
-## Where we are: 0.2, with 0.3 nearly done (experimental)
+## Where we are: 0.3 (experimental)
 
 - Command-line pipeline tool for Windows, Linux and WASI; one JSON document or
   NDJSON; JSON Schemas checked by tests.
@@ -27,7 +27,8 @@ not dates.
   cutting time; a preset that begins a system of its own and a tool missing
   from a lathe's table are reported.
 - Property tests of arcs and rapids and fuzzing of the whole pipeline.
-- Browser demo running the WASI build with three.js, mills and lathes.
+- Browser demo running the WASI build with three.js, mills and lathes,
+  online at https://0ndrec.github.io/ncpath/; it opens your own files.
 - No silent losses known: moves of axes the machine lacks, a change of units,
   the program end and the blocks after it are reported, and turning programs
   are refused on a milling machine.
@@ -76,6 +77,11 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
 
 Exit criteria: corpus of at least 20 real programs passing; 24 h of fuzzing
 without a finding; release artifacts produced by CI only.
+
+0.3.0 was released on 2026-12-18 with two of them still open. The 24 h run
+had found a crash (a block with both `M98` and `M97`), fixed in 0.3.0; the
+24 h run on the fixed code had just begun. The reference corpus is not built
+yet. Both go on as 0.3.x work; a finding is fixed in a patch release.
 
 ## 0.4: Fewer gaps
 
