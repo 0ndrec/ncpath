@@ -109,7 +109,7 @@ choice to you.
 | `repeat_word` | `"L"` | the word with the repeat count; `null` for none |
 | `packed_repeat` | `"refuse"` | how a `call` number of more than four digits is read. `"split"`: the last four digits are the program, the ones before the repeat count (`P30100`: `O0100` three times; Fanuc). `"whole"`: the number is the program (`O30100`; Haas). `"refuse"`: whole, unless the last four digits name a program of the file too; then the call is not expanded (`Ambiguous`) |
 | `max_depth` | `10` | calls inside one another; a deeper one is not expanded. A limit of ncpath, not of a control |
-| `max_lines` | `5000000` | lines read from called bodies, each repetition counted. A call that would go over it, with the calls inside it, is not expanded at all: a few levels of `L99` would make billions of lines |
+| `max_lines` | `1000000` | lines read from called bodies, each repetition counted. A call that would go over it, with the calls inside it, is not expanded at all: a few levels of `L99` would make billions of lines. Each line read can become a segment, and a million segments take about 1.5 GB of memory (see [Memory](#memory)) |
 
 A call is expanded only when it can be followed exactly. Otherwise it is skipped
 as before, with all positions lost, and the skipped block says why (`why`, see
@@ -182,6 +182,22 @@ Validation rejects letters used twice (an axis letter as an arc word, a rotary
 axis letter that clashes with X Y Z), reserved addresses (`G M N O F S T H`),
 Euler axes other than X Y Z, negative code numbers and transforms without a
 `set` code.
+
+## Numbers
+
+Every number in the settings is 0, or between 1e-9 and 1e9 in magnitude; a
+settings file with another is refused, and the error names the field.
+Program numbers have at most 18 digits (nclex), so with these bounds every
+length, time and speed ncpath computes is a finite number.
+
+## Memory
+
+ncpath builds the whole path before it writes it, NDJSON too: about 1.5 KB
+of memory for each segment, more for a segment with many poses, and the
+output is about a third of that. A program of a million moves needs about
+1.5 GB; the browser demo, a 32-bit WebAssembly program, has at most 4 GB.
+A program that expands to more than `gcode.subprograms.max_lines` lines is
+not expanded (see [`gcode.subprograms`](#gcodesubprograms)).
 
 ## Units
 

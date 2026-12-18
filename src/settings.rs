@@ -181,6 +181,43 @@ impl Default for Checks {
     }
 }
 
+/// Every number in the settings is 0 or at least this large in magnitude.
+/// With [`MAX_MAGNITUDE`] and nclex's limit of 18 digits on program numbers,
+/// every length, time and speed computed stays finite.
+pub const MIN_MAGNITUDE: f64 = 1e-9;
+/// Every number in the settings is at most this large in magnitude.
+pub const MAX_MAGNITUDE: f64 = 1e9;
+
+/// Finds a number outside [`MIN_MAGNITUDE`]..=[`MAX_MAGNITUDE`] (other than
+/// 0), and names where it is.
+fn out_of_range(v: &serde_json::Value, path: &str) -> Option<String> {
+    use serde_json::Value;
+    match v {
+        Value::Number(n) => {
+            let x = n.as_f64()?.abs();
+            (x != 0.0 && !(MIN_MAGNITUDE..=MAX_MAGNITUDE).contains(&x)).then(|| {
+                format!(
+                    "{path}: {n} is out of range: numbers in the settings are 0 or \
+                     between {MIN_MAGNITUDE:e} and {MAX_MAGNITUDE:e} in magnitude"
+                )
+            })
+        }
+        Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .find_map(|(k, x)| out_of_range(x, &format!("{path}[{k}]"))),
+        Value::Object(o) => o.iter().find_map(|(k, x)| {
+            let path = if path.is_empty() {
+                k.clone()
+            } else {
+                format!("{path}.{k}")
+            };
+            out_of_range(x, &path)
+        }),
+        _ => None,
+    }
+}
+
 impl Settings {
     /// Checks that building with these settings gives a meaningful result.
     /// The error names the field.
@@ -272,6 +309,12 @@ impl Settings {
         non_negative("checks.tool_length", c.tool_length)?;
         non_negative("checks.limit_tolerance", c.limit_tolerance)?;
         self.diagnostics.validate()?;
+        // Last, so that the checks above name what is wrong first. A number
+        // that is not finite serializes as null and was refused above.
+        let value = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        if let Some(e) = out_of_range(&value, "") {
+            return Err(e);
+        }
         Ok(())
     }
 }
@@ -291,6 +334,30 @@ mod tests {
         assert_eq!(s.checks.pole_zone, 5.0);
         assert_eq!(s.machine, Machine::default());
         s.validate().unwrap();
+    }
+
+    #[test]
+    fn numbers_are_bounded() {
+        let check = |json: &str| {
+            serde_json::from_str::<Settings>(json)
+                .unwrap()
+                .validate()
+                .err()
+        };
+        // Found by fuzzing: a start this far away made the lengths infinite.
+        let e = check(r#"{"initial":{"position":[7e287,0,100,0,0]}}"#).unwrap();
+        assert!(e.starts_with("initial.position[0]: "), "{e}");
+        let e = check(r#"{"rapid":{"type":"Dogleg","rates":[1e-300,1,1,1,1]}}"#).unwrap();
+        assert!(e.starts_with("rapid.rates[0]: "), "{e}");
+        let e = check(
+            r#"{"machine":{"type":"Lathe","tools":[{"offset":1,"tip":3,"nose_radius":2e9}]}}"#,
+        )
+        .unwrap();
+        assert!(e.starts_with("machine.tools[0].nose_radius: "), "{e}");
+        assert_eq!(
+            check(r#"{"initial":{"position":[1e9,-1e9,0,1e-9,0]}}"#),
+            None
+        );
     }
 
     #[test]

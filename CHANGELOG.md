@@ -80,6 +80,11 @@ Output format version 3: consumers that match exhaustively must be updated.
   move or shift: a move in others is skipped with the new reason
   `UnitsChanged` and loses its axes, a shift given in others is unknown, a
   feed given in others is `null`. See [Units](docs/settings.md#units).
+- Settings with a number far out of scale (a start position of 1e287, a
+  rapid rate of 1e-300) were accepted and made lengths or times infinite,
+  written as `null` where the format promises a number. Found by fuzzing.
+  Every number in the settings is now 0 or between 1e-9 and 1e9 in
+  magnitude; see [Numbers](docs/settings.md#numbers).
 - Under constant surface speed (`G96`) the `S` word is a surface speed, not
   revolutions: a feed per revolution (`G95`) was multiplied by it, so the
   feed per minute and the time were wrong without a word. `modal.speed`,
@@ -89,6 +94,9 @@ Output format version 3: consumers that match exhaustively must be updated.
 
 ### Changed
 
+- `gcode.subprograms.max_lines` defaults to 1000000 (was 5000000): a short
+  program that expanded to five million lines needed about 7 GB of memory.
+  See [Memory](docs/settings.md#memory).
 - nclex 0.7 (feature `state`, formerly `sim`). Dialect revisions:
   `fanuc-mill`, `fanuc-turn`, `haas-mill` and `siemens-iso` 5,
   `generic-iso` 6; a dialect file must name them in `base_revision`.

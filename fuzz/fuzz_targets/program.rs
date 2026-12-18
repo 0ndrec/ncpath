@@ -53,6 +53,9 @@ fuzz_target!(|input: Input| {
     settings.angle_step = [0.1, 1.0, 10.0][usize::from(input.angle_step % 3)];
     // Small limits too, so that the TooManyPoses path runs.
     settings.max_poses_per_segment = usize::from(input.max_poses % 1000) + 2;
+    // Expansion is bounded so that a run fits in libFuzzer's memory limit
+    // with the schema checks; TooManyLines still runs.
+    settings.gcode.subprograms.max_lines = 20_000;
     if input.start_known {
         settings.initial.position = [Some(10.0), Some(-5.0), Some(50.0), Some(0.0), Some(0.0)];
     }

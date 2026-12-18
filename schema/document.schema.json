@@ -783,7 +783,7 @@
               "M97"
             ],
             "max_depth": 10,
-            "max_lines": 5000000,
+            "max_lines": 1000000,
             "number_word": "P",
             "packed_repeat": "refuse",
             "repeat_word": "L",
@@ -1803,7 +1803,7 @@
                 "M97"
               ],
               "max_depth": 10,
-              "max_lines": 5000000,
+              "max_lines": 1000000,
               "number_word": "P",
               "packed_repeat": "refuse",
               "repeat_word": "L",
@@ -2545,7 +2545,7 @@
           "description": "Largest number of lines read from called bodies, each repetition\ncounted. A call that would go over it, with the calls inside it, is not\nexpanded at all (`TooManyLines`). A limit of ncpath: a few levels of\n`L99` make billions of lines.",
           "type": "integer",
           "format": "uint",
-          "default": 5000000,
+          "default": 1000000,
           "minimum": 0
         },
         "number_word": {

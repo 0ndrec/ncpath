@@ -293,7 +293,7 @@ impl Default for SubprogramCodes {
             repeat_word: Some('L'),
             packed_repeat: PackedRepeat::Refuse,
             max_depth: 10,
-            max_lines: 5_000_000,
+            max_lines: 1_000_000,
         }
     }
 }
