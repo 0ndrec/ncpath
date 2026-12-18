@@ -14,4 +14,5 @@ foreach ($p in Get-ChildItem demo/programs/*.nc) {
     & ./target/release/ncpath.exe -s $settings $p.FullName -o "demo/data/$($p.BaseName).json"
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
-Write-Host 'demo ready: serve the demo directory, for example: python -m http.server -d demo'
+# The path in full: `-d demo` serves nothing when run from another directory.
+Write-Host "demo ready: serve the demo directory, for example: python -m http.server -d `"$(Resolve-Path demo)`""

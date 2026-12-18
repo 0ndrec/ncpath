@@ -10,7 +10,7 @@ calls the same binary as the command line, through a minimal WASI host in
 
 ```sh
 ./demo/build.sh                     # or: pwsh demo/build.ps1
-python3 -m http.server -d demo      # any static file server works
+python3 -m http.server -d demo      # from the repository root; any static file server works
 # open http://localhost:8000
 ```
 

@@ -77,7 +77,7 @@ findings and skipped blocks.
 
 ```sh
 ./demo/build.sh            # or: pwsh demo/build.ps1
-python3 -m http.server -d demo
+python3 -m http.server -d demo   # from the repository root
 ```
 
 ## Documentation

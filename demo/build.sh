@@ -13,4 +13,5 @@ for p in demo/programs/*.nc; do
   [ -f "$settings" ] || settings=demo/settings.json
   ./target/release/ncpath -s "$settings" "$p" -o "demo/data/$name.json"
 done
-echo "demo ready: serve the demo directory, for example: python3 -m http.server -d demo"
+# The path in full: `-d demo` serves nothing when run from another directory.
+echo "demo ready: serve the demo directory, for example: python3 -m http.server -d '$(pwd)/demo'"
