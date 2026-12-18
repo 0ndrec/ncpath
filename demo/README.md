@@ -67,7 +67,10 @@ access the first time.
   program and its settings together to run one for a lathe. The names show
   in the example list and the panel headers; picking an example goes back to
   the example's own settings. Text must be UTF-8, as on the command line: a
-  file the command line would refuse is refused here too.
+  file the command line would refuse is refused here too. A UTF-8 byte order
+  mark at the start of a file (Notepad writes one) is removed and the status
+  line says so; the command line, for now, still warns about it as an
+  unexpected character.
 - A light CAD look: grey panels and a graduated grey viewport, rapids red,
   cuts blue, arcs purple. On a phone the viewport is on top with its controls
   under it and the panel below (beside it when the phone is held sideways).

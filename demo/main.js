@@ -932,14 +932,21 @@ ui.program.addEventListener('change', () => loadExample(ui.program.value));
 // output shown as is; any other JSON file is settings, and the program runs
 // again with them. Text must be UTF-8, as the command line reads it: a file
 // it would refuse is refused here too, not shown with its bytes replaced.
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); // keep a BOM: the CLI sees it too
+// A UTF-8 byte order mark at the start (Notepad writes one) is removed and
+// the status line says so; the command line still warns about it.
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); // we strip the BOM ourselves, to say so
+const BOM = '\uFEFF';
 
+/** The text of a file and whether a leading BOM was removed from it. */
 async function readText(file) {
+  let text;
   try {
-    return utf8.decode(await file.arrayBuffer());
+    text = utf8.decode(await file.arrayBuffer());
   } catch {
     throw new Error('not UTF-8 text (ncpath reads UTF-8, as on the command line)');
   }
+  const bom = text.startsWith(BOM);
+  return { text: bom ? text.slice(BOM.length) : text, bom };
 }
 
 /** Shows the name of an opened program in the example list. */
@@ -967,7 +974,7 @@ async function openFiles(list) {
   const read = [];
   for (const file of files) {
     try {
-      read.push({ file, text: await readText(file) });
+      read.push({ file, ...(await readText(file)) });
     } catch (err) {
       setStatus(`${file.name}: ${err.message}`, true);
       return;
@@ -1002,6 +1009,8 @@ async function openFiles(list) {
     nameProgram(program.file.name);
   }
   if (program || settings) await run();
+  const boms = read.filter((r) => r.bom).map((r) => r.file.name);
+  if (boms.length) ui.status.textContent += `\n${boms.join(', ')}: UTF-8 byte order mark at the start removed.`;
 }
 
 ui.open.addEventListener('click', () => ui.file.click());

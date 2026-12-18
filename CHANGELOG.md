@@ -72,7 +72,9 @@ Output format version 3: consumers that match exhaustively must be updated.
 - Demo: an **Open** button (and Ctrl+O) for your own files, so phones can
   open them too: a program, settings, ncpath output, or a program with its
   settings at once. A file that is not UTF-8 is refused, as on the command
-  line, rather than shown with its bytes replaced.
+  line, rather than shown with its bytes replaced. A UTF-8 byte order mark
+  at the start (Notepad writes one) is removed, and the status line says so;
+  the command line still warns about it as an unexpected character.
 - A call that is not expanded says why: `Subprogram` skips have `why`
   (`NotFound`, `MacroStatements`, `Recursive`, `TooManyLines` and the rest).
 
