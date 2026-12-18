@@ -41,7 +41,9 @@ pub enum NotExpanded {
     BlockSkip,
     /// No program or block with this number in the file.
     NotFound,
-    /// More than one program, or block in the program, with this number.
+    /// More than one program, or block in the program, with this number; or
+    /// a block with both a call and a local call (`M98` and `M97`), which
+    /// does not say which it is.
     Ambiguous,
     /// The called body has no return before the next program, a program
     /// delimiter, a program end or the end of the file.
@@ -350,6 +352,9 @@ impl<'p> Emitter<'p, '_> {
         if w.any(&sp.call).is_none() && !local {
             return Err(NotExpanded::NotExpandable);
         }
+        if local && w.any(&sp.call).is_some() {
+            return Err(NotExpanded::Ambiguous);
+        }
         if line.facts().is_skipped() {
             return Err(NotExpanded::BlockSkip);
         }
@@ -593,6 +598,10 @@ mod tests {
             ("M98P2\nM30\nO2\nM99\nO2\nM99\n", NotExpanded::Ambiguous),
             ("G65P2A1.\nM30\nO2\nM99\n", NotExpanded::NotExpandable),
             ("M97P5\nM30\nN5\nM99\nN5\nM99\n", NotExpanded::Ambiguous),
+            // Both calls in one block. The block N100 on line 0 once made the
+            // program's start line `start - 1` underflow (found by fuzzing).
+            ("N100M98M97P100\nG0X1.\nM99\n", NotExpanded::Ambiguous),
+            ("M98M97P5\nM30\nO5\nN5\nM99\n", NotExpanded::Ambiguous),
         ];
         for (src, why) in cases {
             let (_, roles, _, _) = expand_src(src);

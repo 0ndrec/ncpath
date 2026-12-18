@@ -83,6 +83,9 @@ Output format version 3: consumers that match exhaustively must be updated.
 
 ### Fixed
 
+- A block with both a call and a local call (`M98` and `M97`) whose `N`
+  block is the first line of the file crashed ncpath. Such a block is now
+  not expanded, as `Ambiguous`, whatever its target (found by fuzzing).
 - A program that changed units after its first move (`G20` after `G21`)
   kept its positions in the old units and drew moves that do not exist,
   with feeds in the wrong units. The path now keeps the units of its first

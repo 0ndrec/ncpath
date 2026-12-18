@@ -1458,7 +1458,7 @@
           "const": "NotFound"
         },
         {
-          "description": "More than one program, or block in the program, with this number.",
+          "description": "More than one program, or block in the program, with this number; or\na block with both a call and a local call (`M98` and `M97`), which\ndoes not say which it is.",
           "type": "string",
           "const": "Ambiguous"
         },

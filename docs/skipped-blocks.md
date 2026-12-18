@@ -65,7 +65,7 @@ skipped as `Subprogram` and `why` says what stopped it:
 | `AxisWords` | has axis words too | |
 | `BlockSkip` | or the return of the body has a block-skip mark (`/`): the operator's switch decides | |
 | `NotFound` | names a program or block the file does not have | put the subprogram in the same file |
-| `Ambiguous` | names a program or block that is in the file twice, or a packed number (see `packed_repeat`) | |
+| `Ambiguous` | names a program or block that is in the file twice, or a packed number (see `packed_repeat`), or has both a call and a local call (`M98` and `M97`), so it does not say which it is | |
 | `NoReturn` | runs a body without a return before the next program, a `%`, a program end or the end of the file | |
 | `ReturnJump` | runs a body that returns with a jump (`M99 P`) | |
 | `MacroStatements` | runs a body with macro statements (`#1=…`, `IF`, `GOTO`, `WHILE`) | ncpath does not run them |
