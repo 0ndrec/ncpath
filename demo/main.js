@@ -28,8 +28,8 @@ const TOOL_RADIUS = 1.5;
 
 const $ = (id) => document.getElementById(id);
 const ui = {
-  program: $('program'), run: $('run'), status: $('status'),
-  gcode: $('gcode'), settings: $('settings'),
+  program: $('program'), run: $('run'), status: $('status'), open: $('open'), file: $('file'),
+  gcode: $('gcode'), settings: $('settings'), gcodeName: $('gcode-name'), settingsName: $('settings-name'),
   summary: $('summary'), findings: $('findings'), skipped: $('skipped'),
   findingsCount: $('findings-count'), skippedCount: $('skipped-count'),
   diagnostics: $('diagnostics'), diagnosticsCount: $('diagnostics-count'),
@@ -806,6 +806,11 @@ ui.frames.addEventListener('change', () => {
   if (o) o.visible = ui.frames.checked && coords() === 'tip';
 });
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'o' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    ui.file.click();
+    return;
+  }
   if (e.target.tagName === 'TEXTAREA') {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) run();
     return;
@@ -880,7 +885,7 @@ async function loadWasm() {
 
 async function run() {
   if (!wasm) {
-    setStatus('ncpath.wasm is not here, so programs cannot be run in the browser.\nBuild it: demo/build.sh or demo/build.ps1. Showing the pre-built example instead.', true);
+    setStatus('ncpath.wasm is not here, so programs cannot be run in the browser; the view still shows the last output.\nBuild it: demo/build.sh or demo/build.ps1.', true);
     return;
   }
   const settings = ui.settings.value.trim();
@@ -893,7 +898,8 @@ async function run() {
       setStatus(`ncpath exited with ${r.code}:\n${r.stderr.trim()}`, true);
       return;
     }
-    show(JSON.parse(r.stdout), `ncpath.wasm: ${ms} ms, ${(r.stdout.length / 1024).toFixed(0)} KiB of JSON`);
+    const from = [ui.gcodeName.textContent, ui.settingsName.textContent].filter(Boolean).join(' with ');
+    show(JSON.parse(r.stdout), `${from ? `${from}: ` : ''}ncpath.wasm: ${ms} ms, ${(r.stdout.length / 1024).toFixed(0)} KiB of JSON`);
   } catch (e) {
     setStatus(`error: ${e.message}`, true);
   }
@@ -908,6 +914,8 @@ async function loadExample(name) {
   ]);
   ui.gcode.value = gcode;
   ui.settings.value = settings;
+  ui.program.querySelector('option[data-file]')?.remove();
+  ui.gcodeName.textContent = ui.settingsName.textContent = '';
   if (wasm) {
     await run();
   } else {
@@ -919,7 +927,89 @@ async function loadExample(name) {
 ui.run.addEventListener('click', run);
 ui.program.addEventListener('change', () => loadExample(ui.program.value));
 
-// Drag and drop: a program runs, a JSON or NDJSON document is shown as is.
+// Opening files, with the Open button or by dropping them on the page.
+// A program runs; a JSON file with "format": "ncpath" or an NDJSON file is
+// output shown as is; any other JSON file is settings, and the program runs
+// again with them. Text must be UTF-8, as the command line reads it: a file
+// it would refuse is refused here too, not shown with its bytes replaced.
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); // keep a BOM: the CLI sees it too
+
+async function readText(file) {
+  try {
+    return utf8.decode(await file.arrayBuffer());
+  } catch {
+    throw new Error('not UTF-8 text (ncpath reads UTF-8, as on the command line)');
+  }
+}
+
+/** Shows the name of an opened program in the example list. */
+function nameProgram(name) {
+  let o = ui.program.querySelector('option[data-file]');
+  if (!o) {
+    o = document.createElement('option');
+    o.dataset.file = '';
+    o.value = '';
+    ui.program.prepend(o);
+  }
+  o.textContent = `File: ${name}`;
+  ui.program.value = '';
+}
+
+async function openFiles(list) {
+  const files = [...list];
+  if (!files.length) return;
+  const programs = files.filter((f) => !/\.(nd)?json$/i.test(f.name));
+  if (programs.length > 1) {
+    setStatus(`Open one program at a time (got ${programs.map((f) => f.name).join(', ')}).`, true);
+    return;
+  }
+  // Read everything first: one bad file changes nothing.
+  const read = [];
+  for (const file of files) {
+    try {
+      read.push({ file, text: await readText(file) });
+    } catch (err) {
+      setStatus(`${file.name}: ${err.message}`, true);
+      return;
+    }
+  }
+  let program = null;
+  let settings = null;
+  for (const { file, text } of read) {
+    try {
+      if (/\.ndjson$/i.test(file.name)) {
+        show(fromNdjson(text), `${file.name} (NDJSON)`);
+        nameProgram(file.name);
+      } else if (/\.json$/i.test(file.name)) {
+        const value = JSON.parse(text);
+        if (value?.format === 'ncpath') {
+          show(value, file.name);
+          nameProgram(file.name);
+        } else settings = { file, text };
+      } else program = { file, text };
+    } catch (err) {
+      setStatus(`${file.name}: ${err.message}`, true);
+      return;
+    }
+  }
+  if (settings) {
+    ui.settings.value = settings.text;
+    ui.settingsName.textContent = settings.file.name;
+  }
+  if (program) {
+    ui.gcode.value = program.text;
+    ui.gcodeName.textContent = program.file.name;
+    nameProgram(program.file.name);
+  }
+  if (program || settings) await run();
+}
+
+ui.open.addEventListener('click', () => ui.file.click());
+ui.file.addEventListener('change', async () => {
+  await openFiles(ui.file.files);
+  ui.file.value = ''; // the same file can be opened again
+});
+
 let depth = 0;
 window.addEventListener('dragenter', (e) => {
   e.preventDefault();
@@ -930,23 +1020,11 @@ window.addEventListener('dragleave', () => {
   if (--depth === 0) document.body.classList.remove('dragging');
 });
 window.addEventListener('dragover', (e) => e.preventDefault());
-window.addEventListener('drop', async (e) => {
+window.addEventListener('drop', (e) => {
   e.preventDefault();
   depth = 0;
   document.body.classList.remove('dragging');
-  const file = e.dataTransfer.files[0];
-  if (!file) return;
-  const text = await file.text();
-  try {
-    if (/\.ndjson$/i.test(file.name)) show(fromNdjson(text), `${file.name} (NDJSON)`);
-    else if (/\.json$/i.test(file.name)) show(JSON.parse(text), file.name);
-    else {
-      ui.gcode.value = text;
-      await run();
-    }
-  } catch (err) {
-    setStatus(`${file.name}: ${err.message}`, true);
-  }
+  openFiles(e.dataTransfer.files);
 });
 
 await loadWasm();

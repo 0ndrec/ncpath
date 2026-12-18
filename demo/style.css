@@ -222,7 +222,7 @@ footer { margin-top: 16px; color: var(--dim); font-size: 12px; }
 #play { width: 34px; }
 
 body.dragging #view::after {
-  content: "Drop .nc, .json or .ndjson";
+  content: "Drop a program, settings or ncpath output";
   position: absolute;
   inset: 0;
   display: grid;

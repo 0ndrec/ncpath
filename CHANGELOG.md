@@ -69,6 +69,10 @@ Output format version 3: consumers that match exhaustively must be updated.
 - Demo: the *Fixture* example (`G52`, nested `M98` with `L`, `G92`), colour by
   subprogram call and by work shift, and the call lines and shift in the HUD.
   The legend sits under the HUD lines and no longer covers them.
+- Demo: an **Open** button (and Ctrl+O) for your own files, so phones can
+  open them too: a program, settings, ncpath output, or a program with its
+  settings at once. A file that is not UTF-8 is refused, as on the command
+  line, rather than shown with its bytes replaced.
 - A call that is not expanded says why: `Subprogram` skips have `why`
   (`NotFound`, `MacroStatements`, `Recursive`, `TooManyLines` and the rest).
 

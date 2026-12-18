@@ -30,18 +30,20 @@
           <option value="fixture">Fixture: G52, M98 subprograms, G92</option>
           <option value="shaft" data-settings>Shaft: two-axis lathe, G71, G92 thread</option>
         </select>
+        <button id="open" title="Open a program, settings or ncpath output (Ctrl+O)">Open</button>
         <button id="run" title="Run ncpath (Ctrl+Enter)">Run</button>
+        <input id="file" type="file" multiple hidden>
       </div>
       <div id="status" class="status"></div>
     </section>
 
     <details open>
-      <summary>G-code</summary>
+      <summary>G-code <span id="gcode-name" class="count"></span></summary>
       <textarea id="gcode" spellcheck="false" wrap="off"></textarea>
     </details>
 
     <details>
-      <summary>Settings (JSON, passed with <code>-s</code>)</summary>
+      <summary>Settings (JSON, passed with <code>-s</code>) <span id="settings-name" class="count"></span></summary>
       <textarea id="settings" spellcheck="false" wrap="off"></textarea>
     </details>
 
@@ -66,7 +68,9 @@
     </details>
 
     <footer>
-      Drop a <code>.nc</code> program or an ncpath <code>.json</code> / <code>.ndjson</code> file anywhere.
+      <b>Open</b> or drop files anywhere: a program (any text file), settings
+      (<code>.json</code>) or ncpath output (<code>.json</code> / <code>.ndjson</code>).
+      Several at once: a program with its settings.
     </footer>
   </aside>
 

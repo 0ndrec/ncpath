@@ -60,8 +60,14 @@ access the first time.
 - Click a diagnostic, a finding or a skipped block to jump to that place in the
   program. The summary counts the subprogram calls expanded and nclex's
   diagnostics by severity.
-- Drop a `.nc` file to run it, or an ncpath `.json` / `.ndjson` file to view
-  output produced elsewhere.
+- **Open** (Ctrl+O) or drop your own files: a program (any text file, `.nc`,
+  `.tap`, `.mpf`…) runs; a `.json` file with `"format": "ncpath"` or an
+  `.ndjson` file is output produced elsewhere and is shown as is; any other
+  `.json` file is settings, and the program runs again with them. Open a
+  program and its settings together to run one for a lathe. The names show
+  in the example list and the panel headers; picking an example goes back to
+  the example's own settings. Text must be UTF-8, as on the command line: a
+  file the command line would refuse is refused here too.
 - A light CAD look: grey panels and a graduated grey viewport, rapids red,
   cuts blue, arcs purple. On a phone the viewport is on top with its controls
   under it and the panel below (beside it when the phone is held sideways).
