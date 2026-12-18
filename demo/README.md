@@ -62,6 +62,9 @@ access the first time.
   diagnostics by severity.
 - Drop a `.nc` file to run it, or an ncpath `.json` / `.ndjson` file to view
   output produced elsewhere.
+- A light CAD look: grey panels and a graduated grey viewport, rapids red,
+  cuts blue, arcs purple. On a phone the viewport is on top with its controls
+  under it and the panel below (beside it when the phone is held sideways).
 
 ## Files
 

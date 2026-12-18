@@ -79,19 +79,19 @@
     <div id="controls">
       <button id="play" title="Play / pause (Space)">&#9654;</button>
       <input id="scrub" type="range" min="0" max="0" value="0" title="Pose">
-      <label title="Poses per second">speed <input id="speed" type="range" min="1" max="400" value="60"></label>
+      <label title="Poses per second"><span class="wide">speed </span><input id="speed" type="range" min="1" max="400" value="60"></label>
       <select id="color" title="Colour by">
-        <option value="kind">colour: kind</option>
-        <option value="mode">colour: mode</option>
-        <option value="call">colour: subprogram call</option>
-        <option value="shift">colour: work shift</option>
+        <option value="kind" data-short="by kind">colour: kind</option>
+        <option value="mode" data-short="by mode">colour: mode</option>
+        <option value="call" data-short="by call">colour: subprogram call</option>
+        <option value="shift" data-short="by shift">colour: work shift</option>
       </select>
       <select id="space" title="Coordinates">
-        <option value="tip">part coordinates</option>
-        <option value="machine">machine coordinates</option>
-        <option value="table">table motion (machine)</option>
+        <option value="tip" data-short="part">part coordinates</option>
+        <option value="machine" data-short="machine">machine coordinates</option>
+        <option value="table" data-short="table">table motion (machine)</option>
       </select>
-      <label><input id="axes" type="checkbox" checked> tool axis</label>
+      <label title="Tool axis"><input id="axes" type="checkbox" checked> <span class="wide">tool </span>axis</label>
       <label><input id="frames" type="checkbox" checked> planes</label>
     </div>
   </main>

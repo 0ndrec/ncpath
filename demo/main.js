@@ -3,9 +3,10 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { runWasi, WASI_DIR } from './wasi.js';
 
+// Colours for a grey viewport (as in CAM systems: rapids red, cuts blue).
 const COLORS = {
-  kind: { Rapid: 0xf59e0b, Linear: 0x38bdf8, Arc: 0xa78bfa },
-  mode: { Plain: 0x94a3b8, Tilted: 0x34d399, Tcp: 0xf472b6 },
+  kind: { Rapid: 0xd11a1a, Linear: 0x0b4fd0, Arc: 0x9c1aa8 },
+  mode: { Plain: 0x3f4a56, Tilted: 0x087a3a, Tcp: 0xc2185b },
 };
 // What a segment is coloured by. `call` and `shift` take their colours from
 // the values in the document, in the order they first appear.
@@ -16,7 +17,7 @@ const COLOR_BY = {
   call: (s) => (s.calls ? `called at line ${s.calls[s.calls.length - 1] + 1}` : 'main program'),
   shift: (s) => (s.modal?.shift ? `shift ${s.modal.shift.slice(0, 3).map((v) => (v == null ? '?' : fmt(v, 1))).join(' ')}${s.modal.shift.slice(3).some((v) => v !== 0) ? ' (rotary too)' : ''}` : 'no shift'),
 };
-const HUES = [0x38bdf8, 0xa78bfa, 0x34d399, 0xf472b6, 0xf59e0b, 0xf87171, 0x2dd4bf, 0xfacc15];
+const HUES = [0x0b4fd0, 0x9c1aa8, 0x087a3a, 0xc85a00, 0x00777a, 0x5b3fb5, 0xa31515, 0x6b6200];
 const NONE = { call: 'main program', shift: 'no shift' };
 const LEGEND_MAX = 8;
 // Tool and axis whisker sizes are fractions of the path size.
@@ -35,17 +36,18 @@ const ui = {
   hudLine: $('hud-line'), hudState: $('hud-state'), legend: $('legend'),
   play: $('play'), scrub: $('scrub'), speed: $('speed'),
   color: $('color'), space: $('space'), axes: $('axes'), frames: $('frames'),
-  view: $('view'),
+  view: $('view'), controls: $('controls'),
 };
 
 // ---------------------------------------------------------------- scene
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+// Transparent: the viewport's grey gradient is the page's (style.css).
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setClearColor(0x000000, 0);
 renderer.setPixelRatio(window.devicePixelRatio);
 ui.view.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0f1115);
 
 const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100000);
 camera.up.set(0, 0, 1); // machine convention: Z up
@@ -68,7 +70,7 @@ scene.add(sun);
 const world = new THREE.Group(); // everything built from a document
 scene.add(world);
 
-const grid = new THREE.GridHelper(400, 40, 0x334155, 0x1e293b);
+const grid = new THREE.GridHelper(400, 40, 0x5b636e, 0x9ea6ae);
 grid.rotation.x = Math.PI / 2; // GridHelper lies in XZ; the machine table is XY
 scene.add(grid);
 scene.add(new THREE.AxesHelper(20));
@@ -178,13 +180,31 @@ function tipOffset(n) {
 }
 
 function resize() {
-  const { clientWidth: w, clientHeight: h } = ui.view;
+  // On a narrow screen the controls sit under the picture, not on it.
+  const below = getComputedStyle(ui.controls).position === 'static' ? ui.controls.offsetHeight : 0;
+  const { clientWidth: w } = ui.view;
+  const h = Math.max(1, ui.view.clientHeight - below);
   renderer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
+// The panel can change size without the window (mobile address bar, layout).
+const resized = new ResizeObserver(resize);
+resized.observe(ui.view);
+resized.observe(ui.controls);
 resize();
+
+// On a narrow screen the viewport's choices have short names, to fit.
+const narrow = window.matchMedia('(max-width: 800px), (max-height: 500px)'); // as in style.css
+function nameOptions() {
+  for (const o of document.querySelectorAll('option[data-short]')) {
+    o.dataset.long ??= o.textContent;
+    o.textContent = narrow.matches ? o.dataset.short : o.dataset.long;
+  }
+}
+narrow.addEventListener('change', nameOptions);
+nameOptions();
 
 // ---------------------------------------------------------------- state
 
@@ -336,9 +356,9 @@ function buildTable(machine) {
     const pad = Math.max(size.x, size.y) * 0.08 + 2;
     const top = Math.max(0, stockBox.max.z);
     const geom = new THREE.BoxGeometry(size.x + pad * 2, size.y + pad * 2, top - tableTop);
-    const stock = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.12, depthWrite: false }));
+    const stock = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: 0xf1f3f5, transparent: true, opacity: 0.22, depthWrite: false }));
     stock.position.set((stockBox.min.x + stockBox.max.x) / 2, (stockBox.min.y + stockBox.max.y) / 2, (top + tableTop) / 2);
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom), new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.35 }));
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom), new THREE.LineBasicMaterial({ color: 0x3d4550, transparent: true, opacity: 0.35 }));
     edges.position.copy(stock.position);
     rotary.add(stock, edges);
   }
@@ -455,7 +475,7 @@ function buildScene() {
   if (axisLines.length) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(axisLines, 3));
-    const whiskers = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.55 }));
+    const whiskers = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x00777a, transparent: true, opacity: 0.6 }));
     whiskers.name = 'axes';
     whiskers.visible = ui.axes.checked;
     parent.add(whiskers);
@@ -482,7 +502,7 @@ function buildScene() {
     helper.applyMatrix4(m);
     const plane = new THREE.Mesh(
       new THREE.PlaneGeometry(scale * 0.25, scale * 0.25),
-      new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.08, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({ color: 0x087a3a, transparent: true, opacity: 0.12, side: THREE.DoubleSide }),
     );
     plane.applyMatrix4(m);
     frames.add(helper, plane);
@@ -517,15 +537,15 @@ function latheParts(positions) {
     new THREE.Vector3(0, 0, box.min.z - scale * 0.05),
     new THREE.Vector3(0, 0, box.max.z + scale * 0.05),
   ]);
-  const line = new THREE.Line(centre, new THREE.LineDashedMaterial({ color: 0x64748b, dashSize: scale * 0.02, gapSize: scale * 0.01 }));
+  const line = new THREE.Line(centre, new THREE.LineDashedMaterial({ color: 0x2f3740, dashSize: scale * 0.02, gapSize: scale * 0.01 }));
   line.computeLineDistances();
   const mirrored = new THREE.BufferGeometry();
   mirrored.setAttribute('position', new THREE.Float32BufferAttribute(positions.map((v, i) => (i % 3 === 0 ? -v : v)), 3));
-  g.add(line, new THREE.LineSegments(mirrored, new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.35 })));
+  g.add(line, new THREE.LineSegments(mirrored, new THREE.LineBasicMaterial({ color: 0x2f3740, transparent: true, opacity: 0.35 })));
   if (rMax > 0 && zMax > zMin) {
     const stock = new THREE.Mesh(
       new THREE.CylinderGeometry(rMax, rMax, zMax - zMin, 48, 1, true),
-      new THREE.MeshStandardMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide }),
+      new THREE.MeshStandardMaterial({ color: 0xf1f3f5, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide }),
     );
     stock.rotation.x = Math.PI / 2; // the cylinder's axis is Y; the spindle's is Z
     stock.position.z = (zMin + zMax) / 2;
@@ -553,7 +573,9 @@ function fitCamera() {
   const dir = table
     ? table.view.clone().normalize()
     : lathe() ? new THREE.Vector3(0.2, 1, 0.1) : new THREE.Vector3(0.6, -0.9, 0.7);
-  camera.position.copy(centre).add(dir.multiplyScalar(size * (table ? 1.1 : lathe() ? 1.3 : 1)));
+  // A frame narrower than tall (a phone) needs more distance to fit across.
+  const across = Math.max(1, 1 / camera.aspect);
+  camera.position.copy(centre).add(dir.multiplyScalar(size * (table ? 1.1 : lathe() ? 1.9 : 1) * across));
   camera.near = size / 1000;
   camera.far = size * 100;
   camera.updateProjectionMatrix();
@@ -567,7 +589,7 @@ function currentPalette() {
   let n = 0;
   for (const s of doc?.segments ?? []) {
     const k = COLOR_BY[by](s);
-    if (!(k in palette)) palette[k] = k === NONE[by] ? 0x64748b : HUES[n++ % HUES.length];
+    if (!(k in palette)) palette[k] = k === NONE[by] ? 0x5b636e : HUES[n++ % HUES.length];
   }
   return palette;
 }
