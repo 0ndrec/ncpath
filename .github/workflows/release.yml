@@ -100,7 +100,8 @@ jobs:
       - run: cargo build --release --locked
       - name: WASI output equals native output
         run: |
-          curl -sSf https://wasmtime.dev/install.sh | bash
+          # A pinned version: "latest" asks the GitHub API, whose rate limit once broke a release.
+          curl -sSf https://wasmtime.dev/install.sh | bash -s -- --version v51.0.2
           ./target/release/ncpath tests/data/sample.nc > native.json
           ~/.wasmtime/bin/wasmtime run target/wasm32-wasip1/release/ncpath.wasm - < tests/data/sample.nc > wasi.json
           cmp native.json wasi.json

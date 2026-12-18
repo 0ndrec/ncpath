@@ -37,7 +37,8 @@ jobs:
           targets: wasm32-wasip1
       - run: cargo build --release --target wasm32-wasip1
       - name: Install wasmtime
-        run: curl -sSf https://wasmtime.dev/install.sh | bash
+        # A pinned version: "latest" asks the GitHub API, whose rate limit once broke a release.
+        run: curl -sSf https://wasmtime.dev/install.sh | bash -s -- --version v51.0.2
       - name: WASI output equals native output
         run: |
           cargo build --release
