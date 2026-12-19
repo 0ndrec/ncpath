@@ -82,9 +82,16 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
   - Windows, Linux (x86_64, aarch64, static musl) and WASI binaries, the demo
     archive and `SHA256SUMS`, built by CI only;
   - the wasmtime that checks the WASI build is pinned to a version, so that a
-    release does not depend on what "latest" is that day; the Rust toolchain
-    of release builds is still the current stable (open: pin it, and move it
-    on deliberately);
+    release does not depend on what "latest" is that day;
+  - Rust (planned): move to Rust 1.100, the toolchain ncpath is developed
+    with. Today CI and releases build with whatever stable is current, and
+    the declared minimum (`rust-version` 1.88) is tested nowhere. The move:
+    - a `rust-toolchain.toml` pinning 1.100 for CI, releases, Pages and local
+      builds, with the `wasm32-wasip1` target;
+    - `rust-version` raised to 1.100, so that the version declared is the
+      version tested;
+    - later moves are deliberate: one commit that changes the pin, with the
+      full checks and the fuzz targets run on it;
   - a changelog that lists every format change.
 - **Demo on GitHub Pages** (done):
   - https://0ndrec.github.io/ncpath/, published from `main` by
