@@ -4,9 +4,17 @@ Everything that depends on the machine or the control lives in the settings;
 nothing is hard-coded. Settings are a JSON file passed with `-s`:
 
 - missing fields take their defaults, so a file can be as small as `{}`;
+- objects merge with the defaults field by field, lists replace them whole
+  (`"program_end": ["M30"]` leaves `M30` the only program end);
+- `machine` and `rapid` are chosen by their `type`, and the defaults belong
+  to the default type only: a `TableTable` machine needs `tilt`, `rotary`,
+  `tilt_range` and `travel`, a `Dogleg` rapid needs `rates`;
 - an unknown field is an error (a typo never passes silently);
 - the whole file is validated before the program is read; the error names the
   field, for example `gcode: arc_radius: 'X' is an axis letter`.
+
+[Examples](../examples/settings/README.md), each tested, show one setting
+at a time and what it changes in the output.
 
 `ncpath --print-settings` prints the complete effective settings;
 [`schema/settings.schema.json`](../schema/settings.schema.json) describes every
@@ -328,23 +336,11 @@ run: they measure the chord with X as a radius. ncpath's own radius check
 
 See [Output format](output-format.md#diagnostics) for what they mean.
 
-## Example: a Haas with A/C trunnion
+## Examples
 
-```json
-{
-  "dialect": { "builtin": "haas-mill" },
-  "gcode": { "tcp": { "angles": ["G234"], "vector": [], "cancel": ["G49"], "vector_words": ["I", "J", "K"] } },
-  "machine": {
-    "type": "TableTable",
-    "tilt":   { "letter": "A", "dir": [1, 0, 0], "centre": [0, 0, 0] },
-    "rotary": { "letter": "C", "dir": [0, 0, 1], "centre": [0, 0, 0] },
-    "tilt_range": [-120, 30],
-    "travel": [[-300, 300], [-200, 200], [-400, 0]]
-  },
-  "initial": { "position": [0, 0, 0, 0, 0] }
-}
-```
-
-The axis directions, centres and limits here are placeholders: take them from
-the machine documentation. A wrong direction gives a path that looks plausible
-and is wrong.
+[`examples/settings`](../examples/settings/README.md) has a file for each
+common case, with a program to run it on: a known start position, dogleg
+rapids, speed and travel checks, finer arcs, a Haas with an A/C trunnion,
+machine M codes through a dialect file, Fanuc's `M98 P30100`, a lathe with
+its tool table, an inch program and a quieter lint. A test runs every one
+and checks the effect its page describes.

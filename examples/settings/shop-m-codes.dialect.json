@@ -1,0 +1,12 @@
+{
+  "format": 2,
+  "name": "shop",
+  "base": "fanuc-mill",
+  "base_revision": 5,
+  "add": {
+    "M": {
+      "10": { "description": "Machine code: rotary axis clamp" },
+      "11": { "description": "Machine code: rotary axis unclamp" }
+    }
+  }
+}

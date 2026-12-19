@@ -89,6 +89,7 @@ python3 -m http.server -d demo   # from the repository root
 - [Usage](docs/usage.md): options, exit codes, pipelines, WASI
 - [Output format](docs/output-format.md): document, NDJSON, every field
 - [Settings](docs/settings.md): dialect, G-code syntax, machine, thresholds
+- [Settings examples](examples/settings/README.md): one setting at a time, each tested
 - [Skipped blocks](docs/skipped-blocks.md): position tracking and every reason
 - [Kinematics](docs/kinematics.md): conventions, table-table, adding machines
 - [Architecture](docs/architecture.md): modules and tests

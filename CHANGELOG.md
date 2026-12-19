@@ -14,6 +14,12 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   `M98 L3`, a skipped `G81`, an inch program and a two-axis lathe. Each
   segment's end, each arc's centre, radius and direction, lengths and times
   are checked, and every pose against its circle.
+- Settings examples (`examples/settings/`): a known start position, dogleg
+  rapids, speed and travel checks, finer arcs, a Haas A/C trunnion, machine
+  M codes through a dialect file, Fanuc's `M98 P30100`, a lathe, an inch
+  program and a quieter lint, each with a program to run it on and a page
+  on what it changes, and the rules of a settings file in one place. A test
+  checks every example's described effect.
 
 ### Changed
 
@@ -23,6 +29,9 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 ### Fixed
 
+- `docs/settings.md` now says that `machine` and `rapid` must be given whole
+  for their `type` (a `TableTable` needs `tilt`, `rotary`, `tilt_range` and
+  `travel`), and that lists replace the defaults rather than add to them.
 - A UTF-8 byte order mark at the start of the program, the settings or a
   dialect file (Notepad writes one) is ignored. The program gave a spurious
   `unexpected-char` warning on its first line, and the settings and dialect

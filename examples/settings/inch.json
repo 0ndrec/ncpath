@@ -1,0 +1,13 @@
+{
+  "tol": 0.0004,
+  "min_move": 0.00001,
+  "rapid": { "type": "Dogleg", "rates": [1400, 1400, 1400, 3000, 3000] },
+  "machine": {
+    "type": "TableTable",
+    "tilt":   { "letter": "B", "dir": [0, -1, 0], "centre": [0, 0, 1.9685] },
+    "rotary": { "letter": "C", "dir": [0, 0, -1], "centre": [0, 0, 0] },
+    "tilt_range": [-30, 110],
+    "travel": [[-13.7795, 10.8268], [-8.8583, 8.8583], [-15.748, 0]]
+  },
+  "checks": { "max_linear_speed": 400 }
+}

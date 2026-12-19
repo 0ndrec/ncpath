@@ -1,0 +1,3 @@
+{
+  "diagnostics": { "ignore": ["cutting-without-spindle"] }
+}
