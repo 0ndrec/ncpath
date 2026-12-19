@@ -1,0 +1,31 @@
+{
+  "about": "Positions under G91, a G52 local shift, a G92 preset and its G92.1 cancel, a body called three times by M98 L3 with a G91 step, and a G81 cycle that is skipped. Tips are in the work system: a shift adds to the programmed position (docs/settings.md, gcode.shifts). Every number is worked out by hand.",
+  "settings": "mill.settings.json",
+  "chord_tol": 0.0001,
+  "segments": [
+    { "line": 5, "kind": "Rapid", "end": [100, 50, 10], "length": 111.80339887498948, "why": "X0 Y0 under G52 X100 Y50; sqrt(100^2 + 50^2)" },
+    { "line": 6, "kind": "Linear", "end": [100, 50, 0], "length": 10, "feed": 200 },
+    { "line": 7, "kind": "Linear", "end": [110, 50, 0], "length": 10, "feed": 1000, "why": "G91 X10 moves by 10, shift or not" },
+    { "line": 8, "kind": "Linear", "end": [110, 55, 0], "length": 5, "feed": 1000 },
+    { "line": 10, "kind": "Rapid", "end": [0, 0, 0], "length": 122.98373876248843, "why": "G52 X0 Y0 cancelled the shift; sqrt(110^2 + 55^2)" },
+    { "line": 12, "kind": "Linear", "end": [10, 0, 0], "length": 10, "feed": 500, "why": "G92 X20 Y20 at (0, 0) shifts by -20: X30 Y20 is (10, 0)" },
+    { "line": 14, "kind": "Linear", "end": [10, 10, 0], "length": 10, "feed": 500, "why": "G92.1 X0 Y0 removed the preset: the tool at (10, 0) goes to X10 Y10" },
+    { "line": 23, "kind": "Linear", "end": [15, 10, 0], "length": 5, "feed": 250, "calls": [15] },
+    { "line": 23, "kind": "Linear", "end": [20, 10, 0], "length": 5, "feed": 250, "calls": [15] },
+    { "line": 23, "kind": "Linear", "end": [25, 10, 0], "length": 5, "feed": 250, "calls": [15] },
+    { "line": 16, "kind": "Rapid", "end": [25, 10, 10], "length": 10, "why": "the body's G90 holds after the return" },
+    { "line": 20, "kind": "Linear", "end": [60, 10, 10], "length": 10, "feed": 500 }
+  ],
+  "skipped": [
+    { "line": 3, "reason": "UnknownPosition", "why": "the first move" },
+    { "line": 17, "reason": "CannedCycle" },
+    { "line": 19, "reason": "UnknownPosition", "why": "Z after the cycle is unknown; the move that sets it again is skipped" }
+  ],
+  "summary": {
+    "cutting_length": 70,
+    "rapid_length": 244.7871376374779,
+    "cutting_time": 0.185,
+    "bounds": { "min": [0, 0, 0], "max": [110, 55, 10] },
+    "program_end": { "line": 21, "code": "M30", "blocks_after": 0 }
+  }
+}

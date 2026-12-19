@@ -1,0 +1,26 @@
+{
+  "about": "An inch program stays in inches: positions, lengths and feeds are not converted (docs/settings.md, Units).",
+  "settings": "mill.settings.json",
+  "units": "Inch",
+  "chord_tol": 0.0001,
+  "segments": [
+    { "line": 4, "kind": "Linear", "end": [0, 0, -0.1], "length": 0.6, "feed": 10 },
+    {
+      "line": 5, "kind": "Arc", "end": [1, 0, -0.1], "feed": 20,
+      "arc": { "plane": "XY", "centre": [0.5, 0, -0.1], "radius": 0.5, "via": [[0.5, 0.5, -0.1]] },
+      "length": 1.5707963267948966,
+      "why": "G2 semicircle from the left point: clockwise, over the top; pi*0.5"
+    },
+    { "line": 6, "kind": "Rapid", "end": [1, 0, 0.5], "length": 0.6 }
+  ],
+  "skipped": [
+    { "line": 3, "reason": "UnknownPosition", "why": "the first move" }
+  ],
+  "summary": {
+    "cutting_length": 2.1707963267948966,
+    "rapid_length": 0.6,
+    "cutting_time": 0.13853981633974483,
+    "bounds": { "min": [0, 0, -0.1], "max": [1, 0.5, 0.5] },
+    "program_end": { "line": 7, "code": "M30", "blocks_after": 0 }
+  }
+}

@@ -66,7 +66,13 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
     a control or a trusted simulator, and a note of where it came from;
   - kept as golden tests with a stated tolerance: a change in the output
     fails the test until the expected file is reviewed;
-  - each new feature and each fixed bug adds a case.
+  - each new feature and each fixed bug adds a case;
+  - meanwhile, two checks that need no real program: reference programs
+    with output worked out by hand (done: `tests/reference/`, mill, inch and
+    lathe), and the same programs through LinuxCNC's interpreter, an
+    independent implementation, on the subset the two dialects share
+    (planned). Neither replaces a control: they catch errors of geometry
+    and of reading, not where a given control differs.
 - **Fuzzing and property tests** (done; the 24 h run is open, see the exit
   criteria):
   - `cargo fuzz` targets for arbitrary program text and arbitrary settings:

@@ -48,6 +48,7 @@ targets run the same code. Data flows in one direction:
 | unit tests in each module | geometry, arcs, dogleg, kinematics properties, builder behaviour per G-code feature, settings validation |
 | `tests/cli.rs` | the binary as a pipeline: stdin, NDJSON, exit codes, invalid settings, atomic `-o` |
 | `tests/schema.rs` | committed schemas equal the generated ones; output validates |
+| `tests/reference.rs` | reference programs in `tests/reference/` against output worked out by hand in their `.expect.json`: every segment's end, arc centres, radii and direction, lengths within what the chords allow, feeds, times, skipped blocks, bounds |
 | `tests/demo.rs` | the demo's pre-built JSON is fresh |
 | `tests/properties.rs` | property tests (proptest) through the whole pipeline: arcs by centre and by R in every plane, helical too, and dogleg rapids. `PROPTEST_CASES` sets how many cases (256 by default) |
 | `fuzz/` | cargo-fuzz targets: arbitrary programs on six machine setups (`program`) and arbitrary settings on four programs (`settings`); a run must refuse or give a document and NDJSON that validate against the schemas and agree |

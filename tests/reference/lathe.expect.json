@@ -1,0 +1,37 @@
+{
+  "about": "A two-axis lathe: X is a diameter, the tip is [radius, 0, Z] (docs/output-format.md); arcs lie in ZX with G2 clockwise seen from +Y, where Z points right and X up; F0.2 per revolution at S1000 (G97) is 200 mm/min. Every number is worked out by hand.",
+  "settings": "lathe.settings.json",
+  "chord_tol": 0.0001,
+  "segments": [
+    { "line": 5, "kind": "Linear", "end": [25, 0, 0], "length": 5, "feed": 200 },
+    { "line": 6, "kind": "Linear", "end": [20, 0, 0], "length": 5, "feed": 200, "why": "X40 is a radius of 20" },
+    {
+      "line": 7, "kind": "Arc", "end": [25, 0, -5], "feed": 200,
+      "arc": { "plane": "ZX", "centre": [20, 0, -5], "radius": 5,
+               "via": [[23.535533905932738, 0, -1.4644660940672622]] },
+      "length": 7.853981633974483,
+      "why": "G3 R5 from (r20, z0) to (r25, z-5): of the two centres, (r20, z-5) gives the counter-clockwise quarter; it bulges out; pi*5/2"
+    },
+    { "line": 8, "kind": "Linear", "end": [25, 0, -20], "length": 15, "feed": 200 },
+    {
+      "line": 9, "kind": "Arc", "end": [35, 0, -30], "feed": 200,
+      "arc": { "plane": "ZX", "centre": [35, 0, -20], "radius": 10,
+               "via": [[27.928932188134524, 0, -27.071067811865476]] },
+      "length": 15.707963267948966,
+      "why": "G2 R10 from (r25, z-20) to (r35, z-30): the centre (r35, z-20) gives the clockwise quarter, a fillet; pi*10/2"
+    },
+    { "line": 10, "kind": "Linear", "end": [35, 0, -40], "length": 10, "feed": 200 },
+    { "line": 11, "kind": "Rapid", "end": [50, 0, -40], "length": 15 },
+    { "line": 12, "kind": "Rapid", "end": [50, 0, 5], "length": 45 }
+  ],
+  "skipped": [
+    { "line": 4, "reason": "UnknownPosition", "why": "the first move" }
+  ],
+  "summary": {
+    "cutting_length": 58.561944901923454,
+    "rapid_length": 60,
+    "cutting_time": 0.2928097245096173,
+    "bounds": { "min": [20, 0, -40], "max": [50, 0, 5] },
+    "program_end": { "line": 13, "code": "M30", "blocks_after": 0 }
+  }
+}

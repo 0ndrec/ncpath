@@ -6,6 +6,15 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 ## Unreleased
 
+### Added
+
+- Reference programs with output worked out by hand, not taken from ncpath
+  (`tests/reference/`, `tests/reference.rs`): lines, arcs in G17, G18 and
+  G19 by I/J/K and by R (both signs), a helix, G91, G52, G92 and G92.1,
+  `M98 L3`, a skipped `G81`, an inch program and a two-axis lathe. Each
+  segment's end, each arc's centre, radius and direction, lengths and times
+  are checked, and every pose against its circle.
+
 ### Changed
 
 - Built with Rust 1.100.1, pinned in `rust-toolchain.toml` for CI, releases,

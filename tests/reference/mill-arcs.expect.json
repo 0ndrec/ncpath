@@ -1,0 +1,65 @@
+{
+  "about": "Lines, a full circle by I/J, semicircle and major arc by R, a helix, and arcs in G18 and G19. Every number here is worked out by hand from the program, not taken from ncpath: lengths of lines from the coordinates, of arcs as radius times sweep, of the helix as the hypotenuse of the unrolled turn, times as length over feed.",
+  "settings": "mill.settings.json",
+  "chord_tol": 0.0001,
+  "segments": [
+    { "line": 4, "kind": "Linear", "end": [0, 0, -1], "length": 6, "feed": 100 },
+    { "line": 5, "kind": "Linear", "end": [20, 0, -1], "length": 20, "feed": 500 },
+    { "line": 6, "kind": "Linear", "end": [20, 10, -1], "length": 10, "feed": 500 },
+    { "line": 7, "kind": "Linear", "end": [0, 10, -1], "length": 20, "feed": 500 },
+    { "line": 8, "kind": "Linear", "end": [0, 0, -1], "length": 10, "feed": 500 },
+    { "line": 9, "kind": "Rapid", "end": [0, 0, 5], "length": 6 },
+    { "line": 10, "kind": "Rapid", "end": [30, 5, 5], "length": 30.4138126514911, "why": "sqrt(30^2 + 5^2)" },
+    { "line": 11, "kind": "Linear", "end": [30, 5, -1], "length": 6, "feed": 100 },
+    {
+      "line": 12, "kind": "Arc", "end": [30, 5, -1], "feed": 400,
+      "arc": { "plane": "XY", "centre": [35, 5, -1], "radius": 5,
+               "via": [[35, 10, -1], [40, 5, -1], [35, 0, -1]] },
+      "length": 31.41592653589793,
+      "why": "G2 full circle from the left point: clockwise seen from +Z, so over the top first; 2*pi*5"
+    },
+    {
+      "line": 13, "kind": "Arc", "end": [40, 5, -1], "feed": 400,
+      "arc": { "plane": "XY", "centre": [35, 5, -1], "radius": 5, "via": [[35, 0, -1]] },
+      "length": 15.707963267948966,
+      "why": "G3 R5 over a chord of 10: a semicircle, counter-clockwise, so under the centre; pi*5"
+    },
+    {
+      "line": 14, "kind": "Arc", "end": [46, 5, -1], "feed": 400,
+      "arc": { "plane": "XY", "centre": [43, 9, -1], "radius": 5, "via": [[38, 9, -1], [43, 14, -1]] },
+      "length": 24.98091544796509,
+      "why": "G2 R-5 over a chord of 6: the arc over 180 degrees, centre 4 above the chord; clockwise sweep 286.2602 degrees, 5 * 4.996183"
+    },
+    {
+      "line": 15, "kind": "Arc", "end": [46, 5, -3], "feed": 400,
+      "arc": { "plane": "XY", "centre": [43, 9, -1], "radius": 5,
+               "via": [[48, 9, -1.2951672353008665], [43, 14, -1.7951672353008665],
+                       [38, 9, -2.295167235300866], [43, 4, -2.795167235300866]] },
+      "length": 31.479524140446212,
+      "why": "G3 full turn about (43, 9) down 2: Z falls in proportion to the angle; sqrt((2*pi*5)^2 + 2^2)"
+    },
+    {
+      "line": 16, "kind": "Arc", "end": [56, 5, -3], "feed": 400,
+      "arc": { "plane": "ZX", "centre": [51, 5, -3], "radius": 5, "via": [[51, 5, -8]] },
+      "length": 15.707963267948966,
+      "why": "G18 G2: clockwise seen from +Y, where Z points right and X up; from the lowest X point clockwise goes to -Z first"
+    },
+    {
+      "line": 17, "kind": "Arc", "end": [56, 15, -3], "feed": 400,
+      "arc": { "plane": "YZ", "centre": [56, 10, -3], "radius": 5, "via": [[56, 10, 2]] },
+      "length": 15.707963267948966,
+      "why": "G19 G2: clockwise seen from +X, where Y points right and Z up; from the lowest Y point clockwise goes to +Z first"
+    },
+    { "line": 18, "kind": "Rapid", "end": [56, 15, 5], "length": 8 }
+  ],
+  "skipped": [
+    { "line": 3, "reason": "UnknownPosition", "why": "the first move: the start is unknown (initial.position not set)" }
+  ],
+  "summary": {
+    "cutting_length": 207.00025592815615,
+    "rapid_length": 44.4138126514911,
+    "cutting_time": 0.5775006398203903,
+    "bounds": { "min": [0, 0, -8], "max": [56, 15, 5] },
+    "program_end": { "line": 19, "code": "M30", "blocks_after": 0 }
+  }
+}

@@ -1,0 +1,1 @@
+{ "dialect": { "builtin": "fanuc-turn" }, "machine": { "type": "Lathe" }, "tol": 0.0001 }
