@@ -73,8 +73,7 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
     independent implementation, on the subset the two dialects share
     (planned). Neither replaces a control: they catch errors of geometry
     and of reading, not where a given control differs.
-- **Fuzzing and property tests** (done; the 24 h run is open, see the exit
-  criteria):
+- **Fuzzing and property tests** (done):
   - `cargo fuzz` targets for arbitrary program text and arbitrary settings:
     no panic, and the output always validates against the schema;
   - a short run of each target in CI on every push; long runs by hand
@@ -125,13 +124,15 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
 Exit criteria:
 
 - corpus of at least 20 real programs passing: **open**;
-- 24 h of fuzzing without a finding: **open**. The first run found a crash (a
-  block with both `M98` and `M97`), fixed in 0.3.0 with a regression test; a
-  run on the fixed code began on 2026-12-18;
+- 24 h of fuzzing without a finding: **met** on 2026-12-19. The first run
+  found a crash (a block with both `M98` and `M97`), fixed in 0.3.0 with a
+  regression test; the run on the fixed code (the code of 0.3.0) went 24 h,
+  2.6 million programs and 276 million settings files, without a finding;
 - release artifacts produced by CI only: **met**.
 
-0.3.0 was released on 2026-12-18 with the first two open. They go on as 0.3.x
-work, and a finding is fixed in a patch release. 0.4 depends on the corpus:
+0.3.0 was released on 2026-12-18 with the first two open; the fuzzing one
+was met the next day. The corpus goes on as 0.3.x work, and a finding of
+later fuzzing is fixed in a patch release. 0.4 depends on the corpus:
 its exit criteria are measured on it.
 
 ## 0.4: Fewer gaps
