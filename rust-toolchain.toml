@@ -1,0 +1,9 @@
+# The one Rust toolchain ncpath is built and tested with: CI, releases, the
+# Pages demo and local builds. Move it on deliberately, in one commit that
+# changes this pin and passes every check and the fuzz targets
+# (ROADMAP.md, Releases). Fuzzing alone uses nightly: `cargo +nightly fuzz`.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-wasip1"]
+profile = "minimal"

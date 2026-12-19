@@ -13,9 +13,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      - name: Rust (rust-toolchain.toml)
+        shell: bash
+        run: sh .github/scripts/rust.sh
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -32,9 +32,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-wasip1
+      - name: Rust (rust-toolchain.toml)
+        shell: bash
+        run: sh .github/scripts/rust.sh
       - run: cargo build --release --target wasm32-wasip1
       - name: Install wasmtime
         # A pinned version: "latest" asks the GitHub API, whose rate limit once broke a release.
@@ -62,10 +62,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
-      - run: cargo install cargo-fuzz --locked
+      # libFuzzer needs nightly; the pinned toolchain does not apply here.
+      - run: cargo +nightly install cargo-fuzz --locked
       - run: sh fuzz/seed.sh
-      - run: cargo fuzz run program fuzz/corpus/program -- -dict=fuzz/gcode.dict -max_total_time=120
-      - run: cargo fuzz run settings fuzz/corpus/settings -- -max_total_time=120
+      - run: cargo +nightly fuzz run program fuzz/corpus/program -- -dict=fuzz/gcode.dict -max_total_time=120
+      - run: cargo +nightly fuzz run settings fuzz/corpus/settings -- -max_total_time=120
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

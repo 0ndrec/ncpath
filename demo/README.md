@@ -22,8 +22,8 @@ python3 -m http.server -d demo      # from the repository root; any static file 
 # open http://localhost:8000
 ```
 
-`build.sh` / `build.ps1` build `ncpath.wasm` (needs
-`rustup target add wasm32-wasip1`), copy it next to `index.html` and regenerate
+`build.sh` / `build.ps1` build `ncpath.wasm` (with rustup, the pinned
+toolchain of `rust-toolchain.toml` brings the `wasm32-wasip1` target), copy it next to `index.html` and regenerate
 the pre-built JSON in `data/`. Without `ncpath.wasm` the page still opens and
 shows the pre-built JSON, but cannot run edited programs.
 

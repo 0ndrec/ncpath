@@ -2,7 +2,7 @@
 name = "ncpath"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.100"
 description = "G-code → tool path (3 axes, 3+2, 5-axis TCP) with poses and kinematic metadata, as JSON for simulators"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/0ndrec/ncpath"

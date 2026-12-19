@@ -52,11 +52,12 @@ targets run the same code. Data flows in one direction:
 | `tests/properties.rs` | property tests (proptest) through the whole pipeline: arcs by centre and by R in every plane, helical too, and dogleg rapids. `PROPTEST_CASES` sets how many cases (256 by default) |
 | `fuzz/` | cargo-fuzz targets: arbitrary programs on six machine setups (`program`) and arbitrary settings on four programs (`settings`); a run must refuse or give a document and NDJSON that validate against the schemas and agree |
 | `demo/test-wasi.mjs` | the WASI build in the browser host gives the native output |
-| CI | fmt, clippy, tests on Linux and Windows; WASI output equals native under wasmtime |
+| CI | fmt, clippy, tests on Linux and Windows; WASI output equals native under wasmtime; all with the Rust of `rust-toolchain.toml`, checked by `.github/scripts/rust.sh` |
 
 ## Fuzzing
 
-libFuzzer needs a nightly toolchain and, on Windows, the address sanitizer
+libFuzzer needs a nightly toolchain (so `+nightly`: the pinned toolchain of
+`rust-toolchain.toml` is stable) and, on Windows, the address sanitizer
 runtime of MSVC; on Linux (or WSL) it works as is:
 
 ```sh

@@ -4,6 +4,14 @@ All notable changes, including every change of the output and settings
 formats. ncpath is at an experimental stage: until 1.0, minor versions may
 change the formats (see [docs/output-format.md](docs/output-format.md)).
 
+## Unreleased
+
+### Changed
+
+- Built with Rust 1.100.1, pinned in `rust-toolchain.toml` for CI, releases,
+  the Pages demo and local builds; every workflow checks that it builds with
+  that version. `rust-version` is 1.100 (was 1.88, which nothing tested).
+
 ## 0.3.0 (2026-12-18)
 
 Output format version 3: consumers that match exhaustively must be updated.

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds ncpath.wasm for the demo and regenerates the pre-built example JSON.
-# Needs the wasm32-wasip1 target: rustup target add wasm32-wasip1
+# Needs the wasm32-wasip1 target: with rustup, rust-toolchain.toml brings it.
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release --target wasm32-wasip1

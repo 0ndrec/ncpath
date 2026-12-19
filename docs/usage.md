@@ -69,7 +69,7 @@ carry ready-made archives for every platform below, plus `SHA256SUMS`.
 |---|---|---|
 | Windows | `cargo build --release` | `target\release\ncpath.exe` |
 | Linux | `cargo build --release` | `target/release/ncpath` |
-| WASI | `rustup target add wasm32-wasip1`, then `cargo build --release --target wasm32-wasip1` | any WASI runtime, see below |
+| WASI | `cargo build --release --target wasm32-wasip1` (the pinned toolchain in `rust-toolchain.toml` has the target) | any WASI runtime, see below |
 
 The WASI build produces byte-identical output to the native builds (rounded
 output; CI checks this).

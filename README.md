@@ -45,10 +45,12 @@ ncpath -s machine.json --ndjson part.nc | my-simulator
 ```
 
 ```sh
-rustup target add wasm32-wasip1
-cargo build --release --target wasm32-wasip1
+cargo build --release --target wasm32-wasip1   # rustup installs the target from rust-toolchain.toml
 wasmtime run --dir .::/w target/wasm32-wasip1/release/ncpath.wasm /w/part.nc > part.json
 ```
+
+ncpath builds with Rust 1.100.1, pinned in `rust-toolchain.toml` (with
+rustup, `cargo` picks it up; `rust-version` is 1.100).
 
 Only JSON goes to stdout; errors go to stderr. Exit codes: 0 done, 1 error,
 2 bad arguments.

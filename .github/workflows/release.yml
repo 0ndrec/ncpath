@@ -23,9 +23,9 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      - name: Rust (rust-toolchain.toml)
+        shell: bash
+        run: sh .github/scripts/rust.sh
       - name: Version from Cargo.toml
         id: version
         run: |
@@ -53,9 +53,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - name: Rust (rust-toolchain.toml)
+        shell: bash
+        run: sh .github/scripts/rust.sh ${{ matrix.target }}
       - name: musl tools
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -93,9 +93,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-wasip1
+      - name: Rust (rust-toolchain.toml)
+        shell: bash
+        run: sh .github/scripts/rust.sh
       - run: cargo build --release --locked --target wasm32-wasip1
       - run: cargo build --release --locked
       - name: WASI output equals native output
