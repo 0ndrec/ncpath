@@ -213,7 +213,9 @@ How a hole is built:
 - The **initial level** is Z when the cycle mode began (after `G80` or
   another motion code); changing from one cycle to another keeps it, and so
   are `R`, `Z` and `Q` kept until given again.
-- In `G90`, `R` and `Z` are positions, shifted by `G52` and `G92` like Z. In
+- In `G90`, `R` and `Z` are positions, shifted like Z by the `G52` or
+  `G92` in force at each hole (the words of a `G52` block in the cycle mode
+  are its shift, not cycle data). In
   `G91`, `R` is the distance from the initial level, `Z` the distance from
   the R level, and X Y move by their value before each repetition. A level
   given in one mode and used in the other is skipped (`DistanceChanged`).

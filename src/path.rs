@@ -471,9 +471,11 @@ struct Tracker {
 /// A level of a drilling cycle (`R`, `Z`) as given.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Level {
-    /// In `G90`: the position in the work system; `None` if the shift was
-    /// unknown.
-    Absolute(Option<f64>),
+    /// In `G90`: the position as programmed, shifted when it is used (a
+    /// `G52` given during the cycle moves it, as on FANUC).
+    Absolute(f64),
+    /// Given both absolutely and by an incremental address.
+    Both,
     /// In `G91`: `R` from the initial level, `Z` from the R level.
     Incremental(f64),
 }
@@ -1017,6 +1019,9 @@ impl Builder<'_> {
             }
         }
 
+        if !self.lathe {
+            self.cycle_words(state, w);
+        }
         let absolute = state.distance() == Distance::Absolute;
         // Positions are in the work system: an absolute word is shifted.
         let shift: [Option<f64>; 5] = std::array::from_fn(|k| self.t.shift(k));
@@ -1293,7 +1298,7 @@ impl Builder<'_> {
         }))
     }
 
-    /// Keeps the return level and the data of a drilling cycle: modal, read
+    /// Keeps the return level and where a drilling cycle began: modal, read
     /// in every block, before anything in it moves.
     fn cycle_data(&mut self, state: &State, w: &Words) {
         let dr = &self.g.drilling;
@@ -1306,27 +1311,36 @@ impl Builder<'_> {
             self.t.cycle = None;
             return;
         }
-        let absolute = state.distance() == Distance::Absolute;
-        let shift_z = self.t.shift(2);
-        let z = match self.ax.end(w, 2, absolute) {
-            End::Absolute(v) => Some(Level::Absolute(shift_z.map(|s| v + s))),
-            End::By(v) => Some(Level::Incremental(v)),
-            End::Both => Some(Level::Absolute(None)),
-            End::Same => None,
-        };
-        let r = w.get(dr.r_word).map(|v| match absolute {
-            true => Level::Absolute(shift_z.map(|s| v + s)),
-            false => Level::Incremental(v),
-        });
-        let q = w.get(dr.peck_word);
         let (initial, frame) = (self.t.pos[2], self.t.frame);
-        let c = self.t.cycle.get_or_insert(CycleData {
+        self.t.cycle.get_or_insert(CycleData {
             initial,
             frame,
             r: None,
             z: None,
             q: None,
         });
+    }
+
+    /// Reads the levels and the peck depth of a drilling cycle from a block
+    /// in the cycle mode whose axis words are motion: not those of `G52`,
+    /// `G10` or `G4`, which come before.
+    fn cycle_words(&mut self, state: &State, w: &Words) {
+        let dr = &self.g.drilling;
+        let absolute = state.distance() == Distance::Absolute;
+        let z = match self.ax.end(w, 2, absolute) {
+            End::Absolute(v) => Some(Level::Absolute(v)),
+            End::By(v) => Some(Level::Incremental(v)),
+            End::Both => Some(Level::Both),
+            End::Same => None,
+        };
+        let r = w.get(dr.r_word).map(|v| match absolute {
+            true => Level::Absolute(v),
+            false => Level::Incremental(v),
+        });
+        let q = w.get(dr.peck_word);
+        let Some(c) = self.t.cycle.as_mut() else {
+            return;
+        };
         c.r = r.or(c.r);
         c.z = z.or(c.z);
         c.q = q.or(c.q);
@@ -1393,8 +1407,10 @@ impl Builder<'_> {
             None => Err(no_word(CycleNotBuilt::MissingWord, word)),
             Some(Level::Absolute(_)) if !absolute => Err(no(CycleNotBuilt::DistanceChanged)),
             Some(Level::Incremental(_)) if absolute => Err(no(CycleNotBuilt::DistanceChanged)),
-            Some(Level::Absolute(None)) => Err(no(CycleNotBuilt::UnknownPosition)),
-            Some(Level::Absolute(Some(v))) => Ok(v),
+            Some(Level::Both) => Err(no(CycleNotBuilt::UnknownPosition)),
+            Some(Level::Absolute(v)) => shift[2]
+                .map(|s| v + s)
+                .ok_or(no(CycleNotBuilt::UnknownPosition)),
             Some(Level::Incremental(d)) => Ok(from + d),
         };
         let r = match level(c.r, dr.r_word, initial) {
@@ -2976,6 +2992,26 @@ mod tests {
         assert!(
             ends.iter().zip(&want).all(|(a, b)| close(*a, *b)),
             "{ends:?}"
+        );
+    }
+
+    #[test]
+    fn a_shift_in_the_cycle_moves_the_levels_and_its_words_are_not_levels() {
+        // G52 Z-20 between two holes: its Z is a shift, not the bottom, and
+        // the R level and the bottom of the next hole move with it.
+        let tp = drilling(
+            &format!("{START}G98G81X10.Y0Z-10.R2.\nG52Z-20.\nX20.\nG80\nM30\n"),
+            |_| {},
+        );
+        check(
+            &tp,
+            5,
+            &[
+                (true, [10.0, 0.0, 50.0], [20.0, 0.0, 50.0]),
+                (true, [20.0, 0.0, 50.0], [20.0, 0.0, -18.0]),
+                (false, [20.0, 0.0, -18.0], [20.0, 0.0, -30.0]),
+                (true, [20.0, 0.0, -30.0], [20.0, 0.0, 50.0]),
+            ],
         );
     }
 
