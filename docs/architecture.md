@@ -70,9 +70,9 @@ cargo +nightly fuzz run settings fuzz/corpus/settings -- -max_total_time=600
 ```
 
 `program` reads its input as a few choices (machine and dialect, `tol`,
-`angle_step`, `max_poses_per_segment`, rapids, a known start, digits) and
-then the program text; `fuzz/seed.sh` puts the example programs behind ten
-bytes of such choices. CI runs each target for two minutes. A finding is saved in `fuzz/artifacts/`; run it
+`angle_step`, `max_poses_per_segment`, rapids, a known start, drilling
+cycles on or off, digits) and then the program text; `fuzz/seed.sh` puts the
+example programs behind eleven bytes of such choices. CI runs each target for two minutes. A finding is saved in `fuzz/artifacts/`; run it
 again with `cargo +nightly fuzz run <target> <file>`, and add the input as a
 test when it is fixed.
 

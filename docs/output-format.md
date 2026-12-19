@@ -5,7 +5,7 @@ one record per line). Both carry the same data. The JSON Schemas are in
 [`schema/`](../schema) and printed by `ncpath --print-schema <kind>`; tests
 check that the committed files match the binary and that the output validates.
 
-Current format: `"format": "ncpath"`, `"version": 3`. The version grows with
+Current format: `"format": "ncpath"`, `"version": 4`. The version grows with
 any incompatible change; a consumer should check both fields.
 
 ## Conventions
@@ -32,7 +32,7 @@ equal the program X Y Z.
 ```jsonc
 {
   "format": "ncpath",
-  "version": 3,
+  "version": 4,
   "generator": "ncpath 0.3.0",
   "stride": { "tip": 3, "axis": 3, "machine": 3, "rotary": 2 },
   "settings": { /* the complete effective settings */ },
@@ -70,6 +70,7 @@ expanded subprogram call come where the call is, once per repetition.
 |---|---|
 | `line`, `block` | line index in the program file and its text |
 | `calls` | for a block of a called body: the lines of the calls it runs inside, outermost first (`[2, 40]`: line 2 called a body whose line 40 called this one). Left out in the main program |
+| `cycle` | for a move of a drilling cycle built by [`gcode.drilling`](settings.md#gcodedrilling): the cycle's code (`G83`). Each hole is a rapid to X Y, a rapid to the R level, the cycle's moves and the return, one segment each, all with the cycle block's `line`. Left out otherwise |
 | `kind` | `Rapid` (G0), `Linear` (G1), `Arc` (G2/G3, helical too) |
 | `mode` | `Plain` (no TCP, no tilted plane), `Tilted` (3+2), `Tcp` (5-axis TCP) |
 | `feed` | units per minute (G95 converted through S); `null` for G0 or unknown |
@@ -142,7 +143,7 @@ program), `reason`, and fields that depend on `reason`. See
 ## NDJSON
 
 ```
-{"type":"header","format":"ncpath","version":3,"generator":"…","stride":{…},"settings":{…},"summary":{…}}
+{"type":"header","format":"ncpath","version":4,"generator":"…","stride":{…},"settings":{…},"summary":{…}}
 {"type":"diagnostic","line":4,"block":"G77 X5.","severity":"Warning","category":"Structure","code":"unknown-code","message":"G77 is not in profile fanuc-mill"}
 {"type":"finding","line":17,"kind":"Pole",…}
 {"type":"skipped","line":20,"block":"G0 X10. Y0 Z20.","reason":"UnknownPosition","axes":["X","Y","Z"]}

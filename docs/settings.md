@@ -96,6 +96,7 @@ Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
 | `transforms` | see below | coordinate transforms ncpath does not model |
 | `turning_axes` | `["U","W"]` | lathe-only axis letters: on a milling machine a program that moves one, or a turning dialect (default plane ZX) with one as an axis, is refused. Empty turns the check off, for a mill with such axes. A dialect with incremental addresses (`U` for `X`) is refused on a mill either way. Not used on a lathe |
 | `turning` | see below | the codes of a lathe, read only when `machine.type` is `Lathe` |
+| `drilling` | see below | drilling cycles of a mill (`G81`, `G83` ...): off by default |
 
 ### `gcode.subprograms`
 
@@ -168,6 +169,72 @@ the end of scaling. The defaults follow FANUC's G code system A, as nclex's
 | `contour_end` | `"Q"` | the word with the sequence number of the contour's last block |
 | `threading` | `G32 G34` | threading, modal: each block skipped as `Threading` until another motion code; the tool ends where the block says |
 | `preset` | `["G50"]` | preset, as `shifts.preset` (`G92` on a mill): `G50 X200. Z100.` gives the tool that position; `G50 S2500`, a speed limit, shifts nothing |
+
+### `gcode.drilling`
+
+Drilling cycles of a milling machine. **Off by default** (`expand: false`):
+the cycles are then skipped as `CannedCycle` with `why: "Disabled"`, as in
+0.3. When on, the moves were worked out from FANUC's description of the
+0i-F cycles but are not yet checked against a control, so turn it on for a
+control that does what is described here. Not read on a lathe.
+
+| field | default | meaning |
+|---|---|---|
+| `expand` | `false` | build the cycles listed in `cycles` |
+| `cycles` | see below | each cycle code with what it does; a code the dialect does not know as a canned cycle is an error |
+| `return_initial`, `return_r` | `["G98"]`, `["G99"]` | return to the initial level or to the R level after each hole |
+| `default_return` | `"Initial"` | the return level before the program selects one (`Initial` or `R`) |
+| `r_word`, `peck_word`, `dwell_word`, `repeat_word` | `"R"`, `"Q"`, `"P"`, `"K"` | the R level, the depth of each peck, the dwell, the number of repetitions (Haas: `"L"`) |
+| `peck_clearance` | `null` | how far above the depth reached `G83` comes back in at rapid before the next peck (FANUC parameter 5115); `null` skips such cycles (`PeckParameter`) |
+| `peck_retract` | `null` | how far `G73` backs out after each peck (FANUC parameter 5114); `null` skips such cycles |
+
+`cycles` maps a code to one of:
+
+| kind | default code | the moves at each hole, after the rapid to the R level |
+|---|---|---|
+| `Drill` | `G81` | feed to the bottom, rapid out |
+| `DrillDwell` | `G82` | as `Drill`; the dwell is not drawn |
+| `Peck` | `G83` | feed `Q` deeper, rapid out to R, rapid in to `peck_clearance` above the depth reached, and again until the bottom; rapid out |
+| `HighSpeedPeck` | `G73` | feed `Q` deeper, rapid back `peck_retract`, and again until the bottom; rapid out |
+| `Bore` | `G85` | feed to the bottom, feed out to R (then rapid to the initial level under `G98`) |
+| `BoreDwell` | `G89` | as `Bore`; the dwell is not drawn |
+| `BoreSpindleStop` | `G86` | as `Drill`; the spindle stop does not change the path |
+
+Tapping (`G84`, `G74`), fine boring (`G76`), back boring (`G87`) and `G88`
+are not listed, and stay skipped (`why: "NotListed"`).
+
+How a hole is built:
+
+- Each block in the cycle mode drills one hole (or `K` holes): a rapid to
+  X Y at the current height, a rapid to the R level, the moves of the
+  table above, and the return. A block with no axis word drills nothing,
+  unless it gives `R`, `Q` or `K`: then it is skipped (`NoAxisWord`), as
+  controls differ.
+- The **initial level** is Z when the cycle mode began (after `G80` or
+  another motion code); changing from one cycle to another keeps it, and so
+  are `R`, `Z` and `Q` kept until given again.
+- In `G90`, `R` and `Z` are positions, shifted by `G52` and `G92` like Z. In
+  `G91`, `R` is the distance from the initial level, `Z` the distance from
+  the R level, and X Y move by their value before each repetition. A level
+  given in one mode and used in the other is skipped (`DistanceChanged`).
+- After the cycle (`G80`) the tool is where the last return left it.
+- Each move is a segment of its own with the block's `line` and `cycle`
+  set to the code (see [Output format](output-format.md#segments)). Under a
+  tilted plane (`G68.2`) the moves are along the plane's Z.
+
+A cycle is skipped, with the reason in `why`, if: a word other than G M N O
+F S T H D, the linear axes and the cycle's words is given (`UnknownWord`,
+with `word`: `I`, a rotary axis, or `Q` in a cycle that does not peck); `R`,
+`Z` or `Q` was never given (`MissingWord`); the plane is not `G17`
+(`Plane`); TCP is on (`Tcp`); the R level is above the initial level or not
+above the bottom, or `peck_clearance` / `peck_retract` is greater than `Q`
+(`Levels`); the tilted plane changed during the cycle (`PlaneChanged`); `K`
+is not a whole number from 1 to 9999 (`Repeat`); or a position it needs is
+unknown (`UnknownPosition`). See [Skipped blocks](skipped-blocks.md).
+
+```json
+{ "gcode": { "drilling": { "expand": true, "peck_clearance": 0.5, "peck_retract": 0.25 } } }
+```
 
 ### `gcode.transforms`
 

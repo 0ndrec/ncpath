@@ -20,8 +20,21 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   program and a quieter lint, each with a program to run it on and a page
   on what it changes, and the rules of a settings file in one place. A test
   checks every example's described effect.
+- Drilling cycles of a mill, **off by default** (`gcode.drilling`, see
+  docs/settings.md): with `expand: true`, `G81`, `G82`, `G83`, `G73`,
+  `G85`, `G86` and `G89` are built as their rapid and feed moves, with
+  `G98`/`G99`, `R`, `Q`, `K` repeats, `G91`, shifts and tilted planes.
+  `G83` and `G73` need the control's peck clearance and retract
+  (`peck_clearance`, `peck_retract`). Worked out from FANUC's description,
+  not yet checked against a control. A hand-worked reference program
+  (`tests/reference/drilling.nc`) checks every move.
 
 ### Changed
+
+- **Output format version 4.** Segments of a drilling cycle have `cycle`,
+  the cycle's code. A skipped `CannedCycle` has `why` (`Disabled`,
+  `NotListed`, `Turning`, or what kept it from being followed exactly) and,
+  for a missing or unknown word, `word`. Settings have `gcode.drilling`.
 
 - Built with Rust 1.100.1, pinned in `rust-toolchain.toml` for CI, releases,
   the Pages demo and local builds; every workflow checks that it builds with

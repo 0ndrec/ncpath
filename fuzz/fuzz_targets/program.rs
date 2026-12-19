@@ -17,6 +17,7 @@ struct Input {
     dogleg: bool,
     tcp: bool,
     start_known: bool,
+    drilling: bool,
     digits: Option<u8>,
     program: String,
 }
@@ -45,6 +46,12 @@ fuzz_target!(|input: Input| {
         json["rapid"] = serde_json::json!({
             "type": "Dogleg", "rates": [36000, 36000, 24000, 3000, 3000], "tcp": input.tcp
         });
+    }
+    // Drilling cycles, in the dialects that have all of them.
+    if input.drilling && matches!(input.machine % 6, 0 | 1 | 3) {
+        json["gcode"] = serde_json::json!({"drilling": {
+            "expand": true, "peck_clearance": 0.5, "peck_retract": 0.25
+        }});
     }
     let Ok(mut settings) = serde_json::from_value::<Settings>(json) else {
         panic!("a fixed settings file is refused");

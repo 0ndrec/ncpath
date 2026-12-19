@@ -49,6 +49,13 @@ impl Words {
     pub(crate) fn get(&self, address: char) -> Option<f64> {
         self.value[slot(address)]
     }
+
+    /// The addresses other than G and M that have a value in the line.
+    pub(crate) fn letters(&self) -> impl Iterator<Item = char> + '_ {
+        (b'A'..=b'Z')
+            .map(char::from)
+            .filter(|&a| self.value[slot(a)].is_some())
+    }
 }
 
 /// Index of address A..Z.

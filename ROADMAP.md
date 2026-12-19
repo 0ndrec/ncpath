@@ -141,12 +141,19 @@ Goal: build what is skipped today, where it can be built exactly. A construct
 that is not yet tested against a control or a simulator stays skipped.
 
 - **Milling canned cycles:**
-  - `G73`, `G74`, `G76`, `G81`-`G89` with `G98`/`G99`, `R`, `Q`, `P` and
-    `L`/`K` repeats, expanded into feed and rapid moves;
+  - `G73`, `G81`-`G83`, `G85`, `G86`, `G89` with `G98`/`G99`, `R`, `Q`, `P`
+    and `K` repeats, expanded into feed and rapid moves: **done, opt-in**
+    (`gcode.drilling.expand`), from FANUC's description and a hand-worked
+    reference program;
   - the semantics of each control (Fanuc, Haas and Siemens ISO differ in
     details such as the repeat word, `K` or `L`) in `gcode` settings, not in
-    code;
-  - a word the configured control does not define keeps the cycle skipped.
+    code: **done** for the words, the return codes and the peck parameters;
+  - a word the configured control does not define keeps the cycle skipped:
+    **done**;
+  - on by default once checked against a control or a simulator, with the
+    moves compared one by one;
+  - tapping (`G84`, `G74`) and boring with a shift (`G76`, `G87`): need the
+    control's parameters for the shift and the spindle; later.
 - **Lathe speeds:**
   - under `G96`, the revolutions from the diameter at each pose, capped by the
     `G50 S` limit, so that `feed` and `time` are known rather than `null`;

@@ -62,6 +62,31 @@
           "G10",
           "G11"
         ],
+        "drilling": {
+          "cycles": {
+            "G73": "HighSpeedPeck",
+            "G81": "Drill",
+            "G82": "DrillDwell",
+            "G83": "Peck",
+            "G85": "Bore",
+            "G86": "BoreSpindleStop",
+            "G89": "BoreDwell"
+          },
+          "default_return": "Initial",
+          "dwell_word": "P",
+          "expand": false,
+          "peck_clearance": null,
+          "peck_retract": null,
+          "peck_word": "Q",
+          "r_word": "R",
+          "repeat_word": "K",
+          "return_initial": [
+            "G98"
+          ],
+          "return_r": [
+            "G99"
+          ]
+        },
         "dwell": [
           "G4"
         ],
@@ -520,6 +545,145 @@
         }
       ]
     },
+    "DrillKind": {
+      "description": "What a drilling cycle does between the R level and the hole bottom, and\nhow it comes back. From FANUC's descriptions of the 0i-F canned cycles;\nHaas's pages describe the same moves for these codes.",
+      "oneOf": [
+        {
+          "description": "`G81`: feed to the bottom, rapid out.",
+          "type": "string",
+          "const": "Drill"
+        },
+        {
+          "description": "`G82`: feed to the bottom, dwell, rapid out.",
+          "type": "string",
+          "const": "DrillDwell"
+        },
+        {
+          "description": "`G83`: pecks of `Q`, each followed by a rapid out to the R level and a\nrapid back in to `peck_clearance` above the depth reached; rapid out\nfrom the bottom.",
+          "type": "string",
+          "const": "Peck"
+        },
+        {
+          "description": "`G73`: pecks of `Q`, each followed by a rapid back of `peck_retract`;\nrapid out from the bottom.",
+          "type": "string",
+          "const": "HighSpeedPeck"
+        },
+        {
+          "description": "`G85`: feed to the bottom, feed back to the R level.",
+          "type": "string",
+          "const": "Bore"
+        },
+        {
+          "description": "`G89`: feed to the bottom, dwell, feed back to the R level.",
+          "type": "string",
+          "const": "BoreDwell"
+        },
+        {
+          "description": "`G86`: feed to the bottom, spindle stop, rapid out.",
+          "type": "string",
+          "const": "BoreSpindleStop"
+        }
+      ]
+    },
+    "DrillingCodes": {
+      "description": "Drilling cycles of a mill, in the positioning plane `G17` (the hole along\nZ). Each hole: a rapid to X Y at the current level, a rapid to the R\nlevel, the cycle's moves to the hole bottom `Z`, and a return to the\ninitial level (`G98`) or the R level (`G99`). In `G91`, `R` is the\ndistance from the initial level and `Z` the distance from the R level, and\nX Y move by their value for each repetition. A cycle that cannot be\nfollowed exactly is skipped as `CannedCycle`, with `why`.",
+      "type": "object",
+      "properties": {
+        "cycles": {
+          "description": "Each cycle code with what it does. A code the dialect does not know\nas a canned cycle is an error; a cycle not listed (`G84` tapping,\n`G76` fine boring) stays skipped.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/DrillKind"
+          },
+          "default": {
+            "G73": "HighSpeedPeck",
+            "G81": "Drill",
+            "G82": "DrillDwell",
+            "G83": "Peck",
+            "G85": "Bore",
+            "G86": "BoreSpindleStop",
+            "G89": "BoreDwell"
+          }
+        },
+        "default_return": {
+          "description": "The return level before the program selects one (FANUC: `G98` after\na reset).",
+          "$ref": "#/$defs/ReturnLevel",
+          "default": "Initial"
+        },
+        "dwell_word": {
+          "description": "The word with the dwell at the bottom. Allowed in every cycle: a dwell\ndoes not change the path, and its time is not counted (as `G4`).",
+          "type": "string",
+          "default": "P",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "expand": {
+          "description": "Build the cycles. Off by default: until they are checked against a\ncontrol, they are skipped as before.",
+          "type": "boolean",
+          "default": false
+        },
+        "peck_clearance": {
+          "description": "How far above the depth reached a `Peck` cycle comes back in at\nrapid before the next peck (FANUC parameter 5115). `null`: unknown,\nand such cycles are skipped.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "peck_retract": {
+          "description": "How far a `HighSpeedPeck` cycle backs out after each peck (FANUC\nparameter 5114). `null`: unknown, and such cycles are skipped.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "peck_word": {
+          "description": "The word with the depth of each peck (`G83`, `G73`), greater than 0.",
+          "type": "string",
+          "default": "Q",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "r_word": {
+          "description": "The word with the R level.",
+          "type": "string",
+          "default": "R",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "repeat_word": {
+          "description": "The word with the number of repetitions (FANUC `K`, Haas `L`); 1 when\nnot given.",
+          "type": "string",
+          "default": "K",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "return_initial": {
+          "description": "Return to the initial level after each hole.",
+          "type": "array",
+          "default": [
+            "G98"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "return_r": {
+          "description": "Return to the R level after each hole.",
+          "type": "array",
+          "default": [
+            "G99"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "GCode": {
       "description": "Program codes and word letters.",
       "type": "object",
@@ -556,6 +720,35 @@
           ],
           "items": {
             "$ref": "#/$defs/Code"
+          }
+        },
+        "drilling": {
+          "description": "Drilling cycles of a mill (`G81` ...), expanded into moves when\n`expand` is on. Not used on a lathe.",
+          "$ref": "#/$defs/DrillingCodes",
+          "default": {
+            "cycles": {
+              "G73": "HighSpeedPeck",
+              "G81": "Drill",
+              "G82": "DrillDwell",
+              "G83": "Peck",
+              "G85": "Bore",
+              "G86": "BoreSpindleStop",
+              "G89": "BoreDwell"
+            },
+            "default_return": "Initial",
+            "dwell_word": "P",
+            "expand": false,
+            "peck_clearance": null,
+            "peck_retract": null,
+            "peck_word": "Q",
+            "r_word": "R",
+            "repeat_word": "K",
+            "return_initial": [
+              "G98"
+            ],
+            "return_r": [
+              "G99"
+            ]
           }
         },
         "dwell": {
@@ -1186,6 +1379,21 @@
       "enum": [
         "Transform",
         "Subprogram"
+      ]
+    },
+    "ReturnLevel": {
+      "description": "The return level after a hole when the program has selected none.",
+      "oneOf": [
+        {
+          "description": "The level the cycle started at (`G98`).",
+          "type": "string",
+          "const": "Initial"
+        },
+        {
+          "description": "The R level (`G99`).",
+          "type": "string",
+          "const": "R"
+        }
       ]
     },
     "RotaryAxis": {

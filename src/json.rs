@@ -29,7 +29,7 @@ use std::io::{self, Write};
 /// The value of the `format` field.
 pub const FORMAT: &str = "ncpath";
 /// Schema version. Grows with incompatible changes.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The whole result as one document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -192,6 +192,12 @@ pub struct SegmentOut {
     /// first; left out in the main program.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<usize>,
+    /// The drilling cycle (`G83`) the move is part of, when
+    /// `gcode.drilling.expand` builds it: each hole is a rapid to X Y, a
+    /// rapid to the R level, the cycle's moves and the return, one segment
+    /// each, all with the cycle block's line. Left out for a block of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle: Option<String>,
     pub kind: Kind,
     pub mode: Mode,
     /// Units per minute; `null` for G0 and an unknown feed.
@@ -339,6 +345,7 @@ impl Parts<'_> {
                     line: s.line,
                     block: self.block(s.line),
                     calls: s.calls.clone(),
+                    cycle: s.cycle.clone(),
                     kind: s.kind,
                     mode: s.mode,
                     feed: s.feed,

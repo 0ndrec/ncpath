@@ -120,6 +120,20 @@ const EXAMPLES: &[(&str, &str, Check)] = &[
         },
     ),
     (
+        "drilling.json",
+        "tests/reference/drilling.nc",
+        |with, without| {
+            assert_eq!(count(without, "skipped", "why", "Disabled"), 6);
+            assert_eq!(count(with, "skipped", "reason", "CannedCycle"), 0);
+            // Every hole drawn, and the move after G80 known again.
+            assert_eq!(with["summary"]["skipped"], 1);
+            let cycle = segments(with).iter().filter(|s| s["cycle"].is_string());
+            assert_eq!(cycle.count(), 38);
+            let bottom = with["summary"]["bounds"]["min"][2].as_f64().unwrap();
+            assert_eq!(bottom, -8.0);
+        },
+    ),
+    (
         "fanuc-subprograms.json",
         "examples/settings/fanuc-subprograms.nc",
         |with, without| {

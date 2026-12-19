@@ -169,6 +169,11 @@ fn check(name: &str) -> Vec<String> {
         if calls != want_calls {
             fail(at(&format!("calls {calls}, expected {want_calls}")));
         }
+        let cycle = seg.get("cycle").cloned().unwrap_or(Value::Null);
+        let want_cycle = w.get("cycle").cloned().unwrap_or(Value::Null);
+        if cycle != want_cycle {
+            fail(at(&format!("cycle {cycle}, expected {want_cycle}")));
+        }
         let mode = seg["mode"].as_str().unwrap();
         let want_mode = w["mode"].as_str().unwrap_or("Plain");
         if mode != want_mode {

@@ -1,0 +1,9 @@
+{
+  "gcode": {
+    "drilling": {
+      "expand": true,
+      "peck_clearance": 0.5,
+      "peck_retract": 0.25
+    }
+  }
+}

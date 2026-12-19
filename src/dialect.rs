@@ -3,7 +3,7 @@
 use crate::gcode::{self, GCode};
 use crate::settings::{DialectSource, Settings};
 use nclex::dialect::{Code, Dialect};
-use nclex::modal::{Effect, Plane};
+use nclex::modal::{Effect, Motion, Plane};
 
 /// The nclex dialect named by [`Settings::dialect`], plus the codes from
 /// [`Settings::gcode`] it lacks (for example the 5-axis `G43.4` and `G68.2`
@@ -101,6 +101,21 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
             d.name()
         )
         .into());
+    }
+    let dr = &settings.gcode.drilling;
+    if dr.expand {
+        for code in dr.cycle_codes()? {
+            let n = code.number as u16;
+            let cycle = Effect::Motion(Motion::Cycle(n));
+            if !d.effects('G', n).contains(cycle) {
+                return Err(format!(
+                    "drilling.cycles: {code} is not a canned cycle in dialect {:?}; remove it \
+                     or use a dialect that has it",
+                    d.name()
+                )
+                .into());
+            }
+        }
     }
     for code in settings.gcode.all_codes() {
         d = register(d, code)?;

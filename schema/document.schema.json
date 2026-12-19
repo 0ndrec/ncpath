@@ -255,6 +255,81 @@
         }
       ]
     },
+    "CycleNotBuilt": {
+      "description": "Why a canned cycle was not built. Codes and words in the descriptions\nare the defaults of `gcode.drilling`.",
+      "oneOf": [
+        {
+          "description": "Drilling cycles are not built: `gcode.drilling.expand` is off.",
+          "type": "string",
+          "const": "Disabled"
+        },
+        {
+          "description": "A cycle of a lathe: turning, threading, drilling and grooving cycles\nare not built.",
+          "type": "string",
+          "const": "Turning"
+        },
+        {
+          "description": "A cycle `gcode.drilling.cycles` does not list (`G84` tapping, `G76`\nfine boring, ...).",
+          "type": "string",
+          "const": "NotListed"
+        },
+        {
+          "description": "The block has a word the cycle does not define (`I`, a rotary axis):\nwhat the control does with it is not known.",
+          "type": "string",
+          "const": "UnknownWord"
+        },
+        {
+          "description": "A word the cycle needs was never given: the R level `R`, the bottom\n`Z`, or the peck depth `Q` (greater than 0).",
+          "type": "string",
+          "const": "MissingWord"
+        },
+        {
+          "description": "The block sets cycle data (`R`, `Q`, `K`) but has no axis word:\nwhether the control drills a hole there differs.",
+          "type": "string",
+          "const": "NoAxisWord"
+        },
+        {
+          "description": "The positioning plane is not `G17`: the hole would not be along Z.",
+          "type": "string",
+          "const": "Plane"
+        },
+        {
+          "description": "TCP is on.",
+          "type": "string",
+          "const": "Tcp"
+        },
+        {
+          "description": "The hole position, the initial level or a level's shift is unknown.",
+          "type": "string",
+          "const": "UnknownPosition"
+        },
+        {
+          "description": "The levels are not in order: the R level must be below or at the\ninitial level and above the bottom, and the peck clearance or retract\nat most the peck depth (more would take the tool above the R level\nafter the first peck, which controls may not do).",
+          "type": "string",
+          "const": "Levels"
+        },
+        {
+          "description": "`R` or `Z` was given in the other distance mode (`G90`, `G91`) than\nthe block's, and not given again.",
+          "type": "string",
+          "const": "DistanceChanged"
+        },
+        {
+          "description": "The tilted plane changed while the cycle was active.",
+          "type": "string",
+          "const": "PlaneChanged"
+        },
+        {
+          "description": "`peck_clearance` (for `G83`) or `peck_retract` (for `G73`) is not\nset: the moves between pecks are not known.",
+          "type": "string",
+          "const": "PeckParameter"
+        },
+        {
+          "description": "The repetition count is not a whole number from 1 to 9999.",
+          "type": "string",
+          "const": "Repeat"
+        }
+      ]
+    },
     "DiagnosticOut": {
       "description": "A finding of nclex's lint about the program text or its modal state.",
       "type": "object",
@@ -344,6 +419,145 @@
           ]
         }
       ]
+    },
+    "DrillKind": {
+      "description": "What a drilling cycle does between the R level and the hole bottom, and\nhow it comes back. From FANUC's descriptions of the 0i-F canned cycles;\nHaas's pages describe the same moves for these codes.",
+      "oneOf": [
+        {
+          "description": "`G81`: feed to the bottom, rapid out.",
+          "type": "string",
+          "const": "Drill"
+        },
+        {
+          "description": "`G82`: feed to the bottom, dwell, rapid out.",
+          "type": "string",
+          "const": "DrillDwell"
+        },
+        {
+          "description": "`G83`: pecks of `Q`, each followed by a rapid out to the R level and a\nrapid back in to `peck_clearance` above the depth reached; rapid out\nfrom the bottom.",
+          "type": "string",
+          "const": "Peck"
+        },
+        {
+          "description": "`G73`: pecks of `Q`, each followed by a rapid back of `peck_retract`;\nrapid out from the bottom.",
+          "type": "string",
+          "const": "HighSpeedPeck"
+        },
+        {
+          "description": "`G85`: feed to the bottom, feed back to the R level.",
+          "type": "string",
+          "const": "Bore"
+        },
+        {
+          "description": "`G89`: feed to the bottom, dwell, feed back to the R level.",
+          "type": "string",
+          "const": "BoreDwell"
+        },
+        {
+          "description": "`G86`: feed to the bottom, spindle stop, rapid out.",
+          "type": "string",
+          "const": "BoreSpindleStop"
+        }
+      ]
+    },
+    "DrillingCodes": {
+      "description": "Drilling cycles of a mill, in the positioning plane `G17` (the hole along\nZ). Each hole: a rapid to X Y at the current level, a rapid to the R\nlevel, the cycle's moves to the hole bottom `Z`, and a return to the\ninitial level (`G98`) or the R level (`G99`). In `G91`, `R` is the\ndistance from the initial level and `Z` the distance from the R level, and\nX Y move by their value for each repetition. A cycle that cannot be\nfollowed exactly is skipped as `CannedCycle`, with `why`.",
+      "type": "object",
+      "properties": {
+        "cycles": {
+          "description": "Each cycle code with what it does. A code the dialect does not know\nas a canned cycle is an error; a cycle not listed (`G84` tapping,\n`G76` fine boring) stays skipped.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/DrillKind"
+          },
+          "default": {
+            "G73": "HighSpeedPeck",
+            "G81": "Drill",
+            "G82": "DrillDwell",
+            "G83": "Peck",
+            "G85": "Bore",
+            "G86": "BoreSpindleStop",
+            "G89": "BoreDwell"
+          }
+        },
+        "default_return": {
+          "description": "The return level before the program selects one (FANUC: `G98` after\na reset).",
+          "$ref": "#/$defs/ReturnLevel",
+          "default": "Initial"
+        },
+        "dwell_word": {
+          "description": "The word with the dwell at the bottom. Allowed in every cycle: a dwell\ndoes not change the path, and its time is not counted (as `G4`).",
+          "type": "string",
+          "default": "P",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "expand": {
+          "description": "Build the cycles. Off by default: until they are checked against a\ncontrol, they are skipped as before.",
+          "type": "boolean",
+          "default": false
+        },
+        "peck_clearance": {
+          "description": "How far above the depth reached a `Peck` cycle comes back in at\nrapid before the next peck (FANUC parameter 5115). `null`: unknown,\nand such cycles are skipped.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "peck_retract": {
+          "description": "How far a `HighSpeedPeck` cycle backs out after each peck (FANUC\nparameter 5114). `null`: unknown, and such cycles are skipped.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "peck_word": {
+          "description": "The word with the depth of each peck (`G83`, `G73`), greater than 0.",
+          "type": "string",
+          "default": "Q",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "r_word": {
+          "description": "The word with the R level.",
+          "type": "string",
+          "default": "R",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "repeat_word": {
+          "description": "The word with the number of repetitions (FANUC `K`, Haas `L`); 1 when\nnot given.",
+          "type": "string",
+          "default": "K",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "return_initial": {
+          "description": "Return to the initial level after each hole.",
+          "type": "array",
+          "default": [
+            "G98"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        },
+        "return_r": {
+          "description": "Return to the R level after each hole.",
+          "type": "array",
+          "default": [
+            "G99"
+          ],
+          "items": {
+            "$ref": "#/$defs/Code"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "FindingOut": {
       "description": "A problem: the line, the fields of [`Issue`] (with `kind`) and text for people.",
@@ -680,6 +894,35 @@
           ],
           "items": {
             "$ref": "#/$defs/Code"
+          }
+        },
+        "drilling": {
+          "description": "Drilling cycles of a mill (`G81` ...), expanded into moves when\n`expand` is on. Not used on a lathe.",
+          "$ref": "#/$defs/DrillingCodes",
+          "default": {
+            "cycles": {
+              "G73": "HighSpeedPeck",
+              "G81": "Drill",
+              "G82": "DrillDwell",
+              "G83": "Peck",
+              "G85": "Bore",
+              "G86": "BoreSpindleStop",
+              "G89": "BoreDwell"
+            },
+            "default_return": "Initial",
+            "dwell_word": "P",
+            "expand": false,
+            "peck_clearance": null,
+            "peck_retract": null,
+            "peck_word": "Q",
+            "r_word": "R",
+            "repeat_word": "K",
+            "return_initial": [
+              "G98"
+            ],
+            "return_r": [
+              "G99"
+            ]
           }
         },
         "dwell": {
@@ -1531,6 +1774,21 @@
         "Subprogram"
       ]
     },
+    "ReturnLevel": {
+      "description": "The return level after a hole when the program has selected none.",
+      "oneOf": [
+        {
+          "description": "The level the cycle started at (`G98`).",
+          "type": "string",
+          "const": "Initial"
+        },
+        {
+          "description": "The R level (`G99`).",
+          "type": "string",
+          "const": "R"
+        }
+      ]
+    },
     "RotaryAxis": {
       "description": "A table rotary axis: direction (right-hand rule for a positive angle) and\na point on the axis, in machine coordinates at zero angles.",
       "type": "object",
@@ -1589,6 +1847,13 @@
             "format": "uint",
             "minimum": 0
           }
+        },
+        "cycle": {
+          "description": "The drilling cycle (`G83`) the move is part of, when\n`gcode.drilling.expand` builds it: each hole is a rapid to X Y, a\nrapid to the R level, the cycle's moves and the return, one segment\neach, all with the cycle block's line. Left out for a block of its own.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "feed": {
           "description": "Units per minute; `null` for G0 and an unknown feed.",
@@ -1755,6 +2020,31 @@
               "G10",
               "G11"
             ],
+            "drilling": {
+              "cycles": {
+                "G73": "HighSpeedPeck",
+                "G81": "Drill",
+                "G82": "DrillDwell",
+                "G83": "Peck",
+                "G85": "Bore",
+                "G86": "BoreSpindleStop",
+                "G89": "BoreDwell"
+              },
+              "default_return": "Initial",
+              "dwell_word": "P",
+              "expand": false,
+              "peck_clearance": null,
+              "peck_retract": null,
+              "peck_word": "Q",
+              "r_word": "R",
+              "repeat_word": "K",
+              "return_initial": [
+                "G98"
+              ],
+              "return_r": [
+                "G99"
+              ]
+            },
             "dwell": [
               "G4"
             ],
@@ -2167,7 +2457,7 @@
           ]
         },
         {
-          "description": "A canned cycle (`G81` ..., on a lathe `G71` ... and `G90`) is not\nexpanded. On a lathe the blocks of the contour a cycle cuts (from\n`G71 P Q` to the block numbered `Q`) are skipped with it.",
+          "description": "A canned cycle (`G81` ..., on a lathe `G71` ... and `G90`) is not\nexpanded, and why; `word` names the word for `UnknownWord` and\n`MissingWord`. On a lathe the blocks of the contour a cycle cuts (from\n`G71 P Q` to the block numbered `Q`) are skipped with it.",
           "type": "object",
           "properties": {
             "code": {
@@ -2176,11 +2466,23 @@
             "reason": {
               "type": "string",
               "const": "CannedCycle"
+            },
+            "why": {
+              "$ref": "#/$defs/CycleNotBuilt"
+            },
+            "word": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 1,
+              "minLength": 1
             }
           },
           "required": [
             "reason",
-            "code"
+            "code",
+            "why"
           ]
         },
         {

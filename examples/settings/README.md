@@ -49,6 +49,7 @@ so the files and this page cannot drift apart. The full list of fields is in
 | [`fine-arcs.json`](fine-arcs.json) | `tests/data/sample.nc` | how closely arcs and rotary moves are followed |
 | [`haas-trunnion.json`](haas-trunnion.json) | [`haas-trunnion.nc`](haas-trunnion.nc) | another machine and control: A/C trunnion, Haas `G234` |
 | [`shop-m-codes.json`](shop-m-codes.json) | [`shop-m-codes.nc`](shop-m-codes.nc) | the control's own M codes, through a dialect file |
+| [`drilling.json`](drilling.json) | `tests/reference/drilling.nc` | drilling cycles (`G81`, `G83` ...) drawn as their moves |
 | [`fanuc-subprograms.json`](fanuc-subprograms.json) | [`fanuc-subprograms.nc`](fanuc-subprograms.nc) | how `M98 P30100` is read |
 | [`lathe.json`](lathe.json) | `demo/programs/shaft.nc` | a two-axis lathe with its tool table |
 | [`inch.json`](inch.json) | `tests/reference/inch.nc` | settings for an inch program |
@@ -122,6 +123,23 @@ a message that names both revisions, so the rules never change unnoticed.
 
 Do not use `diagnostics.ignore` with `unknown-code` for this: it would also
 hide a code mistyped in a program.
+
+### `drilling.json`
+
+Drilling cycles are skipped by default (`CannedCycle` with `why`
+`Disabled`): their moves are not yet checked against a control. `expand`
+draws them: each hole is a rapid to X Y, a rapid to the R level, the feed
+moves to the bottom and the return, one segment each, marked with `cycle`.
+On `drilling.nc` the six cycle blocks become 38 moves, and the move after
+`G80` is no longer skipped, since the tool is known to be at the last
+return level.
+
+`G83` and `G73` back out between pecks by amounts the control keeps in
+parameters (FANUC 5115 and 5114), not in the program: `peck_clearance` and
+`peck_retract` give them. Without them those two cycles stay skipped
+(`why` `PeckParameter`). The values here are an example: take them from
+the machine. For a Haas, set `"repeat_word": "L"`. All the fields are in
+[docs/settings.md](../../docs/settings.md#gcodedrilling).
 
 ### `fanuc-subprograms.json`
 

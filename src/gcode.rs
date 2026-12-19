@@ -140,6 +140,147 @@ pub struct GCode {
     pub turning_axes: Vec<char>,
     /// Codes of a lathe, read only when the machine is a `Lathe`.
     pub turning: TurningCodes,
+    /// Drilling cycles of a mill (`G81` ...), expanded into moves when
+    /// `expand` is on. Not used on a lathe.
+    pub drilling: DrillingCodes,
+}
+
+/// What a drilling cycle does between the R level and the hole bottom, and
+/// how it comes back. From FANUC's descriptions of the 0i-F canned cycles;
+/// Haas's pages describe the same moves for these codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum DrillKind {
+    /// `G81`: feed to the bottom, rapid out.
+    Drill,
+    /// `G82`: feed to the bottom, dwell, rapid out.
+    DrillDwell,
+    /// `G83`: pecks of `Q`, each followed by a rapid out to the R level and a
+    /// rapid back in to `peck_clearance` above the depth reached; rapid out
+    /// from the bottom.
+    Peck,
+    /// `G73`: pecks of `Q`, each followed by a rapid back of `peck_retract`;
+    /// rapid out from the bottom.
+    HighSpeedPeck,
+    /// `G85`: feed to the bottom, feed back to the R level.
+    Bore,
+    /// `G89`: feed to the bottom, dwell, feed back to the R level.
+    BoreDwell,
+    /// `G86`: feed to the bottom, spindle stop, rapid out.
+    BoreSpindleStop,
+}
+
+impl DrillKind {
+    /// Whether the cycle pecks, and so needs the peck depth word.
+    pub fn pecks(self) -> bool {
+        matches!(self, DrillKind::Peck | DrillKind::HighSpeedPeck)
+    }
+
+    /// Whether it comes back from the bottom to the R level at the feed.
+    pub fn feeds_out(self) -> bool {
+        matches!(self, DrillKind::Bore | DrillKind::BoreDwell)
+    }
+}
+
+/// The return level after a hole when the program has selected none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ReturnLevel {
+    /// The level the cycle started at (`G98`).
+    Initial,
+    /// The R level (`G99`).
+    R,
+}
+
+/// Drilling cycles of a mill, in the positioning plane `G17` (the hole along
+/// Z). Each hole: a rapid to X Y at the current level, a rapid to the R
+/// level, the cycle's moves to the hole bottom `Z`, and a return to the
+/// initial level (`G98`) or the R level (`G99`). In `G91`, `R` is the
+/// distance from the initial level and `Z` the distance from the R level, and
+/// X Y move by their value for each repetition. A cycle that cannot be
+/// followed exactly is skipped as `CannedCycle`, with `why`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DrillingCodes {
+    /// Build the cycles. Off by default: until they are checked against a
+    /// control, they are skipped as before.
+    pub expand: bool,
+    /// Each cycle code with what it does. A code the dialect does not know
+    /// as a canned cycle is an error; a cycle not listed (`G84` tapping,
+    /// `G76` fine boring) stays skipped.
+    pub cycles: std::collections::BTreeMap<String, DrillKind>,
+    /// Return to the initial level after each hole.
+    pub return_initial: Vec<Code>,
+    /// Return to the R level after each hole.
+    pub return_r: Vec<Code>,
+    /// The return level before the program selects one (FANUC: `G98` after
+    /// a reset).
+    pub default_return: ReturnLevel,
+    /// The word with the R level.
+    pub r_word: char,
+    /// The word with the depth of each peck (`G83`, `G73`), greater than 0.
+    pub peck_word: char,
+    /// The word with the dwell at the bottom. Allowed in every cycle: a dwell
+    /// does not change the path, and its time is not counted (as `G4`).
+    pub dwell_word: char,
+    /// The word with the number of repetitions (FANUC `K`, Haas `L`); 1 when
+    /// not given.
+    pub repeat_word: char,
+    /// How far above the depth reached a `Peck` cycle comes back in at
+    /// rapid before the next peck (FANUC parameter 5115). `null`: unknown,
+    /// and such cycles are skipped.
+    pub peck_clearance: Option<f64>,
+    /// How far a `HighSpeedPeck` cycle backs out after each peck (FANUC
+    /// parameter 5114). `null`: unknown, and such cycles are skipped.
+    pub peck_retract: Option<f64>,
+}
+
+impl Default for DrillingCodes {
+    fn default() -> Self {
+        let cycles = [
+            ("G73", DrillKind::HighSpeedPeck),
+            ("G81", DrillKind::Drill),
+            ("G82", DrillKind::DrillDwell),
+            ("G83", DrillKind::Peck),
+            ("G85", DrillKind::Bore),
+            ("G86", DrillKind::BoreSpindleStop),
+            ("G89", DrillKind::BoreDwell),
+        ];
+        Self {
+            expand: false,
+            cycles: cycles.iter().map(|(c, k)| (c.to_string(), *k)).collect(),
+            return_initial: codes(&[Code::g(98.0)]),
+            return_r: codes(&[Code::g(99.0)]),
+            default_return: ReturnLevel::Initial,
+            r_word: 'R',
+            peck_word: 'Q',
+            dwell_word: 'P',
+            repeat_word: 'K',
+            peck_clearance: None,
+            peck_retract: None,
+        }
+    }
+}
+
+impl DrillingCodes {
+    /// What the cycle selected by `G<number>` does, if it is listed.
+    pub fn kind(&self, number: u16) -> Option<DrillKind> {
+        self.cycles.iter().find_map(|(code, kind)| {
+            let c: Code = code.parse().ok()?;
+            c.same(Code::g(f64::from(number))).then_some(*kind)
+        })
+    }
+
+    /// The listed cycle codes, parsed; `Err` names one that is not a G code.
+    pub fn cycle_codes(&self) -> Result<Vec<Code>, String> {
+        self.cycles
+            .keys()
+            .map(|k| match k.parse::<Code>() {
+                Ok(c) if c.letter == 'G' => Ok(c),
+                _ => Err(format!(
+                    "drilling.cycles: {k:?} - must be a G code, for example \"G81\""
+                )),
+            })
+            .collect()
+    }
 }
 
 /// Codes of a lathe in FANUC's G code system A. They are read only when the
@@ -418,6 +559,7 @@ impl Default for GCode {
             ],
             turning_axes: vec!['U', 'W'],
             turning: TurningCodes::default(),
+            drilling: DrillingCodes::default(),
         }
     }
 }
@@ -503,6 +645,8 @@ impl GCode {
             &self.shifts.local,
             &self.shifts.preset,
             &self.shifts.preset_cancel,
+            &self.drilling.return_initial,
+            &self.drilling.return_r,
         ]
         .into_iter()
         .flatten()
@@ -625,6 +769,50 @@ impl GCode {
             if r.set.is_empty() {
                 return Err(format!("transforms[{i}].set: needs at least one code"));
             }
+        }
+        let dr = &self.drilling;
+        for code in dr.cycle_codes()? {
+            if !(code.number.is_finite() && code.number >= 0.0 && code.number.fract() == 0.0) {
+                return Err(format!(
+                    "drilling.cycles: {code} - must be a whole, non-negative number"
+                ));
+            }
+        }
+        let words = [
+            ("drilling.r_word", dr.r_word),
+            ("drilling.peck_word", dr.peck_word),
+            ("drilling.dwell_word", dr.dwell_word),
+            ("drilling.repeat_word", dr.repeat_word),
+        ];
+        for (i, &(name, c)) in words.iter().enumerate() {
+            letter(name, c)?;
+            if axes.contains(&c) {
+                return Err(format!("{name}: '{c}' is an axis letter"));
+            }
+            if let Some((other, _)) = words[..i].iter().find(|w| w.1 == c) {
+                return Err(format!("{name}: the same letter as {other}"));
+            }
+        }
+        for (name, v) in [
+            ("drilling.peck_clearance", dr.peck_clearance),
+            ("drilling.peck_retract", dr.peck_retract),
+        ] {
+            if let Some(v) = v
+                && !(v.is_finite() && v > 0.0)
+            {
+                return Err(format!(
+                    "{name}: expected a finite number greater than zero, got {v}"
+                ));
+            }
+        }
+        if let Some(c) = dr
+            .return_initial
+            .iter()
+            .find(|c| dr.return_r.iter().any(|r| r.same(**c)))
+        {
+            return Err(format!(
+                "drilling: {c} is in both return_initial and return_r"
+            ));
         }
         Ok(())
     }

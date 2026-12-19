@@ -7,7 +7,7 @@
 //! as motion.
 
 use crate::arc::{ArcError, ArcMove, ArcRules};
-use crate::gcode::{Code, GCode, LostAxes, ReportAs};
+use crate::gcode::{Code, DrillKind, GCode, LostAxes, ReportAs, ReturnLevel};
 use crate::geom::{Frame, V3, Z, dist, dot, lerp3, normalize, slerp};
 use crate::kinematics::Kinematics;
 use crate::rapid::{Joints, dogleg};
@@ -15,7 +15,7 @@ use crate::settings::{Rapid, Settings};
 use crate::subprogram::{NotExpanded, Role, expand};
 use crate::words::Words;
 use nclex::lex::TokenKind;
-use nclex::modal::{self, Distance, FeedMode, Motion, SpeedMode};
+use nclex::modal::{self, Distance, FeedMode, Motion, Plane, SpeedMode};
 use nclex::program::{Line, Program};
 use nclex::state::{State, states};
 use schemars::JsonSchema;
@@ -184,6 +184,9 @@ pub struct Segment {
     /// The original lines of the calls the block is inside, outermost first;
     /// empty in the main program.
     pub calls: Vec<usize>,
+    /// The drilling cycle (`G83`) the move is part of; `None` for a block
+    /// of its own.
+    pub cycle: Option<String>,
 }
 
 impl Segment {
@@ -203,9 +206,15 @@ pub enum SkipReason {
     /// move, probing, a subprogram, a cycle, a coordinate transform).
     UnknownPosition { axes: Vec<char> },
     /// A canned cycle (`G81` ..., on a lathe `G71` ... and `G90`) is not
-    /// expanded. On a lathe the blocks of the contour a cycle cuts (from
+    /// expanded, and why; `word` names the word for `UnknownWord` and
+    /// `MissingWord`. On a lathe the blocks of the contour a cycle cuts (from
     /// `G71 P Q` to the block numbered `Q`) are skipped with it.
-    CannedCycle { code: String },
+    CannedCycle {
+        code: String,
+        why: CycleNotBuilt,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        word: Option<char>,
+    },
     /// An arc with neither a radius nor a centre in its plane.
     ArcWithoutCentre,
     /// The radius is less than half the chord by more than
@@ -252,6 +261,50 @@ pub enum SkipReason {
     /// B/C table. The block is not built; the other axes in it end where it
     /// says, and later blocks are built as if these axes had not moved.
     ForeignAxis { axes: Vec<char> },
+}
+
+/// Why a canned cycle was not built. Codes and words in the descriptions
+/// are the defaults of `gcode.drilling`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum CycleNotBuilt {
+    /// Drilling cycles are not built: `gcode.drilling.expand` is off.
+    Disabled,
+    /// A cycle of a lathe: turning, threading, drilling and grooving cycles
+    /// are not built.
+    Turning,
+    /// A cycle `gcode.drilling.cycles` does not list (`G84` tapping, `G76`
+    /// fine boring, ...).
+    NotListed,
+    /// The block has a word the cycle does not define (`I`, a rotary axis):
+    /// what the control does with it is not known.
+    UnknownWord,
+    /// A word the cycle needs was never given: the R level `R`, the bottom
+    /// `Z`, or the peck depth `Q` (greater than 0).
+    MissingWord,
+    /// The block sets cycle data (`R`, `Q`, `K`) but has no axis word:
+    /// whether the control drills a hole there differs.
+    NoAxisWord,
+    /// The positioning plane is not `G17`: the hole would not be along Z.
+    Plane,
+    /// TCP is on.
+    Tcp,
+    /// The hole position, the initial level or a level's shift is unknown.
+    UnknownPosition,
+    /// The levels are not in order: the R level must be below or at the
+    /// initial level and above the bottom, and the peck clearance or retract
+    /// at most the peck depth (more would take the tool above the R level
+    /// after the first peck, which controls may not do).
+    Levels,
+    /// `R` or `Z` was given in the other distance mode (`G90`, `G91`) than
+    /// the block's, and not given again.
+    DistanceChanged,
+    /// The tilted plane changed while the cycle was active.
+    PlaneChanged,
+    /// `peck_clearance` (for `G83`) or `peck_retract` (for `G73`) is not
+    /// set: the moves between pecks are not known.
+    PeckParameter,
+    /// The repetition count is not a whole number from 1 to 9999.
+    Repeat,
 }
 
 /// A block that was not built.
@@ -309,6 +362,15 @@ pub struct Subprograms {
     pub calls: usize,
     /// Lines read from called bodies, each repetition counted.
     pub lines: usize,
+}
+
+/// A canned cycle `code` not built, for `why`.
+fn canned(code: String, why: CycleNotBuilt) -> SkipReason {
+    SkipReason::CannedCycle {
+        code,
+        why,
+        word: None,
+    }
 }
 
 /// The spindle speed in revolutions per minute: the S word in G97, `None`
@@ -400,6 +462,33 @@ struct Tracker {
     units: Option<Units>,
     /// The units the feed was last given in.
     feed_units: Option<Units>,
+    /// Where a drilling cycle returns after each hole (`G98`, `G99`).
+    return_level: ReturnLevel,
+    /// The data of the active drilling cycle; `None` outside one.
+    cycle: Option<CycleData>,
+}
+
+/// A level of a drilling cycle (`R`, `Z`) as given.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Level {
+    /// In `G90`: the position in the work system; `None` if the shift was
+    /// unknown.
+    Absolute(Option<f64>),
+    /// In `G91`: `R` from the initial level, `Z` from the R level.
+    Incremental(f64),
+}
+
+/// What a drilling cycle keeps from block to block (FANUC: modal data).
+#[derive(Debug, Clone, Copy)]
+struct CycleData {
+    /// Z when the cycle began; `None` if unknown.
+    initial: Option<f64>,
+    /// The tilted plane when it began.
+    frame: Option<Frame>,
+    r: Option<Level>,
+    z: Option<Level>,
+    /// Peck depth.
+    q: Option<f64>,
 }
 
 /// The program letters of the axes [X, Y, Z, tilt, rotary] and how their
@@ -489,10 +578,21 @@ impl Tracker {
 
 enum Outcome {
     Segment(Box<Segment>),
+    /// The moves of a drilling cycle, in the order they run.
+    Segments(Vec<Segment>),
     Skip(SkipReason),
     Nothing,
     /// The build cannot go on: see [`Modal::of`].
     Fail(String),
+}
+
+/// How the points of a block become poses: its mode, tilted plane and, for
+/// TCP by vector, the tool axis vectors at its start and end.
+#[derive(Clone, Copy)]
+struct View {
+    mode: Mode,
+    frame: Frame,
+    vectors: Option<(V3, V3)>,
 }
 
 /// Builds the path. The settings must pass [`Settings::validate`].
@@ -623,6 +723,8 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             contour: None,
             units: None,
             feed_units: None,
+            return_level: g.drilling.default_return,
+            cycle: None,
         },
     };
     let mut out = Toolpath {
@@ -648,6 +750,13 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
                 s.line = at;
                 s.calls = e.calls(walk).to_vec();
                 out.segments.push(*s);
+            }
+            Outcome::Segments(list) => {
+                for mut s in list {
+                    s.line = at;
+                    s.calls = e.calls(walk).to_vec();
+                    out.segments.push(s);
+                }
             }
             Outcome::Skip(reason) => out.skipped.push(Skipped {
                 line: at,
@@ -724,7 +833,7 @@ impl Builder<'_> {
             return Some(if self.mentioned(w).is_empty() {
                 Outcome::Nothing
             } else {
-                Outcome::Skip(SkipReason::CannedCycle { code })
+                Outcome::Skip(canned(code, CycleNotBuilt::Turning))
             });
         }
         let t = &self.g.turning;
@@ -739,7 +848,7 @@ impl Builder<'_> {
         {
             self.t.contour = Some((q, code.clone()));
         }
-        Some(Outcome::Skip(SkipReason::CannedCycle { code }))
+        Some(Outcome::Skip(canned(code, CycleNotBuilt::Turning)))
     }
 
     /// How many pieces a turn of `turn` degrees needs (at least 1).
@@ -761,13 +870,15 @@ impl Builder<'_> {
         role: Role,
         walk: usize,
     ) -> Outcome {
-        let m = self.m;
         let g = self.g;
         let units = Units::of(state);
         if let Some(f) = self.feed_letter
             && w.get(f).is_some()
         {
             self.t.feed_units = Some(units);
+        }
+        if !self.lathe {
+            self.cycle_data(state, w);
         }
 
         // Turning cycles first: their words are parameters, and their codes
@@ -948,6 +1059,22 @@ impl Builder<'_> {
             }
         }
 
+        // Cycle data without an axis word: controls differ in whether that
+        // drills a hole.
+        let dr = &g.drilling;
+        if let (false, true, Some(Motion::Cycle(n))) = (self.lathe, dr.expand, state.motion())
+            && dr.kind(n).is_some()
+            && self.mentioned(w).is_empty()
+            && [dr.r_word, dr.peck_word, dr.repeat_word]
+                .iter()
+                .any(|&a| w.get(a).is_some())
+        {
+            return Outcome::Skip(canned(
+                Code::g(f64::from(n)).to_string(),
+                CycleNotBuilt::NoAxisWord,
+            ));
+        }
+
         // A turning cycle stays modal (G90 X..): nclex may not count its
         // blocks as moves, the cycle branch below must see them.
         let cycle = matches!(state.motion(), Some(Motion::Cycle(_)));
@@ -989,6 +1116,15 @@ impl Builder<'_> {
         // A cycle before a foreign axis: its Z words are the hole bottom or
         // the turning end, not where the tool stays.
         if let Some(Motion::Cycle(n)) = state.motion() {
+            let code = Code::g(f64::from(n)).to_string();
+            let outcome = if self.lathe {
+                Outcome::Skip(canned(code, CycleNotBuilt::Turning))
+            } else {
+                self.drill(state, w, n, absolute, &shift, units)
+            };
+            if !matches!(outcome, Outcome::Skip(_)) {
+                return outcome;
+            }
             if self.lathe {
                 // Turning, threading and drilling cycles on a lathe end
                 // where the control says, not where the words say.
@@ -1007,9 +1143,7 @@ impl Builder<'_> {
             }
             let rotary: Vec<usize> = self.mentioned(w).into_iter().filter(|&k| k >= 3).collect();
             self.t.forget(rotary);
-            return Outcome::Skip(SkipReason::CannedCycle {
-                code: Code::g(f64::from(n)).to_string(),
-            });
+            return outcome;
         }
         if !foreign.is_empty() {
             self.advance(w, absolute, &shift);
@@ -1069,141 +1203,34 @@ impl Builder<'_> {
             });
         }
 
-        let mode = match (self.t.tcp, self.t.frame) {
-            (Tcp::Off, Some(_)) => Mode::Tilted,
-            (Tcp::Off, None) => Mode::Plain,
-            _ => Mode::Tcp,
-        };
-        let frame = self.t.frame.unwrap_or(Frame::IDENTITY);
-        let vectors = match (self.t.tcp, vector_start.or(self.t.vector), self.t.vector) {
-            (Tcp::Vector, Some(a), Some(b)) => Some((a, b)),
-            _ => None,
-        };
-        // Pose at work point `local` with work angles (b, c) at block
-        // fraction f. `prev` are the previous pose's angles, for inverse kinematics.
-        let pose = |local: V3, b: f64, c: f64, f: f64, prev: [f64; 2]| {
-            let (tip, axis, rotary) = match mode {
-                Mode::Tilted => (frame.point(local), frame.vector(Z), [b, c]),
-                Mode::Tcp => match vectors {
-                    Some((v0, v1)) => {
-                        let axis = slerp(v0, v1, f);
-                        let rotary = m.angles(axis, prev).unwrap_or(prev);
-                        (frame.point(local), axis, rotary)
-                    }
-                    None => (frame.point(local), m.tool_axis([b, c]), [b, c]),
-                },
-                Mode::Plain => (
-                    m.machine_to_part(local, [b, c]),
-                    m.tool_axis([b, c]),
-                    [b, c],
-                ),
-            };
-            let machine = match mode {
-                Mode::Plain => local,
-                _ => m.part_to_machine(tip, rotary),
-            };
-            Pose {
-                tip,
-                axis,
-                rotary,
-                machine,
-            }
-        };
-        let feed = match state.motion() {
-            Some(Motion::Rapid) => None,
-            // Given in other units: not converted.
-            _ if self.t.feed_units.is_some_and(|f| f != units) => None,
-            _ => match state.feed_mode() {
-                FeedMode::PerMinute => state.feed().map(|f| f.to_f64()),
-                FeedMode::PerRevolution => {
-                    state.feed().zip(rpm(state)).map(|(f, s)| f.to_f64() * s)
-                }
-                // Inverse time or another mode this build does not know.
+        let view = View {
+            mode: self.mode(),
+            frame: self.t.frame.unwrap_or(Frame::IDENTITY),
+            vectors: match (self.t.tcp, vector_start.or(self.t.vector), self.t.vector) {
+                (Tcp::Vector, Some(a), Some(b)) => Some((a, b)),
                 _ => None,
             },
         };
+        let mode = view.mode;
+        let pose = |local: V3, b: f64, c: f64, f: f64, prev: [f64; 2]| {
+            self.pose(view, local, [b, c], f, prev)
+        };
+        let feed = self.feed(state, units, state.motion() == Some(Motion::Rapid));
 
         let (s3, e3) = ([start[0], start[1], start[2]], [end[0], end[1], end[2]]);
         let (b0, b1, c0, c1) = (start[3], end[3], start[4], end[4]);
-        let mut turns = (b1 - b0).abs().max((c1 - c0).abs());
-        if let Some((v0, v1)) = vectors {
-            turns = turns.max(dot(v0, v1).clamp(-1.0, 1.0).acos().to_degrees());
-        }
         let limit = self.settings.max_poses_per_segment;
         let too_many = |needed: usize| Outcome::Skip(SkipReason::TooManyPoses { needed, limit });
 
         let (kind, poses) = match state.motion() {
-            Some(Motion::Rapid) => {
-                let dogleg_rates = match self.settings.rapid {
-                    Rapid::Dogleg { rates, tcp } if mode != Mode::Tcp || tcp => Some(rates),
-                    _ => None,
-                };
-                let poses = match dogleg_rates {
-                    Some(rates) => {
-                        let p0 = pose(s3, b0, c0, 0.0, self.t.angles);
-                        let p1 = pose(e3, b1, c1, 1.0, p0.rotary);
-                        let joints = |p: &Pose| {
-                            [
-                                p.machine[0],
-                                p.machine[1],
-                                p.machine[2],
-                                p.rotary[0],
-                                p.rotary[1],
-                            ]
-                        };
-                        let (nodes, _) = dogleg(joints(&p0), joints(&p1), rates);
-                        let legs: Vec<usize> = nodes
-                            .windows(2)
-                            .map(|l| {
-                                self.pieces(
-                                    (l[1][3] - l[0][3]).abs().max((l[1][4] - l[0][4]).abs()),
-                                )
-                            })
-                            .collect();
-                        let needed = legs.iter().fold(1usize, |a, &n| a.saturating_add(n));
-                        if needed > limit {
-                            return too_many(needed);
-                        }
-                        let mut poses = vec![p0];
-                        for (leg, &n) in nodes.windows(2).zip(&legs) {
-                            for i in 1..=n {
-                                let j = lerp5(leg[0], leg[1], i as f64 / n as f64);
-                                let (machine, rotary) = ([j[0], j[1], j[2]], [j[3], j[4]]);
-                                let axis = match mode {
-                                    Mode::Tilted => frame.vector(Z),
-                                    _ => m.tool_axis(rotary),
-                                };
-                                poses.push(Pose {
-                                    tip: m.machine_to_part(machine, rotary),
-                                    axis,
-                                    rotary,
-                                    machine,
-                                });
-                            }
-                        }
-                        *poses.last_mut().expect("at least two poses") = p1;
-                        poses
-                    }
-                    None => {
-                        let n = self.pieces(turns);
-                        if n.saturating_add(1) > limit {
-                            return too_many(n.saturating_add(1));
-                        }
-                        self.straight(&pose, s3, e3, [b0, b1, c0, c1], n)
-                    }
-                };
-                (Kind::Rapid, poses)
-            }
-            Some(Motion::Linear) => {
-                let n = self.pieces(turns);
-                if n.saturating_add(1) > limit {
-                    return too_many(n.saturating_add(1));
-                }
-                (
-                    Kind::Linear,
-                    self.straight(&pose, s3, e3, [b0, b1, c0, c1], n),
-                )
-            }
+            Some(Motion::Rapid) => match self.straight_move(true, view, start, end) {
+                Ok(poses) => (Kind::Rapid, poses),
+                Err(reason) => return Outcome::Skip(reason),
+            },
+            Some(Motion::Linear) => match self.straight_move(false, view, start, end) {
+                Ok(poses) => (Kind::Linear, poses),
+                Err(reason) => return Outcome::Skip(reason),
+            },
             Some(Motion::ArcClockwise) | Some(Motion::ArcCounterClockwise) => {
                 // Centre words given absolutely are shifted like the ends.
                 let centre_shift = match [shift[0], shift[1], shift[2]] {
@@ -1262,7 +1289,407 @@ impl Builder<'_> {
             frame: self.t.frame,
             poses,
             calls: Vec::new(),
+            cycle: None,
         }))
+    }
+
+    /// Keeps the return level and the data of a drilling cycle: modal, read
+    /// in every block, before anything in it moves.
+    fn cycle_data(&mut self, state: &State, w: &Words) {
+        let dr = &self.g.drilling;
+        if w.any(&dr.return_initial).is_some() {
+            self.t.return_level = ReturnLevel::Initial;
+        } else if w.any(&dr.return_r).is_some() {
+            self.t.return_level = ReturnLevel::R;
+        }
+        if !matches!(state.motion(), Some(Motion::Cycle(_))) {
+            self.t.cycle = None;
+            return;
+        }
+        let absolute = state.distance() == Distance::Absolute;
+        let shift_z = self.t.shift(2);
+        let z = match self.ax.end(w, 2, absolute) {
+            End::Absolute(v) => Some(Level::Absolute(shift_z.map(|s| v + s))),
+            End::By(v) => Some(Level::Incremental(v)),
+            End::Both => Some(Level::Absolute(None)),
+            End::Same => None,
+        };
+        let r = w.get(dr.r_word).map(|v| match absolute {
+            true => Level::Absolute(shift_z.map(|s| v + s)),
+            false => Level::Incremental(v),
+        });
+        let q = w.get(dr.peck_word);
+        let (initial, frame) = (self.t.pos[2], self.t.frame);
+        let c = self.t.cycle.get_or_insert(CycleData {
+            initial,
+            frame,
+            r: None,
+            z: None,
+            q: None,
+        });
+        c.r = r.or(c.r);
+        c.z = z.or(c.z);
+        c.q = q.or(c.q);
+    }
+
+    /// The moves of drilling cycle `G<n>` in this block, one segment each, or
+    /// why it is not built. Nothing is tracked here when it is not.
+    fn drill(
+        &mut self,
+        state: &State,
+        w: &Words,
+        n: u16,
+        absolute: bool,
+        shift: &[Option<f64>; 5],
+        units: Units,
+    ) -> Outcome {
+        let dr = &self.g.drilling;
+        let code = Code::g(f64::from(n)).to_string();
+        let no = |why| Outcome::Skip(canned(code.clone(), why));
+        let no_word = |why, word| {
+            Outcome::Skip(SkipReason::CannedCycle {
+                code: code.clone(),
+                why,
+                word: Some(word),
+            })
+        };
+        if !dr.expand {
+            return no(CycleNotBuilt::Disabled);
+        }
+        let Some(kind) = dr.kind(n) else {
+            return no(CycleNotBuilt::NotListed);
+        };
+        let mut allowed = vec![dr.r_word, dr.dwell_word, dr.repeat_word, 'D'];
+        allowed.extend(self.g.linear_axes);
+        allowed.extend(['G', 'M', 'N', 'O', 'F', 'S', 'T', 'H']);
+        if kind.pecks() {
+            allowed.push(dr.peck_word);
+        }
+        if let Some(a) = w.letters().find(|a| !allowed.contains(a)) {
+            return no_word(CycleNotBuilt::UnknownWord, a);
+        }
+        if state.plane() != Plane::XY {
+            return no(CycleNotBuilt::Plane);
+        }
+        if self.t.tcp != Tcp::Off {
+            return no(CycleNotBuilt::Tcp);
+        }
+        let repeats = w.get(dr.repeat_word).unwrap_or(1.0);
+        if !(repeats.fract() == 0.0 && (1.0..=9999.0).contains(&repeats)) {
+            return no(CycleNotBuilt::Repeat);
+        }
+        let c = self
+            .t
+            .cycle
+            .expect("cycle data are kept before the block is built");
+        if c.frame != self.t.frame {
+            return no(CycleNotBuilt::PlaneChanged);
+        }
+        let Some(initial) = c.initial else {
+            return no(CycleNotBuilt::UnknownPosition);
+        };
+        // A level as a position, given the one it is measured from.
+        let level = |l: Option<Level>, word: char, from: f64| match l {
+            None => Err(no_word(CycleNotBuilt::MissingWord, word)),
+            Some(Level::Absolute(_)) if !absolute => Err(no(CycleNotBuilt::DistanceChanged)),
+            Some(Level::Incremental(_)) if absolute => Err(no(CycleNotBuilt::DistanceChanged)),
+            Some(Level::Absolute(None)) => Err(no(CycleNotBuilt::UnknownPosition)),
+            Some(Level::Absolute(Some(v))) => Ok(v),
+            Some(Level::Incremental(d)) => Ok(from + d),
+        };
+        let r = match level(c.r, dr.r_word, initial) {
+            Ok(v) => v,
+            Err(o) => return o,
+        };
+        let bottom = match level(c.z, self.g.linear_axes[2], r) {
+            Ok(v) => v,
+            Err(o) => return o,
+        };
+        let eps = self.settings.min_move;
+        if !(bottom < r - eps && r <= initial + eps) {
+            return no(CycleNotBuilt::Levels);
+        }
+        let peck = if kind.pecks() {
+            let q = match c.q {
+                Some(q) if q > eps => q,
+                _ => return no_word(CycleNotBuilt::MissingWord, dr.peck_word),
+            };
+            let back = match kind {
+                DrillKind::Peck => dr.peck_clearance,
+                _ => dr.peck_retract,
+            };
+            let Some(back) = back else {
+                return no(CycleNotBuilt::PeckParameter);
+            };
+            // More would come back in above the R level after the first
+            // peck.
+            if back > q + eps {
+                return no(CycleNotBuilt::Levels);
+            }
+            Some((q, back))
+        } else {
+            None
+        };
+        if let Some(k) = (0..3).find(|&k| shift[k] != Some(0.0))
+            && self.t.frame.is_some()
+        {
+            // As for any move: how a shift and a tilted plane combine
+            // differs between controls.
+            return Outcome::Skip(SkipReason::Transform {
+                code: self.t.shift_by[k].clone().unwrap_or_default(),
+            });
+        }
+        let ret = match self.t.return_level {
+            ReturnLevel::Initial => initial,
+            ReturnLevel::R => r,
+        };
+
+        // The holes, from where the tool is.
+        let pos = self.t.pos;
+        let (Some(mut cx), Some(mut cy), Some(mut cz), Some(b), Some(cc)) =
+            (pos[0], pos[1], pos[2], pos[3], pos[4])
+        else {
+            return no(CycleNotBuilt::UnknownPosition);
+        };
+        let at = |k: usize, from: f64| match self.ax.end(w, k, absolute) {
+            End::Absolute(v) => shift[k].map(|s| v + s),
+            End::By(v) => Some(from + v),
+            End::Same => Some(from),
+            End::Both => None,
+        };
+        // (rapid, from, to) in the work system.
+        let mut moves: Vec<(bool, V3, V3)> = Vec::new();
+        let limit = self.settings.max_poses_per_segment;
+        for _ in 0..repeats as usize {
+            let (Some(hx), Some(hy)) = (at(0, cx), at(1, cy)) else {
+                return no(CycleNotBuilt::UnknownPosition);
+            };
+            moves.push((true, [cx, cy, cz], [hx, hy, cz]));
+            // The moves along Z at the hole: (rapid, to).
+            let mut zs: Vec<(bool, f64)> = vec![(true, r)];
+            match peck {
+                None => zs.push((false, bottom)),
+                Some((q, back)) => {
+                    let mut depth = r;
+                    loop {
+                        depth = (depth - q).max(bottom);
+                        zs.push((false, depth));
+                        if depth <= bottom + eps {
+                            break;
+                        }
+                        if kind == DrillKind::Peck {
+                            zs.push((true, r));
+                        }
+                        zs.push((true, depth + back));
+                        if moves.len() + zs.len() > limit {
+                            return Outcome::Skip(SkipReason::TooManyPoses {
+                                needed: moves.len() + zs.len(),
+                                limit,
+                            });
+                        }
+                    }
+                }
+            }
+            if kind.feeds_out() {
+                zs.push((false, r));
+            }
+            zs.push((true, ret));
+            let mut z = cz;
+            for (rapid, to) in zs {
+                moves.push((rapid, [hx, hy, z], [hx, hy, to]));
+                z = to;
+            }
+            (cx, cy, cz) = (hx, hy, z);
+            if moves.len() > limit {
+                return Outcome::Skip(SkipReason::TooManyPoses {
+                    needed: moves.len(),
+                    limit,
+                });
+            }
+        }
+
+        let view = View {
+            mode: self.mode(),
+            frame: self.t.frame.unwrap_or(Frame::IDENTITY),
+            vectors: None,
+        };
+        let modal = match Modal::of(state, &self.t.wcs, *shift) {
+            Ok(m) => m,
+            Err(e) => return Outcome::Fail(e),
+        };
+        let feed = self.feed(state, units, false);
+        let mut segments = Vec::new();
+        for (rapid, from, to) in moves {
+            if dist(from, to) <= eps {
+                continue;
+            }
+            let five = |p: V3| [p[0], p[1], p[2], b, cc];
+            let poses = match self.straight_move(rapid, view, five(from), five(to)) {
+                Ok(p) => p,
+                Err(reason) => return Outcome::Skip(reason),
+            };
+            segments.push(Segment {
+                line: 0,
+                kind: if rapid { Kind::Rapid } else { Kind::Linear },
+                mode: view.mode,
+                feed: if rapid { None } else { feed },
+                modal: modal.clone(),
+                frame: self.t.frame,
+                poses,
+                calls: Vec::new(),
+                cycle: Some(code.clone()),
+            });
+        }
+        if let Some(last) = segments.last().and_then(|s| s.poses.last()) {
+            self.t.angles = last.rotary;
+        }
+        self.t.pos[0] = Some(cx);
+        self.t.pos[1] = Some(cy);
+        self.t.pos[2] = Some(cz);
+        if segments.is_empty() {
+            Outcome::Nothing
+        } else {
+            Outcome::Segments(segments)
+        }
+    }
+
+    /// The mode of a block built now.
+    fn mode(&self) -> Mode {
+        match (self.t.tcp, self.t.frame) {
+            (Tcp::Off, Some(_)) => Mode::Tilted,
+            (Tcp::Off, None) => Mode::Plain,
+            _ => Mode::Tcp,
+        }
+    }
+
+    /// The pose at work point `local` with work angles `[b, c]` at block
+    /// fraction `f`. `prev` are the previous pose's angles, for inverse
+    /// kinematics.
+    fn pose(&self, v: View, local: V3, [b, c]: [f64; 2], f: f64, prev: [f64; 2]) -> Pose {
+        let m = self.m;
+        let (tip, axis, rotary) = match v.mode {
+            Mode::Tilted => (v.frame.point(local), v.frame.vector(Z), [b, c]),
+            Mode::Tcp => match v.vectors {
+                Some((v0, v1)) => {
+                    let axis = slerp(v0, v1, f);
+                    let rotary = m.angles(axis, prev).unwrap_or(prev);
+                    (v.frame.point(local), axis, rotary)
+                }
+                None => (v.frame.point(local), m.tool_axis([b, c]), [b, c]),
+            },
+            Mode::Plain => (
+                m.machine_to_part(local, [b, c]),
+                m.tool_axis([b, c]),
+                [b, c],
+            ),
+        };
+        let machine = match v.mode {
+            Mode::Plain => local,
+            _ => m.part_to_machine(tip, rotary),
+        };
+        Pose {
+            tip,
+            axis,
+            rotary,
+            machine,
+        }
+    }
+
+    /// The feed of a move in units per minute; `None` for a rapid and when
+    /// unknown.
+    fn feed(&self, state: &State, units: Units, rapid: bool) -> Option<f64> {
+        if rapid {
+            return None;
+        }
+        // Given in other units: not converted.
+        if self.t.feed_units.is_some_and(|f| f != units) {
+            return None;
+        }
+        match state.feed_mode() {
+            FeedMode::PerMinute => state.feed().map(|f| f.to_f64()),
+            FeedMode::PerRevolution => state.feed().zip(rpm(state)).map(|(f, s)| f.to_f64() * s),
+            // Inverse time or another mode this build does not know.
+            _ => None,
+        }
+    }
+
+    /// The poses of a straight move from `start` to `end`, `[X, Y, Z, tilt,
+    /// rotary]` in the work system: a rapid (`G0`, built as `rapid` says) or
+    /// a line.
+    fn straight_move(
+        &self,
+        rapid: bool,
+        v: View,
+        start: [f64; 5],
+        end: [f64; 5],
+    ) -> Result<Vec<Pose>, SkipReason> {
+        let m = self.m;
+        let (mode, frame) = (v.mode, v.frame);
+        let pose = |local: V3, b: f64, c: f64, f: f64, prev: [f64; 2]| {
+            self.pose(v, local, [b, c], f, prev)
+        };
+        let (s3, e3) = ([start[0], start[1], start[2]], [end[0], end[1], end[2]]);
+        let (b0, b1, c0, c1) = (start[3], end[3], start[4], end[4]);
+        let mut turns = (b1 - b0).abs().max((c1 - c0).abs());
+        if let Some((v0, v1)) = v.vectors {
+            turns = turns.max(dot(v0, v1).clamp(-1.0, 1.0).acos().to_degrees());
+        }
+        let limit = self.settings.max_poses_per_segment;
+        let too_many = |needed: usize| Err(SkipReason::TooManyPoses { needed, limit });
+        let dogleg_rates = match self.settings.rapid {
+            Rapid::Dogleg { rates, tcp } if rapid && (mode != Mode::Tcp || tcp) => Some(rates),
+            _ => None,
+        };
+        Ok(match dogleg_rates {
+            Some(rates) => {
+                let p0 = pose(s3, b0, c0, 0.0, self.t.angles);
+                let p1 = pose(e3, b1, c1, 1.0, p0.rotary);
+                let joints = |p: &Pose| {
+                    [
+                        p.machine[0],
+                        p.machine[1],
+                        p.machine[2],
+                        p.rotary[0],
+                        p.rotary[1],
+                    ]
+                };
+                let (nodes, _) = dogleg(joints(&p0), joints(&p1), rates);
+                let legs: Vec<usize> = nodes
+                    .windows(2)
+                    .map(|l| self.pieces((l[1][3] - l[0][3]).abs().max((l[1][4] - l[0][4]).abs())))
+                    .collect();
+                let needed = legs.iter().fold(1usize, |a, &n| a.saturating_add(n));
+                if needed > limit {
+                    return too_many(needed);
+                }
+                let mut poses = vec![p0];
+                for (leg, &n) in nodes.windows(2).zip(&legs) {
+                    for i in 1..=n {
+                        let j = lerp5(leg[0], leg[1], i as f64 / n as f64);
+                        let (machine, rotary) = ([j[0], j[1], j[2]], [j[3], j[4]]);
+                        let axis = match mode {
+                            Mode::Tilted => frame.vector(Z),
+                            _ => m.tool_axis(rotary),
+                        };
+                        poses.push(Pose {
+                            tip: m.machine_to_part(machine, rotary),
+                            axis,
+                            rotary,
+                            machine,
+                        });
+                    }
+                }
+                *poses.last_mut().expect("at least two poses") = p1;
+                poses
+            }
+            None => {
+                let n = self.pieces(turns);
+                if n.saturating_add(1) > limit {
+                    return too_many(n.saturating_add(1));
+                }
+                self.straight(&pose, s3, e3, [b0, b1, c0, c1], n)
+            }
+        })
     }
 
     /// A straight line in program coordinates in `n` pieces; when the axes turn,
@@ -2066,7 +2493,7 @@ mod tests {
             "G90G0X0Y0Z10.\nG81X5.Y5.Z-2.R1.F100\nX10.\nG80\nG0Z10.\nG1X20.F100\n\
              G2X30.Y0\nG2X40.Y0R2.\nM30\n",
         );
-        let cycle = || SkipReason::CannedCycle { code: "G81".into() };
+        let cycle = || canned("G81".into(), CycleNotBuilt::Disabled);
         assert_eq!(
             r,
             [
@@ -2168,7 +2595,7 @@ mod tests {
     }
 
     fn cycle(code: &str) -> SkipReason {
-        SkipReason::CannedCycle { code: code.into() }
+        canned(code.into(), CycleNotBuilt::Turning)
     }
 
     #[test]
@@ -2343,5 +2770,293 @@ mod tests {
         let tp = lathe("G0X20.Z2.\nG96S150M3\nG1Z0F0.1\nM30\n");
         assert_eq!(tp.segments[1].feed, None);
         assert_eq!(tp.segments[1].modal.speed, None);
+    }
+
+    // Drilling cycles, with output worked out by hand from FANUC's
+    // descriptions of the 0i-F cycles.
+
+    fn drilling(src: &str, edit: impl FnOnce(&mut crate::gcode::DrillingCodes)) -> Toolpath {
+        let mut s = Settings::default();
+        s.gcode.drilling.expand = true;
+        s.gcode.drilling.peck_clearance = Some(0.5);
+        s.gcode.drilling.peck_retract = Some(1.0);
+        edit(&mut s.gcode.drilling);
+        run_with(src, &s)
+    }
+
+    /// (line, rapid, start, end) of each segment.
+    fn moves(tp: &Toolpath) -> Vec<(usize, bool, V3, V3)> {
+        tp.segments
+            .iter()
+            .map(|s| {
+                let p = &s.poses;
+                (s.line, s.kind == Kind::Rapid, p[0].tip, p[p.len() - 1].tip)
+            })
+            .collect()
+    }
+
+    /// Z moves at hole (x, y): (rapid, from, to).
+    fn at(x: f64, y: f64, zs: &[(bool, f64, f64)]) -> Vec<(bool, V3, V3)> {
+        zs.iter()
+            .map(|&(r, a, b)| (r, [x, y, a], [x, y, b]))
+            .collect()
+    }
+
+    fn check(tp: &Toolpath, line: usize, want: &[(bool, V3, V3)]) {
+        let got: Vec<(bool, V3, V3)> = moves(tp)
+            .into_iter()
+            .filter(|m| m.0 == line)
+            .map(|m| (m.1, m.2, m.3))
+            .collect();
+        assert_eq!(got.len(), want.len(), "line {line}: {got:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                g.0 == w.0 && close(g.1, w.1) && close(g.2, w.2),
+                "line {line}: {g:?}, want {w:?}"
+            );
+        }
+    }
+
+    const START: &str = "G21G90G17G54\nG0X0Y0Z50.\nF200\n";
+
+    #[test]
+    fn g81_returns_to_r_in_g99_and_to_the_initial_level_in_g98() {
+        let tp = drilling(
+            &format!("{START}G99G81X10.Y5.Z-10.R2.\nG98X20.\nG80\nG0X0Y0\nM30\n"),
+            |_| {},
+        );
+        let mut want = vec![(true, [0.0, 0.0, 50.0], [10.0, 5.0, 50.0])];
+        want.extend(at(
+            10.0,
+            5.0,
+            &[(true, 50.0, 2.0), (false, 2.0, -10.0), (true, -10.0, 2.0)],
+        ));
+        check(&tp, 3, &want);
+        // From the R level, as G99 left it, back to the initial level.
+        let mut want = vec![(true, [10.0, 5.0, 2.0], [20.0, 5.0, 2.0])];
+        want.extend(at(20.0, 5.0, &[(false, 2.0, -10.0), (true, -10.0, 50.0)]));
+        check(&tp, 4, &want);
+        // After G80 the tool is known to be at the initial level.
+        check(&tp, 6, &[(true, [20.0, 5.0, 50.0], [0.0, 0.0, 50.0])]);
+        assert!(tp.skipped.iter().all(|s| s.line == 1), "{:?}", tp.skipped);
+        let s = tp
+            .segments
+            .iter()
+            .find(|s| s.line == 3 && s.kind == Kind::Linear);
+        assert_eq!(s.unwrap().feed, Some(200.0));
+        assert!(
+            tp.segments
+                .iter()
+                .filter(|s| s.line == 3)
+                .all(|s| s.cycle.as_deref() == Some("G81"))
+        );
+        assert_eq!(tp.segments.last().unwrap().cycle, None);
+    }
+
+    #[test]
+    fn g83_backs_out_to_r_and_comes_back_to_the_clearance() {
+        let tp = drilling(&format!("{START}G99G83X10.Y5.Z-10.R2.Q4.\nM30\n"), |_| {});
+        let mut want = vec![(true, [0.0, 0.0, 50.0], [10.0, 5.0, 50.0])];
+        want.extend(at(
+            10.0,
+            5.0,
+            &[
+                (true, 50.0, 2.0),
+                (false, 2.0, -2.0),
+                (true, -2.0, 2.0),
+                (true, 2.0, -1.5),
+                (false, -1.5, -6.0),
+                (true, -6.0, 2.0),
+                (true, 2.0, -5.5),
+                (false, -5.5, -10.0),
+                (true, -10.0, 2.0),
+            ],
+        ));
+        check(&tp, 3, &want);
+    }
+
+    #[test]
+    fn g73_backs_out_by_the_retract_only() {
+        let tp = drilling(&format!("{START}G98G73X10.Y5.Z-7.R2.Q4.\nM30\n"), |_| {});
+        let mut want = vec![(true, [0.0, 0.0, 50.0], [10.0, 5.0, 50.0])];
+        want.extend(at(
+            10.0,
+            5.0,
+            &[
+                (true, 50.0, 2.0),
+                (false, 2.0, -2.0),
+                (true, -2.0, -1.0),
+                (false, -1.0, -6.0),
+                (true, -6.0, -5.0),
+                (false, -5.0, -7.0),
+                (true, -7.0, 50.0),
+            ],
+        ));
+        check(&tp, 3, &want);
+    }
+
+    #[test]
+    fn g85_feeds_out_to_r_then_rapids_to_the_initial_level() {
+        let tp = drilling(&format!("{START}G98G85X10.Y5.Z-10.R2.\nM30\n"), |_| {});
+        let mut want = vec![(true, [0.0, 0.0, 50.0], [10.0, 5.0, 50.0])];
+        want.extend(at(
+            10.0,
+            5.0,
+            &[
+                (true, 50.0, 2.0),
+                (false, 2.0, -10.0),
+                (false, -10.0, 2.0),
+                (true, 2.0, 50.0),
+            ],
+        ));
+        check(&tp, 3, &want);
+    }
+
+    #[test]
+    fn in_g91_r_is_from_the_initial_level_z_from_r_and_repeats_step() {
+        // Initial 50, R 48 below it (2), bottom 12 below R (-10); three holes
+        // 10 apart in X.
+        let tp = drilling(&format!("{START}G91G99G81X10.Z-12.R-48.K3\nM30\n"), |_| {});
+        let ends: Vec<V3> = moves(&tp).iter().map(|m| m.3).collect();
+        let want = [
+            [10.0, 0.0, 50.0],
+            [10.0, 0.0, 2.0],
+            [10.0, 0.0, -10.0],
+            [10.0, 0.0, 2.0],
+            [20.0, 0.0, 2.0],
+            [20.0, 0.0, -10.0],
+            [20.0, 0.0, 2.0],
+            [30.0, 0.0, 2.0],
+            [30.0, 0.0, -10.0],
+            [30.0, 0.0, 2.0],
+        ];
+        assert_eq!(ends.len(), want.len(), "{ends:?}");
+        assert!(
+            ends.iter().zip(&want).all(|(a, b)| close(*a, *b)),
+            "{ends:?}"
+        );
+    }
+
+    #[test]
+    fn the_first_block_drills_where_the_tool_is() {
+        // No X Y in the cycle block: the hole is at the current position.
+        let tp = drilling(
+            &format!("{START}G0X3.Y4.\nG98G81Z-5.R1.\nX6.\nM30\n"),
+            |_| {},
+        );
+        check(
+            &tp,
+            4,
+            &at(
+                3.0,
+                4.0,
+                &[(true, 50.0, 1.0), (false, 1.0, -5.0), (true, -5.0, 50.0)],
+            ),
+        );
+        assert_eq!(moves(&tp).iter().filter(|m| m.0 == 5).count(), 4);
+    }
+
+    #[test]
+    fn levels_are_shifted_like_z() {
+        let tp = drilling(
+            &format!("{START}G52Z-20.\nG98G81X10.Y0Z-10.R2.\nM30\n"),
+            |_| {},
+        );
+        let ends: Vec<V3> = moves(&tp)
+            .iter()
+            .filter(|m| m.0 == 4)
+            .map(|m| m.3)
+            .collect();
+        let want = [
+            [10.0, 0.0, 50.0],
+            [10.0, 0.0, -18.0],
+            [10.0, 0.0, -30.0],
+            [10.0, 0.0, 50.0],
+        ];
+        assert!(
+            ends.iter().zip(&want).all(|(a, b)| close(*a, *b)),
+            "{ends:?}"
+        );
+    }
+
+    #[test]
+    fn a_cycle_in_a_tilted_plane_drills_along_its_z() {
+        // The plane turned 90 degrees about X: its Z is -Y of the part.
+        let src = "G21G90G17G54\nG0X0Y0Z50.B0C0\nG68.2X0Y0Z0I0J90.K0\nG0X0Y0Z20.\nF100\n\
+                   G98G81X5.Y0Z-3.R1.\nM30\n";
+        let tp = drilling(src, |_| {});
+        let segs: Vec<&Segment> = tp.segments.iter().filter(|s| s.line == 5).collect();
+        assert_eq!(segs.len(), 4);
+        assert!(segs.iter().all(|s| s.mode == Mode::Tilted));
+        let bottom = segs[2].poses.last().unwrap().tip;
+        let frame = Frame::euler([0.0; 3], ['Z', 'X', 'Z'], [0.0, 90.0, 0.0]);
+        assert!(close(bottom, frame.point([5.0, 0.0, -3.0])), "{bottom:?}");
+    }
+
+    #[test]
+    fn the_default_return_level_is_a_setting() {
+        let tp = drilling(&format!("{START}G81X10.Y0Z-10.R2.\nM30\n"), |d| {
+            d.default_return = ReturnLevel::R;
+        });
+        assert!(close(moves(&tp).last().unwrap().3, [10.0, 0.0, 2.0]));
+    }
+
+    #[test]
+    fn a_cycle_that_cannot_be_followed_says_why() {
+        let why = |src: &str, edit: fn(&mut crate::gcode::DrillingCodes)| -> SkipReason {
+            let tp = drilling(&format!("{START}{src}\nM30\n"), edit);
+            let last = tp.skipped.last().unwrap();
+            assert!(tp.segments.iter().all(|s| s.line != last.line), "{src}");
+            last.reason.clone()
+        };
+        let not = |why| canned("G81".into(), why);
+        let word = |code: &str, why, w| SkipReason::CannedCycle {
+            code: code.into(),
+            why,
+            word: Some(w),
+        };
+        let keep = |_: &mut crate::gcode::DrillingCodes| {};
+        use CycleNotBuilt as C;
+        assert_eq!(why("G81X1.Z-1.R1.", |d| d.expand = false), not(C::Disabled));
+        assert_eq!(
+            why("G84X1.Z-1.R1.", keep),
+            canned("G84".into(), C::NotListed)
+        );
+        assert_eq!(
+            why("G81X1.Z-1.R1.I2.", keep),
+            word("G81", C::UnknownWord, 'I')
+        );
+        assert_eq!(
+            why("G81X1.Z-1.R1.B10.", keep),
+            word("G81", C::UnknownWord, 'B')
+        );
+        assert_eq!(
+            why("G81X1.Z-1.R1.Q1.", keep),
+            word("G81", C::UnknownWord, 'Q')
+        );
+        assert_eq!(why("G81X1.Z-1.", keep), word("G81", C::MissingWord, 'R'));
+        assert_eq!(why("G81X1.R1.", keep), word("G81", C::MissingWord, 'Z'));
+        assert_eq!(why("G83X1.Z-1.R1.", keep), word("G83", C::MissingWord, 'Q'));
+        assert_eq!(why("G81X1.Z-1.R1.\nR2.", keep), not(C::NoAxisWord));
+        assert_eq!(why("G18G81X1.Z-1.R1.", keep), not(C::Plane));
+        assert_eq!(why("G43.4H1G81X1.Z-1.R1.", keep), not(C::Tcp));
+        assert_eq!(why("G81X1.Z3.R2.", keep), not(C::Levels));
+        assert_eq!(why("G81X1.Z-1.R60.", keep), not(C::Levels));
+        assert_eq!(why("G81X1.Z-1.R1.\nG91X1.", keep), not(C::DistanceChanged));
+        assert_eq!(
+            why("G83X1.Z-1.R1.Q1.", |d| d.peck_clearance = None),
+            canned("G83".into(), C::PeckParameter)
+        );
+        assert_eq!(
+            why("G83X1.Z-1.R1.Q0.4", keep),
+            canned("G83".into(), C::Levels)
+        );
+        // A clearance equal to the peck depth comes back in at R: built.
+        let tp = drilling(&format!("{START}G83X1.Z-1.R1.Q0.5\nM30\n"), keep);
+        assert!(tp.segments.iter().any(|s| s.cycle.is_some()));
+        assert_eq!(why("G81X1.Z-1.R1.K0", keep), not(C::Repeat));
+        assert_eq!(why("G81X1.Z-1.R1.K1.5", keep), not(C::Repeat));
+        let tp = drilling("G21G90G17\nG81X1.Y1.Z-1.R1.F100\nM30\n", |_| {});
+        assert_eq!(tp.skipped.last().unwrap().reason, not(C::UnknownPosition));
     }
 }
