@@ -6,7 +6,13 @@ rule does not change: **reliability over completeness**. A feature lands only
 when its geometry is exact or its limits are reported as skipped blocks.
 
 Each milestone has a goal, the work, and exit criteria. Versions are targets,
-not dates.
+not dates. Every item in every milestone follows the same rules:
+
+- built from a documented source (the control's manual), not from a guess;
+- tested against expected output, from a control or a trusted simulator
+  where the item is about geometry;
+- what it cannot build exactly stays skipped, with its reason;
+- nothing that was exact before changes its output.
 
 ## Where we are: 0.3 (experimental)
 
@@ -33,30 +39,61 @@ not dates.
   the program end and the blocks after it are reported, and turning programs
   are refused on a milling machine.
 
-Known gaps: canned cycles (milling and turning), threading and coordinate
-transforms are skipped, not built; one milling machine type; time ignores
-acceleration; validated against synthetic programs and a few private ones,
-not yet against a control or a trusted simulator.
+Known gaps, each shown in the output rather than guessed:
+
+- **Skipped, not built:** canned cycles (milling and turning), threading,
+  coordinate transforms (`G68`, `G51.1`, `G51`), calls of programs in other
+  files and macro calls (`G65`).
+- **Not applied, shown in `modal`:** cutter radius compensation (`G41`/`G42`:
+  the path is the programmed contour, `modal.cutter_comp` says which side) and
+  work offsets (`G54`-`G59`: a block lies in its own system's coordinates,
+  `modal.wcs` says which).
+- **Unknown under constant surface speed** (`G96`) on a lathe: the
+  revolutions, and so `feed` and `time`.
+- **Machines and time:** one milling machine type (table-table); time ignores
+  acceleration.
+- **Validation:** against synthetic programs and a few private ones, not yet
+  against a control or a trusted simulator.
 
 ## 0.3: Trust
 
 Goal: evidence that what ncpath builds is right, and that it never crashes.
 
-- **Reference corpus.** Real programs from CAM posts (Fanuc, Haas, Siemens ISO)
-  with expected output checked against a control or a trusted simulator, kept
-  as golden tests with a tolerance. Each new feature adds cases.
-- **Fuzzing and property tests** (done; the 24 h run is the exit criterion
-  below): `cargo fuzz` on the whole pipeline (arbitrary text and arbitrary
-  settings: no panic, output always validates against the schema); property
-  tests for arcs (endpoints, radius, chord tolerance, direction, helix) and
-  the dogleg (monotonic, time-optimal per axis).
-- **Releases** (done). Tagged releases build Windows, Linux (x86_64, aarch64, static
-  musl) and WASI binaries with checksums; a changelog that lists every format
-  change.
-- **Demo on GitHub Pages** (done): https://0ndrec.github.io/ncpath/, published
-  from `main` by `.github/workflows/pages.yml` with the `.wasm` built from the
-  same commit, once the pre-built JSON matches the native binary and the
-  browser's WASI host gives the same output for every example.
+- **Reference corpus** (open):
+  - at least 20 real programs from CAM posts and controls: Fanuc, Haas and
+    Siemens ISO mills and a FANUC lathe;
+  - each with its machine settings and its expected output, checked against
+    a control or a trusted simulator, and a note of where it came from;
+  - kept as golden tests with a stated tolerance: a change in the output
+    fails the test until the expected file is reviewed;
+  - each new feature and each fixed bug adds a case.
+- **Fuzzing and property tests** (done; the 24 h run is open, see the exit
+  criteria):
+  - `cargo fuzz` targets for arbitrary program text and arbitrary settings:
+    no panic, and the output always validates against the schema;
+  - a short run of each target in CI on every push; long runs by hand
+    ([docs/architecture.md](docs/architecture.md));
+  - property tests for arcs (endpoints, radius, chord tolerance, direction,
+    helix) and the dogleg (monotonic, time-optimal per axis);
+  - every finding gets a regression test with its fix.
+- **Releases** (done):
+  - a tag `vX.Y.Z` that must match `Cargo.toml`; the tests run again before
+    anything is built;
+  - Windows, Linux (x86_64, aarch64, static musl) and WASI binaries, the demo
+    archive and `SHA256SUMS`, built by CI only;
+  - the wasmtime that checks the WASI build is pinned to a version, so that a
+    release does not depend on what "latest" is that day; the Rust toolchain
+    of release builds is still the current stable (open: pin it, and move it
+    on deliberately);
+  - a changelog that lists every format change.
+- **Demo on GitHub Pages** (done):
+  - https://0ndrec.github.io/ncpath/, published from `main` by
+    `.github/workflows/pages.yml`;
+  - the `.wasm` is built from the same commit and published only when the
+    pre-built JSON matches the native binary and the browser's WASI host gives
+    the same output for every example;
+  - your own files are read in the browser and sent nowhere; text must be
+    UTF-8, as on the command line.
 - **Inch programs** (done): G20 output stays in inches end to end; ncpath
   converts no units, and a program that changes units after its first move
   is reported, not drawn in mixed units.
@@ -68,36 +105,68 @@ Goal: evidence that what ncpath builds is right, and that it never crashes.
 - **Work coordinate shifts** (done): `G52`, `G92` and `G92.1` followed
   exactly, axis by axis, by FANUC's rules; a shift that cannot be known is
   reported, not guessed.
-- **Two-axis lathe** (done, minimal): FANUC G code system A with X as a
-  diameter, `U`/`W`, feed per revolution and `G50`; turning cycles,
-  threading, Y and C are reported, not built; `T0303` gives tool and
-  offset, and `machine.tools` the insert. Next: the cycles' start-point
-  return from a documented source, `G96` revolutions from the diameter and
-  the `G50 S` limit, then the cycles themselves (0.4).
+- **Two-axis lathe** (done, minimal):
+  - built: FANUC G code system A with X as a diameter, `U`/`W`, feed per
+    revolution and `G50`; `T0303` gives tool and offset, and `machine.tools`
+    the insert;
+  - reported, not built: turning cycles, threading, and moves of Y and C;
+  - next steps are in 0.4: lathe speeds, then the cycles and threading.
 
-Exit criteria: corpus of at least 20 real programs passing; 24 h of fuzzing
-without a finding; release artifacts produced by CI only.
+Exit criteria:
 
-0.3.0 was released on 2026-12-18 with two of them still open. The 24 h run
-had found a crash (a block with both `M98` and `M97`), fixed in 0.3.0; the
-24 h run on the fixed code had just begun. The reference corpus is not built
-yet. Both go on as 0.3.x work; a finding is fixed in a patch release.
+- corpus of at least 20 real programs passing: **open**;
+- 24 h of fuzzing without a finding: **open**. The first run found a crash (a
+  block with both `M98` and `M97`), fixed in 0.3.0 with a regression test; a
+  run on the fixed code began on 2026-12-18;
+- release artifacts produced by CI only: **met**.
+
+0.3.0 was released on 2026-12-18 with the first two open. They go on as 0.3.x
+work, and a finding is fixed in a patch release. 0.4 depends on the corpus:
+its exit criteria are measured on it.
 
 ## 0.4: Fewer gaps
 
-Goal: build what is skipped today, where it can be built exactly.
+Goal: build what is skipped today, where it can be built exactly. A construct
+that is not yet tested against a control or a simulator stays skipped.
 
-- **Canned cycles** G73, G74, G76, G81-G89 with G98/G99, R, Q, P, L/K repeats,
-  expanded into feed and rapid moves per the configured control. Cycle
-  semantics go into `gcode` settings, not code.
-- **Coordinate transforms**: G68 2-D rotation and G51.1 mirror modelled
-  exactly, and shifts with a tilted plane or TCP; scaling (G51) only when
-  uniform. Unsupported combinations stay skipped.
-- **Subprograms from other files**: M98 P / M198 resolved from a
-  configurable program directory; missing programs reported as skipped, not
-  errors. G65 and macro variables (`#`) only where nclex evaluates them.
-- **Work offsets table**: optional G54-G59 / G54.1 values in settings, so
-  blocks in different systems land in one coordinate frame.
+- **Milling canned cycles:**
+  - `G73`, `G74`, `G76`, `G81`-`G89` with `G98`/`G99`, `R`, `Q`, `P` and
+    `L`/`K` repeats, expanded into feed and rapid moves;
+  - the semantics of each control (Fanuc, Haas and Siemens ISO differ in
+    details such as the repeat word, `K` or `L`) in `gcode` settings, not in
+    code;
+  - a word the configured control does not define keeps the cycle skipped.
+- **Lathe speeds:**
+  - under `G96`, the revolutions from the diameter at each pose, capped by the
+    `G50 S` limit, so that `feed` and `time` are known rather than `null`;
+  - `modal.speed` gives those revolutions.
+- **Turning cycles** (FANUC G code system A; on a lathe `G74` and `G76` are
+  not the milling cycles of the same numbers):
+  - first, where the tool returns after a cycle, from a documented source:
+    until then the position after a cycle stays unknown, as today;
+  - single cycles `G90` and `G94`, then finishing `G70`, then roughing
+    `G71`-`G73` from their contour, then `G74`/`G75` drilling and grooving;
+  - a contour the cycle's rules do not allow (for example one that is not
+    monotonic for a type I `G71`) is skipped with the cycle, not
+    approximated.
+- **Threading:**
+  - `G32`, the `G92` threading cycle and `G76` drawn as their passes, from
+    their documented parameters;
+  - their time from the feed per revolution and the spindle speed; under
+    `G96` the passes are drawn and the time stays unknown.
+- **Coordinate transforms:**
+  - `G68` 2-D rotation and `G51.1` mirror modelled exactly;
+  - shifts with a tilted plane or TCP;
+  - scaling (`G51`) only when uniform; other combinations stay skipped.
+- **Subprograms from other files:**
+  - `M98 P` / `M198` resolved from a configurable program directory;
+  - a missing program is reported as skipped, not as an error;
+  - `G65` and macro variables (`#`) only where nclex evaluates them.
+- **Work offsets table:**
+  - optional `G54`-`G59` / `G54.1` values in settings, so that blocks in
+    different systems land in one coordinate frame;
+  - without values, as today: each block in its own system, `modal.wcs` says
+    which.
 
 Exit criteria: every new construct has golden tests from real controls;
 `summary.skipped` on the corpus drops measurably; nothing previously exact
@@ -107,16 +176,22 @@ changes output.
 
 Goal: the common five-axis layouts.
 
-- **Tool table** in settings (length and radius per H/D) and tool changes
-  tracked per block; output carries the tool geometry.
-- **Head-head** and **head-table** kinematics (they need the tool length for
-  the pivot); four-axis machines with one rotary axis; rotary axes on A/B/C in
-  any combination the closed-form inverse supports.
+- **Tool table for mills** (the lathe already has one for its inserts,
+  `machine.tools`):
+  - length and radius per `H`/`D` in settings;
+  - tool changes tracked per block; the output carries the tool geometry.
+- **Kinematics:**
+  - head-head and head-table, which need the tool length for the pivot;
+  - four-axis machines with one rotary axis; rotary axes on A/B/C in any
+    combination the closed-form inverse supports;
+  - each with the property tests table-table has (forward and inverse agree,
+    limits, pole, angle jumps).
 - **Machine import** from common machine definition formats where the format
   is documented, with the imported values shown by `--print-settings`.
-- **Presets**: a `presets/` directory of settings for typical controls and
-  machines, each with a test program and expected output. Values marked as
-  verified or as examples.
+- **Presets:**
+  - a `presets/` directory of settings for typical controls and machines;
+  - each with a test program and expected output;
+  - values marked as verified or as examples.
 
 Exit criteria: each kinematics passes `check` and matches documentation
 numbers for at least two real machines; presets load without warnings.
@@ -125,12 +200,16 @@ numbers for at least two real machines; presets load without warnings.
 
 Goal: what a simulator needs beyond geometry.
 
-- **Time model** with per-axis acceleration and jerk limits and look-ahead
-  approximation, kept separate from the ideal time; both reported.
+- **Time model:**
+  - per-axis acceleration and jerk limits with a look-ahead approximation;
+  - kept separate from the ideal time; both reported.
 - **Event timeline**: spindle, coolant, tool change, dwell and program stop
   events with their place in the pose stream.
-- **Cutter compensation** (G41/G42) as an opt-in, with clear rules for corner
-  types, or a precise report when the contour cannot be offset.
+- **Cutter compensation** (`G41`/`G42`):
+  - opt-in; off by default, the path stays the programmed contour;
+  - clear rules for corner types, from the control's manual;
+  - a contour that cannot be offset is reported precisely, not offset
+    approximately.
 - **Large programs**: streaming input and bounded memory for NDJSON, so
   programs of millions of lines run in constant memory.
 - **Compact output option** (for example binary arrays alongside JSON
@@ -146,7 +225,9 @@ the corpus; a 10-million-line program runs in bounded memory.
 - Settings format frozen likewise; a migration note for any change.
 - Documentation complete for every field and reason; the demo covers every
   mode.
-- Supported platforms tested in CI on every commit.
+- Every released platform tested in CI on every commit. Today CI tests
+  Windows, Linux x86_64 and WASI on every push; musl and aarch64 are built
+  only for a release.
 
 ## Not planned
 
