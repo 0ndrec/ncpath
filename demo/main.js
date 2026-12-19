@@ -932,8 +932,8 @@ ui.program.addEventListener('change', () => loadExample(ui.program.value));
 // output shown as is; any other JSON file is settings, and the program runs
 // again with them. Text must be UTF-8, as the command line reads it: a file
 // it would refuse is refused here too, not shown with its bytes replaced.
-// A UTF-8 byte order mark at the start (Notepad writes one) is removed and
-// the status line says so; the command line still warns about it.
+// A UTF-8 byte order mark at the start (Notepad writes one) is removed, as
+// the command line removes it, and the status line says so.
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); // we strip the BOM ourselves, to say so
 const BOM = '\uFEFF';
 

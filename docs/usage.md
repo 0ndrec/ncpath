@@ -7,6 +7,10 @@ ncpath [options] <program.nc | ->
 ncpath reads one G-code program (a file, or stdin when the argument is `-`)
 and writes JSON. Only JSON goes to stdout; messages go to stderr.
 
+The program, the settings and a dialect file are UTF-8 text; anything else is
+an error. A byte order mark at the start of a file (Notepad writes one) is
+ignored.
+
 ## Options
 
 | option | meaning |

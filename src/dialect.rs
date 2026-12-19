@@ -29,7 +29,8 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
         DialectSource::File(path) => {
             let text = std::fs::read_to_string(path)
                 .map_err(|e| format!("dialect {}: {e}", path.display()))?;
-            serde_json::from_str(&text).map_err(|e| format!("dialect {}: {e}", path.display()))?
+            serde_json::from_str(crate::strip_bom(&text))
+                .map_err(|e| format!("dialect {}: {e}", path.display()))?
         }
     };
     let lathe = settings.machine.lathe().is_some();

@@ -116,7 +116,7 @@ fn load_settings(path: Option<&str>) -> Result<Settings, String> {
     let mut settings: Settings = match path {
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-            serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?
+            serde_json::from_str(ncpath::strip_bom(&text)).map_err(|e| format!("{path}: {e}"))?
         }
         None => Settings::default(),
     };

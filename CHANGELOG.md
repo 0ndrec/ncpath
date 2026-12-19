@@ -21,6 +21,13 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   the Pages demo and local builds; every workflow checks that it builds with
   that version. `rust-version` is 1.100 (was 1.88, which nothing tested).
 
+### Fixed
+
+- A UTF-8 byte order mark at the start of the program, the settings or a
+  dialect file (Notepad writes one) is ignored. The program gave a spurious
+  `unexpected-char` warning on its first line, and the settings and dialect
+  files were refused as invalid JSON.
+
 ## 0.3.0 (2026-12-18)
 
 Output format version 3: consumers that match exhaustively must be updated.

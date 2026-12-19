@@ -63,9 +63,17 @@ pub fn build(program: &nclex::program::Program, settings: &Settings) -> Result<T
     Ok(toolpath(program, settings)?)
 }
 
+/// `text` without a UTF-8 byte order mark at its start. Editors such as
+/// Notepad write one; it is not part of the program, the settings or the
+/// dialect, and would otherwise be read as a stray character.
+pub fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{FEFF}').unwrap_or(text)
+}
+
 /// Runs the whole pipeline on `source` and gives `f` the result to write:
-/// settings checked, program parsed with their dialect, path built and
-/// analysed, diagnostics. `digits` rounds the output (`None`: full
+/// settings checked, program parsed with their dialect (a byte order mark at
+/// the start removed first, see [`strip_bom`]), path built and analysed,
+/// diagnostics. `digits` rounds the output (`None`: full
 /// precision).
 pub fn with_parts<R>(
     source: &str,
@@ -74,7 +82,7 @@ pub fn with_parts<R>(
     f: impl FnOnce(&Parts) -> R,
 ) -> Result<R, Error> {
     settings.validate()?;
-    let program = nclex::program::Program::new(source, dialect(settings)?)?;
+    let program = nclex::program::Program::new(strip_bom(source), dialect(settings)?)?;
     let tp = build(&program, settings)?;
     let analysis = analyze(&tp, settings);
     let diagnostics =

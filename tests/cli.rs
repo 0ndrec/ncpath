@@ -96,6 +96,35 @@ fn settings_file_is_applied() {
 }
 
 #[test]
+fn byte_order_marks_change_nothing() {
+    // Notepad starts UTF-8 files with a byte order mark: the program, the
+    // settings and the dialect must read as if it were not there.
+    let dir = temp_dir("bom");
+    let program = std::fs::read_to_string(SAMPLE).unwrap();
+    let rev = nclex::dialect::Dialect::built_in_revision("fanuc-mill").unwrap();
+    let dialect =
+        format!(r#"{{"format":2,"name":"shop","base":"fanuc-mill","base_revision":{rev}}}"#);
+    let settings = r#"{"angle_step":5.0,"dialect":{"file":"d.json"}}"#;
+    let mut runs = Vec::new();
+    for bom in ["", "\u{FEFF}"] {
+        std::fs::write(dir.join("p.nc"), format!("{bom}{program}")).unwrap();
+        std::fs::write(dir.join("d.json"), format!("{bom}{dialect}")).unwrap();
+        std::fs::write(dir.join("s.json"), format!("{bom}{settings}")).unwrap();
+        let s = dir.join("s.json");
+        let p = dir.join("p.nc");
+        runs.push(ok(&ncpath(&[
+            "-s",
+            s.to_str().unwrap(),
+            p.to_str().unwrap(),
+        ])));
+    }
+    assert_eq!(runs[1]["settings"]["angle_step"], 5.0);
+    assert!(!runs[1].to_string().contains('\u{FEFF}'));
+    assert_eq!(runs[0], runs[1]);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn dialect_file_path_is_relative_to_settings() {
     let dir = temp_dir("dialect");
     // A broken dialect file: the error must name its full path, which shows
