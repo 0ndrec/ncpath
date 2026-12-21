@@ -37,6 +37,7 @@ const ui = {
   play: $('play'), scrub: $('scrub'), speed: $('speed'),
   color: $('color'), space: $('space'), axes: $('axes'), frames: $('frames'),
   view: $('view'), controls: $('controls'),
+  hint: $('hint'), hintText: $('hint-text'), hintUse: $('hint-use'),
 };
 
 // ---------------------------------------------------------------- scene
@@ -369,6 +370,96 @@ function buildTable(machine) {
   return rotary;
 }
 
+/**
+ * The feed moves around the tilt axis, as distances along it and from it,
+ * and whether they surround it: no half-plane through the axis holds them
+ * all, as on a bar turned by a fourth axis.
+ */
+function aroundTilt(machine) {
+  const c = v3(machine.tilt.centre);
+  const u = v3(machine.tilt.dir).normalize();
+  const e1 = Math.abs(u.z) < 0.9 ? new THREE.Vector3(0, 0, 1).cross(u).normalize() : new THREE.Vector3(1, 0, 0).cross(u).normalize();
+  const e2 = u.clone().cross(e1);
+  let along = [Infinity, -Infinity];
+  let reach = 0;
+  const angles = [];
+  for (const s of doc.segments) {
+    if (s.kind === 'Rapid') continue;
+    for (let i = 0; i < s.tip.length / 3; i++) {
+      const d = vec(s.tip, i).sub(c);
+      const t = d.dot(u);
+      along = [Math.min(along[0], t), Math.max(along[1], t)];
+      const x = d.dot(e1);
+      const y = d.dot(e2);
+      reach = Math.max(reach, Math.hypot(x, y));
+      if (Math.hypot(x, y) > 1e-6) angles.push(Math.atan2(y, x));
+    }
+  }
+  angles.sort((a, b) => a - b);
+  let gap = angles.length ? angles[0] + 2 * Math.PI - angles[angles.length - 1] : 2 * Math.PI;
+  for (let i = 1; i < angles.length; i++) gap = Math.max(gap, angles[i] - angles[i - 1]);
+  return { c, u, along, reach, surrounds: angles.length > 0 && gap < Math.PI };
+}
+
+/**
+ * Builds a fourth axis for a part cut all around the tilt axis: a headstock
+ * with a chuck, the bar, and a tailstock, the chuck and the bar turning about
+ * the tilt axis. The transform is the same as for the table: machine =
+ * Tilt(t) * Rotary(r) * part.
+ */
+function buildIndexer(machine, { c, u, along, reach }) {
+  const R = Math.max(reach * 1.05, 5);
+  const pad = Math.max(R * 0.3, 3);
+  const [t0, t1] = [along[0] - pad, along[1] + pad];
+  const p = (t) => c.clone().addScaledVector(u, t);
+  const w = new THREE.Vector3(0, 0, 1);
+  const v = Math.abs(u.z) < 0.9 ? w.clone().cross(u).normalize() : new THREE.Vector3(0, 1, 0);
+  const basis = [u, v, u.clone().cross(v)];
+
+  const base = new THREE.Group();
+  const tilt = new THREE.Group();
+  const rotary = new THREE.Group();
+  tilt.matrixAutoUpdate = false;
+  rotary.matrixAutoUpdate = false;
+
+  const bodyMat = steel(0x3b4a5e);
+  const floor = c.z - R * 2.2;
+  // Headstock and its chuck: three jaws on a disc, so the turn shows.
+  const chuckT = t0 - R * 0.35;
+  const headT = chuckT - R * 0.9;
+  const headH = c.z - floor + R * 1.1;
+  base.add(basisBox([R * 1.2, R * 2.6, headH], p(headT).setZ(floor + headH / 2), basis, bodyMat));
+  tilt.add(rod(p(headT + R * 0.6), p(chuckT), R * 1.4, steel(0x64748b)));
+  for (let k = 0; k < 3; k++) {
+    const a = (k * 2 * Math.PI) / 3;
+    const dir = v.clone().multiplyScalar(Math.cos(a)).addScaledVector(basis[2], Math.sin(a));
+    const jaw = basisBox([R * 0.5, R * 0.28, R * 0.28], p(chuckT + R * 0.25).addScaledVector(dir, R * 1.05), basis, steel(k === 0 ? 0xf59e0b : 0x94a3b8));
+    tilt.add(jaw);
+  }
+  // Tailstock with its centre on the axis.
+  const tailT = t1 + R * 1.2;
+  const tailH = c.z - floor + R * 0.7;
+  base.add(basisBox([R * 0.9, R * 1.8, tailH], p(tailT).setZ(floor + tailH / 2), basis, bodyMat));
+  base.add(rod(p(tailT - R * 0.45), p(t1 + R * 0.05), R * 0.25, steel(0x94a3b8)));
+  base.add(basisBox([tailT - headT + R * 2.4, R * 3, R * 0.08], p((headT + tailT) / 2).setZ(floor - R * 0.04), basis, steel(0x1e293b)));
+
+  // The bar: translucent, with a stripe along it so the turn shows.
+  const bar = rod(p(chuckT), p(t1), R, new THREE.MeshStandardMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.35, depthWrite: false }));
+  const stripe = basisBox([t1 - chuckT, R * 0.06, R * 0.06], p((chuckT + t1) / 2).addScaledVector(v, R * 1.0), basis, steel(0xf59e0b));
+  rotary.add(bar, stripe);
+
+  tilt.add(rotary);
+  world.add(base, tilt);
+  table = { machine, tilt, rotary, floor, view: v.clone().multiplyScalar(0.9).addScaledVector(u, 0.2).setZ(0.45) };
+  return rotary;
+}
+
+/** The table, or a fourth axis for a part cut all around the tilt axis. */
+function buildMachine(machine) {
+  const around = aroundTilt(machine);
+  return around.surrounds ? buildIndexer(machine, around) : buildTable(machine);
+}
+
 /** Largest distance between Tilt * Rotary * tip and ncpath's machine coordinates, over all poses. */
 function checkTable() {
   const { machine } = table;
@@ -417,7 +508,7 @@ function buildScene() {
   const axisLength = scale * AXIS_FRACTION;
   tool.scale.setScalar((scale * TOOL_FRACTION) / TOOL_LENGTH);
 
-  const parent = tableView() ? buildTable(doc.settings.machine) : world;
+  const parent = tableView() ? buildMachine(doc.settings.machine) : world;
   if (table) {
     grid.position.z = table.floor;
     tableError = checkTable();
@@ -792,7 +883,7 @@ for (const el of [ui.color, ui.space]) {
     buildScene();
     if (el === ui.space) {
       fitCamera();
-      ui.status.textContent = ui.status.textContent.split('\n')[0] + tableNote();
+      ui.status.textContent = ui.status.textContent.split('\n')[0] + tableNote() + stillNote();
     }
     update();
   });
@@ -840,8 +931,78 @@ function show(document, note) {
   fitCamera();
   renderPanels();
   update();
-  setStatus(note + tableNote());
+  setStatus(note + tableNote() + stillNote());
+  showHint();
 }
+
+/**
+ * The axes a program moves that the machine in the settings does not have
+ * (skipped as `ForeignAxis`).
+ */
+function foreignAxes() {
+  const letters = new Set();
+  for (const k of doc?.skipped ?? []) if (k.reason === 'ForeignAxis') for (const a of k.axes ?? []) letters.add(a);
+  return [...letters];
+}
+
+/**
+ * A program that moves A on a machine without it (the default settings are
+ * a B/C table) gets an offer to run it on the A table of the four-axis
+ * example, so that the table motion shows.
+ */
+function showHint() {
+  const machine = doc?.settings?.machine;
+  const a = foreignAxes().includes('A') && machine?.type !== 'Lathe' && machine?.tilt?.letter !== 'A' && machine?.rotary?.letter !== 'A';
+  ui.hint.hidden = !a;
+  if (a) {
+    const n = doc.skipped.filter((k) => k.reason === 'ForeignAxis' && k.axes?.includes('A')).length;
+    ui.hintText.textContent = `The program turns A, which the machine in the settings does not have: ${n} block${n === 1 ? '' : 's'} skipped (ForeignAxis).`;
+  }
+}
+
+/** Whether the program in the editor has a word with `letter` (comments left out). */
+function mentions(letter) {
+  const words = new RegExp(`(^|[^A-Z])${letter}\\s*[-+.0-9#[]`, 'i');
+  return ui.gcode.value.split('\n').some((line) => words.test(line.replace(/\([^)]*\)?|;.*/g, '')));
+}
+
+/**
+ * A note when a program that names a rotary axis never turns the table:
+ * the angle may come from a work offset, which ncpath does not apply.
+ */
+function stillNote() {
+  const used = doc?.summary?.tilt_used;
+  if (!table || !used || used[0] !== used[1] || doc.summary.rotary_travel > 0) return '';
+  const { tilt, rotary } = doc.settings.machine;
+  const named = [tilt.letter, rotary.letter].filter(mentions);
+  if (!named.length) return '';
+  return `\nThe program names ${named.join(' and ')} but never turns the table, so it stays still. An angle set in a work offset (G54.. by G10 or by #-variables) is not applied: ncpath does not apply work offsets or run macros.`;
+}
+
+/** Runs the program again on the A table of the four-axis example, in the table view. */
+async function useATable() {
+  let settings = {};
+  const text = ui.settings.value.trim();
+  try {
+    if (text) settings = JSON.parse(text);
+  } catch (e) {
+    setStatus(`The settings are not valid JSON: ${e.message}`, true);
+    return;
+  }
+  try {
+    const example = await fetch('programs/four-axis.settings.json').then((r) => r.json());
+    settings.machine = example.machine;
+  } catch (e) {
+    setStatus(`error: ${e.message}`, true);
+    return;
+  }
+  ui.settings.value = JSON.stringify(settings, null, 2);
+  ui.settingsName.textContent = '(machine: A table)';
+  ui.space.value = 'table';
+  await run();
+}
+
+ui.hintUse.addEventListener('click', useATable);
 
 /** A warning when the drawn table does not reproduce ncpath's machine coordinates. */
 function tableNote() {
@@ -916,6 +1077,9 @@ async function loadExample(name) {
   ui.settings.value = settings;
   ui.program.querySelector('option[data-file]')?.remove();
   ui.gcodeName.textContent = ui.settingsName.textContent = '';
+  // An example may ask for a view (the four-axis one shows the table).
+  const view = ui.program.selectedOptions[0]?.dataset.view;
+  if (view) ui.space.value = view;
   if (wasm) {
     await run();
   } else {

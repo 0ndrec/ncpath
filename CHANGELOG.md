@@ -29,6 +29,11 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   not yet checked against a control. A hand-worked reference program
   (`tests/reference/drilling.nc`) checks every move.
 
+- Demo: a four-axis example (an A table, indexed sides and a wrap), a
+  fourth axis drawn with a chuck and a tailstock for a part cut all around
+  the tilt axis, and an offer to run a program that turns A on the A table
+  when the settings' machine has no A.
+
 ### Changed
 
 - **Output format version 4.** Segments of a drilling cycle have `cycle`,

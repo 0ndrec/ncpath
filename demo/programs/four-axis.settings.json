@@ -1,0 +1,11 @@
+{
+  "initial": { "position": [0, 0, 100, 0, 0] },
+  "machine": {
+    "type": "TableTable",
+    "tilt": { "letter": "A", "dir": [-1, 0, 0], "centre": [0, 0, 0] },
+    "rotary": { "letter": "C", "dir": [0, 0, -1], "centre": [0, 0, 0] },
+    "tilt_range": [-360, 360],
+    "rotary_range": null,
+    "travel": [[-500, 500], [-300, 300], [-400, 0]]
+  }
+}

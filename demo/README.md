@@ -64,7 +64,21 @@ access the first time.
   against ncpath's `machine` coordinates and shows the largest gap in the
   status line, with a warning if it is larger than rounding. The view is
   offered only for `TableTable` machines; the base, cradle and stock are
-  illustrative shapes sized to the program, not the real machine.
+  illustrative shapes sized to the program, not the real machine. A part cut
+  all around the tilt axis (no half-plane through the axis holds the feed
+  moves) cannot sit on a table: it is drawn on a fourth axis instead, a
+  headstock with a chuck, the bar and a tailstock, with the same transform.
+- The *Four-axis* example runs on a machine with an A table along X and no
+  C words (`programs/four-axis.settings.json`): four flats cut with the table
+  indexed by `G0 A..`, then a groove wrapped once around the bar with X and A
+  moving together. It opens in the table motion view.
+- A program that turns A on a machine without it (the default settings are
+  a B/C table) has those blocks skipped as `ForeignAxis`; the page then
+  offers **Use an A table**, which puts the four-axis example's `machine`
+  into the settings and runs again in the table view. If the program names
+  A or C but the table never turns, the status line says so: an angle set
+  in a work offset (by `G10` or `#` variables) is not applied, since ncpath
+  does not apply work offsets or run macros.
 - Click a diagnostic, a finding or a skipped block to jump to that place in the
   program. The summary counts the subprogram calls expanded and nclex's
   diagnostics by severity.

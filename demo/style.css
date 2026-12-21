@@ -105,6 +105,9 @@ button:hover, select:hover { border-color: var(--accent); }
 
 .status { margin-top: 8px; min-height: 18px; color: var(--dim); white-space: pre-wrap; }
 .status.error { color: var(--bad); }
+.hint { margin-top: 8px; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 3px; display: flex; gap: 8px; align-items: center; }
+.hint[hidden] { display: none; }
+.hint span { flex: 1; }
 
 /* Groups as in a CAD dialog: a header band that folds. */
 details {

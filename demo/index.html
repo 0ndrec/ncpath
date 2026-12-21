@@ -28,6 +28,7 @@
           <option value="helix-pocket">Helix pocket: 3 axes, arcs, cycle</option>
           <option value="five-axis-ring">Five-axis ring: G43.4 TCP</option>
           <option value="fixture">Fixture: G52, M98 subprograms, G92</option>
+          <option value="four-axis" data-settings data-view="table">Four-axis: A table, indexed sides, a wrap</option>
           <option value="shaft" data-settings>Shaft: two-axis lathe, G71, G92 thread</option>
         </select>
         <button id="open" title="Open a program, settings or ncpath output (Ctrl+O)">Open</button>
@@ -35,6 +36,10 @@
         <input id="file" type="file" multiple hidden>
       </div>
       <div id="status" class="status"></div>
+      <div id="hint" class="hint" hidden>
+        <span id="hint-text"></span>
+        <button id="hint-use" title="Put the machine of the four-axis example into the settings and run again">Use an A table</button>
+      </div>
     </section>
 
     <details open>
