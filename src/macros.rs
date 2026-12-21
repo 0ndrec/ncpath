@@ -74,41 +74,103 @@ impl Vars for NoVars {
 ///
 /// A variable the program reads before it writes it is unknown, since a
 /// control keeps common variables and may keep others between programs,
-/// except `#0`, always vacant, and the work offsets of `G54`
-/// (`#5221`-`#5240`), which are `G54`'s offset plus 0. After a jump or a
-/// loop, or a statement that may write any variable, every variable is
-/// unknown: ncpath walks the lines in order and does not follow control
-/// flow.
+/// except `#0`, always vacant, the work offset of the first system (FANUC's
+/// `G54`, `#5221`-`#5240`), which is that offset plus 0, and the variables
+/// given values in the settings (work offsets). After a jump or a loop, or
+/// a statement that may write any variable, every variable is unknown:
+/// ncpath walks the lines in order and does not follow control flow.
+///
+/// Older numbers of the same variables (FANUC's `#2500`-`#2806`) are read
+/// and written as the numbers they stand for.
 #[derive(Debug, Default)]
 pub(crate) struct Memory {
-    written: std::collections::HashMap<u32, Val>,
+    written: std::collections::BTreeMap<u32, Val>,
+    initial: std::collections::BTreeMap<u32, f64>,
+    /// The first variable of the first system and the variables per system:
+    /// its offsets are the frame the others are measured from.
+    frame: Option<(u32, u32)>,
+    /// Older numbers and the numbers they stand for.
+    aliases: std::collections::BTreeMap<u32, u32>,
     lost: bool,
 }
 
 impl Vars for Memory {
     fn get(&self, n: u32) -> Val {
+        let n = self.canonical(n);
         if n == 0 {
             return Val::Vacant;
         }
         if let Some(&v) = self.written.get(&n) {
             return v;
         }
-        match n {
-            _ if self.lost => Val::Unknown,
-            5221..=5240 => Val::Offset {
-                axis: u8::try_from(n - 5221).unwrap_or(u8::MAX),
-                plus: 0.0,
-            },
+        if self.lost {
+            return Val::Unknown;
+        }
+        if let Some(&x) = self.initial.get(&n) {
+            return Val::Num(x);
+        }
+        match self.frame {
+            Some((first, stride)) if (first..first.saturating_add(stride)).contains(&n) => {
+                match u8::try_from(n - first) {
+                    Ok(axis) => Val::Offset { axis, plus: 0.0 },
+                    Err(_) => Val::Unknown,
+                }
+            }
             _ => Val::Unknown,
         }
     }
 }
 
 impl Memory {
+    /// Memory where the variables `initial` have their values before the
+    /// program writes them, `frame` is the first variable of the first
+    /// work system and the variables per system, and `aliases` are older
+    /// numbers with the numbers they stand for.
+    pub(crate) fn new(
+        initial: std::collections::BTreeMap<u32, f64>,
+        frame: Option<(u32, u32)>,
+        aliases: &[(u32, u32)],
+    ) -> Self {
+        let mut m = Memory {
+            frame,
+            aliases: aliases.iter().copied().collect(),
+            ..Memory::default()
+        };
+        m.initial = initial
+            .into_iter()
+            .map(|(n, x)| (m.canonical(n), x))
+            .collect();
+        m
+    }
+
+    /// The number a variable is kept under.
+    fn canonical(&self, n: u32) -> u32 {
+        self.aliases.get(&n).copied().unwrap_or(n)
+    }
+
     /// Every variable becomes unknown.
     pub(crate) fn lose(&mut self) {
         self.written.clear();
         self.lost = true;
+    }
+
+    /// Writes variable `n`; `#0` is not written.
+    pub(crate) fn set(&mut self, n: u32, v: Val) {
+        let n = self.canonical(n);
+        if n != 0 {
+            self.written.insert(n, v);
+        }
+    }
+
+    /// The value variable `n` had before the program, if the settings give
+    /// it.
+    pub(crate) fn initial(&self, n: u32) -> Option<f64> {
+        self.initial.get(&self.canonical(n)).copied()
+    }
+
+    /// Whether the program may have written variable `n`.
+    pub(crate) fn written(&self, n: u32) -> bool {
+        self.lost || self.written.contains_key(&self.canonical(n))
     }
 
     /// Runs one macro statement, the text of an nclex `Macro` token:
@@ -118,10 +180,8 @@ impl Memory {
         let text = text.trim();
         if text.starts_with('#') {
             match assignment(text, self) {
-                Some((Target::Var(0), _)) | None => {}
-                Some((Target::Var(n), v)) => {
-                    self.written.insert(n, v);
-                }
+                Some((Target::Var(n), v)) => self.set(n, v),
+                None => {}
                 Some((Target::Unknown, _)) => self.lose(),
             }
             return;
@@ -138,10 +198,7 @@ impl Memory {
                 Some(false) => {}
                 None => match assignment(statement, self) {
                     // Either the old value or the new one.
-                    Some((Target::Var(n), _)) if n != 0 => {
-                        self.written.insert(n, Val::Unknown);
-                    }
-                    Some((Target::Var(_), _)) => {}
+                    Some((Target::Var(n), _)) => self.set(n, Val::Unknown),
                     _ => self.lose(),
                 },
             },
@@ -602,7 +659,7 @@ impl<'a, V: Vars> Parser<'a, V> {
 }
 
 /// `a + b`.
-fn add(a: Val, b: Val) -> Val {
+pub(crate) fn add(a: Val, b: Val) -> Val {
     match (a.operand(), b.operand()) {
         (Val::Offset { axis, plus }, Val::Num(x)) | (Val::Num(x), Val::Offset { axis, plus }) => {
             offset(axis, plus + x)
@@ -988,9 +1045,19 @@ mod tests {
         assert_eq!(condition("#1 GT", &v), None);
     }
 
+    /// Memory laid out as FANUC's, the default settings.
+    fn fanuc(initial: &[(u32, f64)]) -> Memory {
+        let w = crate::gcode::GCode::default().work_offsets;
+        Memory::new(
+            initial.iter().copied().collect(),
+            Some((w.variables("G54").unwrap(), w.stride())),
+            &w.aliases(),
+        )
+    }
+
     #[test]
     fn memory_follows_statements_in_order() {
-        let mut m = Memory::default();
+        let mut m = fanuc(&[]);
         assert_eq!(m.get(1), Val::Unknown);
         assert_eq!(m.get(0), Val::Vacant);
         assert_eq!(m.get(5224), Val::Offset { axis: 3, plus: 0.0 });
@@ -1010,6 +1077,25 @@ mod tests {
                 plus: 90.0
             }
         );
+    }
+
+    #[test]
+    fn older_offset_numbers_and_initial_values() {
+        let mut m = fanuc(&[(5241, 100.0), (2802, -30.0)]);
+        // #2501 is G54 X, #2502 G55 X, #2802 G55's fourth axis.
+        assert_eq!(m.get(2501), Val::Offset { axis: 0, plus: 0.0 });
+        assert_eq!(m.get(2502), Val::Num(100.0));
+        assert_eq!(m.get(5244), Val::Num(-30.0));
+        assert!(!m.written(5241));
+        m.run("#2602=5.");
+        assert_eq!(m.get(5242), Val::Num(5.0));
+        assert!(m.written(5242));
+        // Not offsets: kept as they are.
+        assert_eq!(m.get(2507), Val::Unknown);
+        assert_eq!(m.get(2900), Val::Unknown);
+        m.lose();
+        assert_eq!(m.get(5241), Val::Unknown);
+        assert!(m.written(5221));
     }
 
     #[test]
@@ -1043,7 +1129,7 @@ mod tests {
             "#[#3000]=1",
             "IF #1 GOTO 5",
         ] {
-            let mut m = Memory::default();
+            let mut m = fanuc(&[]);
             m.run("#1=1");
             m.run(jump);
             assert_eq!(m.get(1), Val::Unknown, "{jump}");

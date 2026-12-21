@@ -1,0 +1,105 @@
+{
+ "about": "Blocks in G55, G56 and G57 drawn in G54's coordinates: G55 from initial.work_offsets (G54 + (200, 100, -10)), G56 written by macro statements from G55's variables (#5261 = #5241 + 50: X 250, Y 100, Z -10), G57 by G10 L2 P4 (300, 0, 0). The tool does not move when the system changes. Every number is worked out by hand.",
+ "settings": "mill-offsets.settings.json",
+ "chord_tol": 0.0001,
+ "segments": [
+  {
+   "line": 4,
+   "kind": "Linear",
+   "end": [
+    10,
+    0,
+    10
+   ],
+   "length": 10,
+   "feed": 1000
+  },
+  {
+   "line": 5,
+   "kind": "Rapid",
+   "end": [
+    200,
+    100,
+    10
+   ],
+   "length": 214.7091055358389,
+   "why": "G55 X0 Y0 is G54 (200, 100); Z stays at 10 in G54, 20 in G55; sqrt(190^2 + 100^2)"
+  },
+  {
+   "line": 6,
+   "kind": "Linear",
+   "end": [
+    200,
+    100,
+    -5
+   ],
+   "length": 15,
+   "feed": 500,
+   "why": "Z5 in G55 is Z5 - 10 in G54"
+  },
+  {
+   "line": 10,
+   "kind": "Linear",
+   "end": [
+    250,
+    100,
+    -5
+   ],
+   "length": 50,
+   "feed": 500,
+   "why": "G56 is G54 + (250, 100, -10); Z not given stays"
+  },
+  {
+   "line": 12,
+   "kind": "Linear",
+   "end": [
+    300,
+    0,
+    0
+   ],
+   "length": 111.91514642799696,
+   "feed": 500,
+   "why": "G10 L2 P4 set G57 to (300, 0, 0); sqrt(50^2 + 100^2 + 5^2)"
+  },
+  {
+   "line": 13,
+   "kind": "Rapid",
+   "end": [
+    300,
+    0,
+    10
+   ],
+   "length": 10,
+   "why": "Z10 in G54"
+  }
+ ],
+ "skipped": [
+  {
+   "line": 3,
+   "reason": "UnknownPosition",
+   "why": "the first move"
+  }
+ ],
+ "summary": {
+  "cutting_length": 186.91514642799694,
+  "rapid_length": 224.7091055358389,
+  "cutting_time": 0.36383029285599394,
+  "bounds": {
+   "min": [
+    0,
+    0,
+    -5
+   ],
+   "max": [
+    300,
+    100,
+    10
+   ]
+  },
+  "program_end": {
+   "line": 14,
+   "code": "M30",
+   "blocks_after": 0
+  }
+ }
+}

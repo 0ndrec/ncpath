@@ -10,7 +10,7 @@ use crate::arc::{ArcError, ArcMove, ArcRules};
 use crate::gcode::{Code, DrillKind, GCode, LostAxes, ReportAs, ReturnLevel};
 use crate::geom::{Frame, V3, Z, dist, dot, lerp3, normalize, slerp};
 use crate::kinematics::Kinematics;
-use crate::macros::Memory;
+use crate::macros::{Memory, Val, Vars, add};
 use crate::rapid::{Joints, dogleg};
 use crate::settings::{DialectSource, Rapid, Settings};
 use crate::subprogram::{NotExpanded, Role, expand};
@@ -115,6 +115,14 @@ pub struct Modal {
     /// `null` for an axis whose shift is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shift: Option<Shift>,
+    /// The work offset of `wcs` less that of `G54` as the program began,
+    /// `[x, y, z, tilt, rotary]`, by which the block is drawn in `G54`'s
+    /// coordinates: from `initial.work_offsets` and what the program writes
+    /// (`#5241=…`, `G10 L2`). `null` for an axis whose offset is not known:
+    /// along it the block lies in its own system. Left out in `G54` when it
+    /// is 0 on every axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<Shift>,
 }
 
 /// A work coordinate shift of `[x, y, z, tilt, rotary]`; `None` where
@@ -124,9 +132,10 @@ pub type Shift = [Option<f64>; 5];
 impl Modal {
     /// `Err` for a state this build cannot name: a newer nclex than the one
     /// in `Cargo.lock` reports it. Never guessed.
-    fn of(state: &State, wcs: &str, shift: Shift) -> Result<Self, String> {
+    fn of(state: &State, wcs: &str, shift: Shift, offset: Shift) -> Result<Self, String> {
         Ok(Self {
             shift: shift.iter().any(|&s| s != Some(0.0)).then_some(shift),
+            offset: offset.iter().any(|&s| s != Some(0.0)).then_some(offset),
             units: Units::of(state),
             wcs: wcs.to_string(),
             tool: state.tool(),
@@ -459,6 +468,12 @@ struct Tracker {
     /// work system; an incremental one needs no shift. `None`: unknown.
     local: [Option<f64>; 5],
     preset: [Option<f64>; 5],
+    /// The work offset the block is drawn with, relative to `G54` as the
+    /// program began: `offset` where known, 0 where not.
+    work: [f64; 5],
+    /// The work offset of the system relative to `G54`; `None` where not
+    /// known.
+    offset: Shift,
     /// The code that last left the shift of each axis not zero.
     shift_by: [Option<String>; 5],
     /// Modal threading (lathe): its code.
@@ -566,14 +581,19 @@ impl Axes {
 impl Tracker {
     /// The whole shift of axis `k`.
     fn shift(&self, k: usize) -> Option<f64> {
-        Some(self.local[k]? + self.preset[k]?)
+        Some(self.local[k]? + self.preset[k]? + self.work[k])
+    }
+
+    /// The shifts of `G52` and `G92`, without the work offset.
+    fn own_shift(&self) -> Shift {
+        std::array::from_fn(|k| Some(self.local[k]? + self.preset[k]?))
     }
 
     /// Sets the shifts of axis `k` by `code`. No axis moves.
     fn reshift(&mut self, k: usize, local: Option<f64>, preset: Option<f64>, code: &str) {
         self.local[k] = local;
         self.preset[k] = preset;
-        self.shift_by[k] = (self.shift(k) != Some(0.0)).then(|| code.to_string());
+        self.shift_by[k] = (self.own_shift()[k] != Some(0.0)).then(|| code.to_string());
     }
 
     fn forget(&mut self, axes: impl IntoIterator<Item = usize>) {
@@ -692,7 +712,7 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
     // The sequence number of each line, to find the end of a cycle's contour.
     let numbers: Vec<Option<f64>> = program
         .lines_in(0..walk_end)
-        .map(|line| Words::of(&line).get('N'))
+        .map(|line| line.facts().block_number().map(|n| n as f64))
         .collect();
     // Codes that end modal threading: those of another motion.
     let motion_codes: Vec<Code> = d
@@ -709,10 +729,43 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         .chain(g.turning.contour_cycles.iter().copied())
         .collect();
 
+    // The axis of each variable of a work offset: the control's order.
+    let order: Vec<char> = if g.work_offsets.axes.is_empty() {
+        letters.iter().flatten().copied().collect()
+    } else {
+        g.work_offsets.axes.clone()
+    };
+    let control: [Option<u32>; 5] = std::array::from_fn(|k| {
+        let letter = letters[k]?;
+        let i = order.iter().position(|&c| c == letter)?;
+        u32::try_from(i).ok()
+    });
+    let mut initial_vars = std::collections::BTreeMap::new();
+    for (wcs, values) in &init.work_offsets {
+        if let Some(base) = g.work_offsets.variables(wcs) {
+            for (k, v) in values.iter().enumerate() {
+                if let (Some(v), Some(i)) = (v, control[k]) {
+                    initial_vars.insert(base + i, *v);
+                }
+            }
+        }
+    }
+
     let mut b = Builder {
         m,
         g,
         settings,
+        macros: evaluates_macros(settings),
+        memory: Memory::new(
+            initial_vars,
+            g.work_offsets
+                .codes
+                .first()
+                .and_then(|c| g.work_offsets.variables(&c.to_string()))
+                .map(|first| (first, g.work_offsets.stride())),
+            &g.work_offsets.aliases(),
+        ),
+        control,
         arc: ArcRules {
             centre: g.arc_centre,
             radius: g.arc_radius,
@@ -740,6 +793,8 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             active: Vec::new(),
             local: [Some(0.0); 5],
             preset: [Some(0.0); 5],
+            work: [0.0; 5],
+            offset: [Some(0.0); 5],
             shift_by: Default::default(),
             threading: None,
             contour: None,
@@ -757,24 +812,22 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         },
         ..Toolpath::default()
     };
-    let macros = evaluates_macros(settings);
-    let mut memory = Memory::default();
     for (walk, (line, state)) in states(program).enumerate().take(walk_end) {
-        let w = if macros {
-            Words::read(&line, &memory)
+        let w = if b.macros {
+            Words::read(&line, &b.memory)
         } else {
             Words::of(&line)
         };
         let at = e.line(walk);
         let outcome = b.block(&line, &state, &w, e.role(walk), walk);
-        if macros {
+        if b.macros {
             // A call not expanded may write any variable.
             if matches!(outcome, Outcome::Skip(SkipReason::Subprogram { .. })) {
-                memory.lose();
+                b.memory.lose();
             }
             for token in line.tokens() {
                 if matches!(token.kind(), TokenKind::Macro) {
-                    memory.run(token.text());
+                    b.memory.run(token.text());
                 }
             }
         }
@@ -819,19 +872,28 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
     Ok(out)
 }
 
-/// Whether macro statements and macro values are evaluated: under the
-/// dialects of controls with FANUC Custom Macro B. Another dialect's macro
-/// language differs, and so do the rules of a dialect file, which ncpath
-/// does not know.
+/// Whether macro statements and macro values are evaluated: as
+/// `gcode.macros` says, or when it is `null`, under the built-in dialects of
+/// controls with FANUC Custom Macro B. Another dialect's macro language
+/// differs, and so may a dialect file's.
 fn evaluates_macros(settings: &Settings) -> bool {
-    matches!(&settings.dialect, DialectSource::Builtin(name)
-        if ["fanuc-mill", "fanuc-turn", "haas-mill"].contains(&name.as_str()))
+    settings.gcode.macros.unwrap_or_else(|| {
+        matches!(&settings.dialect, DialectSource::Builtin(name)
+            if ["fanuc-mill", "fanuc-turn", "haas-mill"].contains(&name.as_str()))
+    })
 }
 
 struct Builder<'a> {
     m: &'a dyn Kinematics,
     g: &'a GCode,
     settings: &'a Settings,
+    /// Macro statements and values are followed (`evaluates_macros`).
+    macros: bool,
+    /// The program's variables, work offsets among them.
+    memory: Memory,
+    /// The control's number of each axis, from 0: the axis of a work offset
+    /// variable and of `G10`.
+    control: [Option<u32>; 5],
     arc: ArcRules,
     ax: Axes,
     /// The machine is a lathe: `gcode.turning` is read.
@@ -852,6 +914,92 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// The code to name for a shift of axis `k`: the `G52` or `G92` that set
+    /// it, or else the work system.
+    fn shift_code(&self, k: usize) -> String {
+        self.t.shift_by[k]
+            .clone()
+            .unwrap_or_else(|| self.t.wcs.clone())
+    }
+
+    /// Sets the work offset of the block from the system and the variables.
+    /// On a lathe the offsets are not applied.
+    fn update_work(&mut self, units: Units) {
+        let system = (!self.lathe)
+            .then(|| self.g.work_offsets.variables(&self.t.wcs))
+            .flatten();
+        for k in 0..5 {
+            let offset = if self.lathe || self.ax.letters[k].is_none() {
+                Some(0.0)
+            } else {
+                system.and_then(|base| self.relative(base, k, units))
+            };
+            self.t.offset[k] = offset;
+            self.t.work[k] = offset.unwrap_or(0.0);
+        }
+    }
+
+    /// The work offset of axis `k` of the system whose variables begin at
+    /// `base`, less that of `G54` as the program began; `None` if not known.
+    fn relative(&self, base: u32, k: usize, units: Units) -> Option<f64> {
+        let wo = &self.g.work_offsets;
+        let i = self.control[k].filter(|&i| i < wo.stride())?;
+        // Offsets are in the units of the path.
+        if k < 3 && self.t.units.is_some_and(|u| u != units) {
+            return None;
+        }
+        // The external offset adds to every system: once written, the
+        // difference to the start is not known.
+        if wo.external().is_some_and(|e| self.memory.written(e + i)) {
+            return None;
+        }
+        let frame = wo.variables(&wo.codes.first()?.to_string())?;
+        match self.memory.get(base + i) {
+            Val::Offset { axis, plus } if u32::from(axis) == i => Some(plus),
+            Val::Num(x) => Some(x - self.memory.initial(frame + i)?),
+            _ => None,
+        }
+    }
+
+    /// The data setting of `gcode.work_offsets.data` (FANUC's `G10 L2` and
+    /// `G10 L20`), under macros: writes the work offset variables of the
+    /// system it names, as given in `G90` and added in `G91`. `false` for
+    /// any other data setting, which is not followed.
+    fn offset_data(&mut self, w: &Words, absolute: bool) -> bool {
+        let wo = &self.g.work_offsets;
+        let Some(data) = wo.data.as_ref().filter(|_| self.macros && !self.lathe) else {
+            return false;
+        };
+        if !w.has(data.code) {
+            return false;
+        }
+        let (Some(kind), Some(system)) = (w.get(data.type_word), w.get(data.system_word)) else {
+            return false;
+        };
+        let Some(base) = wo.data_system(kind, system) else {
+            return false;
+        };
+        let stride = wo.stride();
+        for k in 0..5 {
+            let (Some(letter), Some(i)) = (self.ax.letters[k], self.control[k]) else {
+                continue;
+            };
+            if i >= stride {
+                continue;
+            }
+            if let Some(v) = w.get(letter) {
+                let var = base + i;
+                let value = if absolute {
+                    Val::Num(v)
+                } else {
+                    add(self.memory.get(var), Val::Num(v))
+                };
+                self.memory.set(var, value);
+            }
+        }
+        true
+    }
+
     /// Axes mentioned in the line, by an absolute word or an incremental
     /// address.
     fn mentioned(&self, w: &Words) -> Vec<usize> {
@@ -876,7 +1024,7 @@ impl Builder<'_> {
     /// that is one of them.
     fn turning_cycle(&mut self, w: &Words, walk: usize) -> Option<Outcome> {
         if let Some((q, code)) = self.t.contour.clone() {
-            if w.get('N') == Some(q) {
+            if self.numbers[walk] == Some(q) {
                 self.t.contour = None;
             }
             return Some(if self.mentioned(w).is_empty() {
@@ -946,6 +1094,14 @@ impl Builder<'_> {
         // A call is left to the call rules below, which lose every position
         // when they cannot follow it.
         if !w.unread().is_empty() && w.any(&g.subprogram_call).is_none() {
+            // A work offset written with a value not known.
+            if let Some(d) = &g.work_offsets.data
+                && w.has(d.code)
+                && w.get(d.type_word)
+                    .is_none_or(|l| l == d.systems || Some(l) == d.extended)
+            {
+                self.memory.lose();
+            }
             let unread = w.unread();
             let reads = |k: usize| {
                 [self.ax.letters[k], self.ax.incremental[k]]
@@ -956,7 +1112,9 @@ impl Builder<'_> {
             let cycle = matches!(state.motion(), Some(Motion::Cycle(_)));
             if unread.contains(&'G') {
                 self.t.forget_all();
-            } else {
+            } else if !not_axis_words(w, g) {
+                // A dwell or data setting moves nothing: its words are not
+                // positions.
                 if cycle {
                     self.t.forget_linear();
                 }
@@ -979,6 +1137,8 @@ impl Builder<'_> {
         } else if let Some(code) = w.any(&g.work_offsets.codes) {
             self.t.wcs = code.to_string();
         }
+
+        self.update_work(Units::of(state));
 
         // TCP.
         if w.any(&g.tcp.angles).is_some() {
@@ -1064,6 +1224,9 @@ impl Builder<'_> {
             return Outcome::Nothing; // the axis words here are time
         }
         if let Some(code) = w.any(&g.data_setting) {
+            if self.offset_data(w, state.distance() == Distance::Absolute) {
+                return Outcome::Nothing;
+            }
             return Outcome::Skip(SkipReason::OffsetData {
                 code: code.to_string(),
             });
@@ -1270,7 +1433,7 @@ impl Builder<'_> {
         }
         if let Some(&k) = unshifted.first() {
             return Outcome::Skip(SkipReason::UnknownShift {
-                code: self.t.shift_by[k].clone().unwrap_or_default(),
+                code: self.shift_code(k),
                 axes: unshifted.iter().map(|&k| self.ax.name(k)).collect(),
             });
         }
@@ -1283,7 +1446,7 @@ impl Builder<'_> {
             // How a shift and a tilted plane or TCP combine differs between
             // controls: not drawn.
             return Outcome::Skip(SkipReason::Transform {
-                code: self.t.shift_by[k].clone().unwrap_or_default(),
+                code: self.shift_code(k),
             });
         }
 
@@ -1323,7 +1486,7 @@ impl Builder<'_> {
                     _ => {
                         let k = (0..3).find(|&k| shift[k].is_none()).unwrap_or(0);
                         return Outcome::Skip(SkipReason::UnknownShift {
-                            code: self.t.shift_by[k].clone().unwrap_or_default(),
+                            code: self.shift_code(k),
                             axes: (0..3)
                                 .filter(|&k| shift[k].is_none())
                                 .map(|k| self.ax.name(k))
@@ -1366,7 +1529,7 @@ impl Builder<'_> {
             kind,
             mode,
             feed,
-            modal: match Modal::of(state, &self.t.wcs, shift) {
+            modal: match Modal::of(state, &self.t.wcs, self.t.own_shift(), self.t.offset) {
                 Ok(m) => m,
                 Err(e) => return Outcome::Fail(e),
             },
@@ -1452,9 +1615,9 @@ impl Builder<'_> {
         let Some(kind) = dr.kind(n) else {
             return no(CycleNotBuilt::NotListed);
         };
-        let mut allowed = vec![dr.r_word, dr.dwell_word, dr.repeat_word, 'D'];
+        let mut allowed = vec![dr.r_word, dr.dwell_word, dr.repeat_word];
         allowed.extend(self.g.linear_axes);
-        allowed.extend(['G', 'M', 'N', 'O', 'F', 'S', 'T', 'H']);
+        allowed.extend(&dr.other_words);
         if kind.pecks() {
             allowed.push(dr.peck_word);
         }
@@ -1531,7 +1694,7 @@ impl Builder<'_> {
             // As for any move: how a shift and a tilted plane combine
             // differs between controls.
             return Outcome::Skip(SkipReason::Transform {
-                code: self.t.shift_by[k].clone().unwrap_or_default(),
+                code: self.shift_code(k),
             });
         }
         let ret = match self.t.return_level {
@@ -1608,7 +1771,7 @@ impl Builder<'_> {
             frame: self.t.frame.unwrap_or(Frame::IDENTITY),
             vectors: None,
         };
-        let modal = match Modal::of(state, &self.t.wcs, *shift) {
+        let modal = match Modal::of(state, &self.t.wcs, self.t.own_shift(), self.t.offset) {
             Ok(m) => m,
             Err(e) => return Outcome::Fail(e),
         };
@@ -3263,6 +3426,215 @@ mod tests {
         let src = src.replace("#3=#3+1", "#3=1");
         assert!(reasons(&src)[1..].is_empty());
         assert_eq!(xy_ends(&src), [(5, 10.0, 1.0)]);
+    }
+
+    /// Settings of a table with A (tilt about -X) and C, as the demo's
+    /// four-axis example, with work offsets.
+    fn a_table(offsets: &str) -> Settings {
+        let json = format!(
+            r#"{{"initial":{{"position":[0,0,100,0,0],"work_offsets":{{{offsets}}}}},
+            "machine":{{"type":"TableTable",
+            "tilt":{{"letter":"A","dir":[-1,0,0],"centre":[0,0,0]}},
+            "rotary":{{"letter":"C","dir":[0,0,-1],"centre":[0,0,0]}},
+            "tilt_range":[-360,360],"rotary_range":null,
+            "travel":[[-500,500],[-300,300],[-400,400]]}}}}"#
+        );
+        serde_json::from_str(&json).unwrap()
+    }
+
+    /// Each segment's line, end tip, machine point and angles.
+    fn poses(tp: &Toolpath) -> Vec<(usize, V3, V3, [f64; 2])> {
+        tp.segments
+            .iter()
+            .map(|s| {
+                let p = s.poses.last().unwrap();
+                (s.line, p.tip, p.machine, p.rotary)
+            })
+            .collect()
+    }
+
+    fn same_poses(a: &Toolpath, b: &Toolpath) {
+        let (a, b) = (poses(a), poses(b));
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.0, y.0);
+            assert!(dist(x.1, y.1) < 1e-9, "{x:?} {y:?}");
+            assert!(dist(x.2, y.2) < 1e-9, "{x:?} {y:?}");
+            assert!((x.3[0] - y.3[0]).abs() < 1e-9 && (x.3[1] - y.3[1]).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_system_from_settings_is_drawn_in_g54s_coordinates() {
+        let s = a_table(r#""G54":[10,20,-100,0,0],"G55":[110,-30,-90,0,null]"#);
+        let src = "G90G54G0X0Y0Z10.\nG55G0X0Y0\nG1Z5.F100\nG56G0X1.\nG54G0X0Y0\nM30\n";
+        let tp = run_with(src, &s);
+        assert!(tp.skipped.is_empty());
+        let ends: Vec<(usize, V3)> = tp
+            .segments
+            .iter()
+            .map(|g| (g.line, g.poses.last().unwrap().tip))
+            .collect();
+        // G55 is G54 plus (100, -50, 10): the tool does not move when the
+        // system changes, and Z5 in G55 is Z15 in G54.
+        let want = [
+            (0, [0.0, 0.0, 10.0]),
+            (1, [100.0, -50.0, 10.0]),
+            (2, [100.0, -50.0, 15.0]),
+            // G56 is not known: along every axis it lies in its own system.
+            (3, [1.0, -50.0, 15.0]),
+            (4, [0.0, 0.0, 15.0]),
+        ];
+        assert_eq!(ends.len(), want.len());
+        for ((l, p), (wl, wp)) in ends.iter().zip(want) {
+            assert_eq!(*l, wl);
+            assert!(dist(*p, wp) < 1e-9, "line {l}: {p:?}");
+        }
+        let offsets: Vec<Option<Shift>> = tp.segments.iter().map(|g| g.modal.offset).collect();
+        assert_eq!(
+            offsets,
+            [
+                None,
+                Some([Some(100.0), Some(-50.0), Some(10.0), Some(0.0), None]),
+                Some([Some(100.0), Some(-50.0), Some(10.0), Some(0.0), None]),
+                Some([None; 5]),
+                None,
+            ]
+        );
+        // The shift of G52 and G92 is reported apart.
+        assert!(tp.segments.iter().all(|g| g.modal.shift.is_none()));
+    }
+
+    #[test]
+    fn an_offset_written_by_the_program_turns_the_table() {
+        // G59's A is G54's A plus 90, and its X Y Z G54's: as if G54 turned
+        // the table to A90.
+        let by_offset = "G90G54G0X0Y0Z50.A0\n#5321=#5221\n#5322=#5222\n#5323=#5223\n\
+                         #10=90.\n#[5324]=#5224+#10\nG59G0A0.\nG1Z18.F300\nX10.\nG54G0A0.\n\
+                         G1X0.\nM30\n";
+        let by_angle = "G90G54G0X0Y0Z50.A0\n\n\n\n\n\nG54G0A90.\nG1Z18.F300\nX10.\n\
+                        G54G0A0.\nG1X0.\nM30\n";
+        let s = a_table("");
+        let a = run_with(by_offset, &s);
+        let b = run_with(by_angle, &s);
+        assert!(a.skipped.is_empty() && b.skipped.is_empty());
+        same_poses(&a, &b);
+        assert_eq!(poses(&a)[1].3, [90.0, 0.0]);
+        assert_eq!(
+            a.segments[1].modal.offset,
+            Some([Some(0.0), Some(0.0), Some(0.0), Some(90.0), None])
+        );
+        // Without the X Y Z of G59, those lie in G59's own system.
+        let partial = by_offset.replace("#5321=#5221", "");
+        let c = run_with(&partial, &s);
+        same_poses(&a, &c);
+        assert_eq!(
+            c.segments[1].modal.offset,
+            Some([None, Some(0.0), Some(0.0), Some(90.0), None])
+        );
+    }
+
+    #[test]
+    fn g10_l2_writes_an_offset_absolute_or_added() {
+        let s = a_table(r#""G54":[0,0,0,0,0]"#);
+        let src = "G90G54G0X0Y0Z10.\nG10L2P2X100.Y-50.\nG91G10L2P2X5.\nG90G55G0X1.Y1.\nM30\n";
+        let tp = run_with(src, &s);
+        assert!(tp.skipped.is_empty(), "{:?}", tp.skipped);
+        assert!(dist(poses(&tp)[1].1, [106.0, -49.0, 10.0]) < 1e-9);
+        // Without G54's value, an absolute G10 says nothing of the
+        // difference; an added one to G54 itself does.
+        let s = a_table("");
+        let tp = run_with(src, &s);
+        assert_eq!(tp.segments[1].modal.offset.unwrap()[0], None);
+        let src = "G90G54G0X0Y0Z10.\nG91G10L2P1X5.\nG90G0X0Y0\nM30\n";
+        let tp = run_with(src, &s);
+        assert!(dist(poses(&tp)[1].1, [5.0, 0.0, 10.0]) < 1e-9);
+        // Other data setting stays skipped.
+        let tp = run_with("G90G0X0Y0Z10.\nG10L1P1R5.\nM30\n", &s);
+        assert!(matches!(
+            tp.skipped[0].reason,
+            SkipReason::OffsetData { .. }
+        ));
+    }
+
+    #[test]
+    fn an_offset_lost_is_not_guessed() {
+        let s = a_table(r#""G54":[0,0,0,0,0],"G55":[100,0,0,0,0]"#);
+        let offset_x = |src: &str| run_with(src, &s).segments.last().unwrap().modal.offset;
+        let base = "G90G54G0X0Y0Z10.\nG55\nG0Z5.\nM30\n";
+        assert_eq!(offset_x(base).unwrap()[0], Some(100.0));
+        // The external offset, a write not known, a jump, a G10 with a
+        // value not known.
+        for change in ["#5201=1.", "#5241=#3000", "GOTO5", "G10L2P2X#3000"] {
+            let src = base.replace("G55\n", &format!("{change}\nG55\n"));
+            assert_eq!(offset_x(&src).map(|o| o[0]), Some(None), "{change}");
+        }
+    }
+
+    #[test]
+    fn an_offset_with_a_tilted_plane_or_tcp_is_not_drawn() {
+        let s = a_table(r#""G54":[0,0,0,0,0],"G55":[100,0,0,0,0]"#);
+        let tp = run_with("G90G55G0X0Y0Z10.\nG43.4H1\nG0X1.\nM30\n", &s);
+        assert_eq!(
+            tp.skipped.last().map(|k| &k.reason),
+            Some(&SkipReason::Transform { code: "G55".into() })
+        );
+    }
+
+    #[test]
+    fn work_offsets_follow_the_settings_not_fanucs_numbers() {
+        // A control of its own: A is its first axis, 10 variables per
+        // system from #8000, no external offset, and offset data by G10 Q1.
+        let mut s = a_table("");
+        let wo = &mut s.gcode.work_offsets;
+        wo.axes = vec!['A', 'X', 'Y', 'Z', 'C'];
+        wo.variables = Some(crate::gcode::OffsetVariables {
+            stride: 10,
+            external: None,
+            first: 8000,
+            extended: Vec::new(),
+            older: None,
+        });
+        wo.data = Some(crate::gcode::OffsetData {
+            code: Code::g(10.0),
+            type_word: 'Q',
+            system_word: 'P',
+            systems: 1.0,
+            extended: None,
+        });
+        s.validate().unwrap();
+        let angle = |src: &str| poses(&run_with(src, &s)).last().unwrap().3[0];
+        // G55's A is #8010, G54's #8000.
+        assert_eq!(
+            angle("G90G54G0X0Y0Z50.\n#8010=#8000+45.\nG55G0A0.\nM30\n"),
+            45.0
+        );
+        // FANUC's numbers mean nothing here.
+        let fanuc = "G90G54G0X0Y0Z50.\n#5244=#5224+45.\nG55G0A1.\nM30\n";
+        assert_eq!(angle(fanuc), 1.0);
+        assert_eq!(angle("G90G54G0X0Y0Z50.\nG10Q1P2A30.\nG55G0A0.\nM30\n"), 0.0);
+        let g54 = "G90G54G0X0Y0Z50.\n#8000=#8000+30.\nG0A0.\nM30\n";
+        assert_eq!(angle(g54), 30.0);
+        let by_data = "G90G54G0X0Y0Z50.\nG91G10Q1P1A30.\nG90G0A0.\nM30\n";
+        assert_eq!(angle(by_data), 30.0);
+        // Macros off: not read, whatever the dialect.
+        s.gcode.macros = Some(false);
+        let tp = run_with("G90G0X0Y0Z50.\n#1=5.\nG0X#1\nM30\n", &s);
+        assert!(matches!(
+            tp.skipped.last().map(|k| &k.reason),
+            Some(SkipReason::ValueNotRead { .. })
+        ));
+    }
+
+    #[test]
+    fn work_offsets_in_settings_name_known_systems() {
+        let mut s = Settings::default();
+        s.initial
+            .work_offsets
+            .insert("G54.1 P3".into(), [Some(1.0), None, None, None, None]);
+        assert!(s.validate().is_ok());
+        s.initial.work_offsets.insert("G60".into(), [None; 5]);
+        assert!(s.validate().unwrap_err().contains("G60"));
     }
 
     #[test]

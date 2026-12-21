@@ -99,6 +99,11 @@ pub struct Initial {
     /// Axes the program never mentions stand at 0 (typical for three-axis
     /// programs). If false, they are unknown.
     pub unused_axes_zero: bool,
+    /// Work offsets as set on the control, by system (`"G54"`, `"G55"`,
+    /// `"G54.1 P3"`): `[X, Y, Z, tilt, rotary]` in machine coordinates, in
+    /// the units of the path; `null` is unknown. A block in a system is
+    /// drawn in `G54`'s coordinates where the difference to `G54` is known.
+    pub work_offsets: std::collections::BTreeMap<String, [Option<f64>; 5]>,
 }
 
 impl Default for Initial {
@@ -107,6 +112,7 @@ impl Default for Initial {
             wcs: "G54".into(),
             position: [None; 5],
             unused_axes_zero: true,
+            work_offsets: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -270,6 +276,21 @@ impl Settings {
                 && !v.is_finite()
             {
                 return Err(format!("initial.position[{k}]: the number must be finite"));
+            }
+        }
+        for (wcs, values) in &self.initial.work_offsets {
+            if self.gcode.work_offsets.variables(wcs).is_none() {
+                return Err(format!(
+                    "initial.work_offsets: {wcs:?} is not a work system of gcode.work_offsets \
+                     (\"G55\", \"G54.1 P3\")"
+                ));
+            }
+            for (k, v) in values.iter().enumerate() {
+                if v.is_some_and(|v| !v.is_finite()) {
+                    return Err(format!(
+                        "initial.work_offsets.{wcs}[{k}]: the number must be finite"
+                    ));
+                }
             }
         }
         positive("tol", self.tol)?;

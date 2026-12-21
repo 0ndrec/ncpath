@@ -51,7 +51,7 @@ move is skipped: the one that brings the axis back to a known place.
 | `Transform` | `code` | motion while a transform ncpath does not model is active (`G68`, `G51`, `G51.1`, `G12.1`, or a tilted plane given other than by Euler angles), or under a shift (`G52`, `G92`) with a tilted plane or TCP | the path under it is not drawn |
 | `UnknownShift` | `code`, `axes` | an absolute move along axes whose work coordinate shift is unknown: `code` set it by an incremental address (`G50 U10.`), which controls read differently (see `gcode.shifts` in [Settings](settings.md#gcodeshifts)) | set the shift with an absolute value |
 | `ToolAxisControl` | `angles` | `G53.1` turns the rotary axes to the plane; the turn itself is not drawn | informational: `angles` are the resulting `[tilt, rotary]`, or `null` if unreachable |
-| `OffsetData` | `code` | `G10` / `G11` data setting | offsets written by the program are not applied |
+| `OffsetData` | `code` | `G10` / `G11` data setting other than a work offset ncpath follows (`gcode.work_offsets.data`) | tool offsets and parameters written by the program are not applied |
 | `ForeignAxis` | `axes` | a move of an axis of the dialect the machine model does not have (`A` on a B/C table) | the block is not drawn; the other axes in it end where it says, later blocks are built as if these axes had not moved. Use a machine model with these axes, or accept the gap |
 
 ## Subprogram calls

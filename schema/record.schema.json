@@ -516,6 +516,26 @@
           "type": "boolean",
           "default": false
         },
+        "other_words": {
+          "description": "Other words a cycle block may have, which do not change its path:\ncodes, block number, feed, speed, tool, offsets. A word not listed\nhere, among the axes or the cycle's own words keeps the cycle\nskipped (`UnknownWord`).",
+          "type": "array",
+          "default": [
+            "G",
+            "M",
+            "N",
+            "O",
+            "F",
+            "S",
+            "T",
+            "H",
+            "D"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
+          }
+        },
         "peck_clearance": {
           "description": "How far above the depth reached a `Peck` cycle comes back in at\nrapid before the next peck (FANUC parameter 5115). `null`: unknown,\nand such cycles are skipped.",
           "type": [
@@ -963,6 +983,17 @@
             "default_return": "Initial",
             "dwell_word": "P",
             "expand": false,
+            "other_words": [
+              "G",
+              "M",
+              "N",
+              "O",
+              "F",
+              "S",
+              "T",
+              "H",
+              "D"
+            ],
             "peck_clearance": null,
             "peck_retract": null,
             "peck_word": "Q",
@@ -1015,6 +1046,14 @@
           "items": {
             "$ref": "#/$defs/Code"
           }
+        },
+        "macros": {
+          "description": "Macro variables and expressions (FANUC Custom Macro B, see\ndocs/macros.md): followed when `true`, not read when `false`;\n`null` follows them under the built-in dialects `fanuc-mill`,\n`fanuc-turn` and `haas-mill`.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
         },
         "probe": {
           "description": "Probing move.",
@@ -1257,6 +1296,7 @@
         "work_offsets": {
           "$ref": "#/$defs/WorkOffsetCodes",
           "default": {
+            "axes": [],
             "codes": [
               "G54",
               "G55",
@@ -1265,10 +1305,43 @@
               "G58",
               "G59"
             ],
+            "data": {
+              "code": "G10",
+              "extended": 20.0,
+              "system_word": "P",
+              "systems": 2.0,
+              "type_word": "L"
+            },
             "extended": [
               "G54.1"
             ],
-            "number_word": "P"
+            "number_word": "P",
+            "variables": {
+              "extended": [
+                {
+                  "first": 7001,
+                  "numbers": [
+                    1,
+                    48
+                  ]
+                },
+                {
+                  "first": 14961,
+                  "numbers": [
+                    49,
+                    300
+                  ]
+                }
+              ],
+              "external": 5201,
+              "first": 5221,
+              "older": {
+                "axes": 4,
+                "axis_stride": 100,
+                "first": 2500
+              },
+              "stride": 20
+            }
           }
         }
       },
@@ -1341,6 +1414,23 @@
           "description": "Work coordinate system.",
           "type": "string",
           "default": "G54"
+        },
+        "work_offsets": {
+          "description": "Work offsets as set on the control, by system (`\"G54\"`, `\"G55\"`,\n`\"G54.1 P3\"`): `[X, Y, Z, tilt, rotary]` in machine coordinates, in\nthe units of the path; `null` is unknown. A block in a system is\ndrawn in `G54`'s coordinates where the difference to `G54` is known.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "maxItems": 5,
+            "minItems": 5
+          },
+          "default": {}
         }
       },
       "additionalProperties": false
@@ -1601,6 +1691,22 @@
           ],
           "format": "int64"
         },
+        "offset": {
+          "description": "The work offset of `wcs` less that of `G54` as the program began,\n`[x, y, z, tilt, rotary]`, by which the block is drawn in `G54`'s\ncoordinates: from `initial.work_offsets` and what the program writes\n(`#5241=…`, `G10 L2`). `null` for an axis whose offset is not known:\nalong it the block lies in its own system. Left out in `G54` when it\nis 0 on every axis.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "maxItems": 5,
+          "minItems": 5
+        },
         "shift": {
           "description": "The work coordinate shift the block is drawn with (`G52` and `G92`\ntogether), `[x, y, z, tilt, rotary]`: the tip of `X0` is at the shift.\nLeft out when there is none.\n`null` for an axis whose shift is unknown.",
           "type": [
@@ -1735,6 +1841,147 @@
           "type": "string",
           "const": "TooManyLines"
         }
+      ]
+    },
+    "NumberedVariables": {
+      "description": "The systems `numbers[0]`..=`numbers[1]` of an extended code: system `n`\nbegins at `first + stride * (n - numbers[0])`.",
+      "type": "object",
+      "properties": {
+        "first": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "numbers": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "numbers",
+        "first"
+      ]
+    },
+    "OffsetData": {
+      "description": "A data setting that writes work offsets: `code`, with `type_word` equal\nto `systems` for the external offset (`system_word` 0) and the systems\nof `codes` (1, 2, …), or to `extended` for the numbered systems of the\nfirst `extended` code. Axis words are the offset, set under `G90` and\nadded under `G91`. Read only under macros (`gcode.macros`), whose\nvariables hold the offsets.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "extended": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "system_word": {
+          "type": "string",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "systems": {
+          "type": "number",
+          "format": "double"
+        },
+        "type_word": {
+          "type": "string",
+          "maxLength": 1,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "type_word",
+        "system_word",
+        "systems"
+      ]
+    },
+    "OffsetVariables": {
+      "description": "Where the work offsets are among the macro variables.",
+      "type": "object",
+      "properties": {
+        "extended": {
+          "description": "The first variables of the systems of the first `extended` code, by\ntheir number (`G54.1 P1` …).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NumberedVariables"
+          }
+        },
+        "external": {
+          "description": "The first variable of the external offset, which adds to every\nsystem; `null` if there is none.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "first": {
+          "description": "The first variable of the first of `codes`; the system after it\nbegins `stride` later, and so on.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "older": {
+          "description": "Older numbers of the same variables, or `null`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OlderVariables"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stride": {
+          "description": "Variables per system: axis `i` (from 0) of a system whose first\nvariable is `v` is `v + i`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stride",
+        "first",
+        "extended"
+      ]
+    },
+    "OlderVariables": {
+      "description": "Older variable numbers (FANUC `#2500`-`#2806`): axis `i` of system `s`\n(0 the external offset, 1 the first of `codes`, …) is `first +\naxis_stride * i + s`, for the first `axes` axes.",
+      "type": "object",
+      "properties": {
+        "axes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "axis_stride": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "first": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "first",
+        "axis_stride",
+        "axes"
       ]
     },
     "PackedRepeat": {
@@ -2118,6 +2365,17 @@
               "default_return": "Initial",
               "dwell_word": "P",
               "expand": false,
+              "other_words": [
+                "G",
+                "M",
+                "N",
+                "O",
+                "F",
+                "S",
+                "T",
+                "H",
+                "D"
+              ],
               "peck_clearance": null,
               "peck_retract": null,
               "peck_word": "Q",
@@ -2145,6 +2403,7 @@
               "G30",
               "G53"
             ],
+            "macros": null,
             "probe": [
               "G31"
             ],
@@ -2329,6 +2588,7 @@
               "W"
             ],
             "work_offsets": {
+              "axes": [],
               "codes": [
                 "G54",
                 "G55",
@@ -2337,10 +2597,43 @@
                 "G58",
                 "G59"
               ],
+              "data": {
+                "code": "G10",
+                "extended": 20.0,
+                "system_word": "P",
+                "systems": 2.0,
+                "type_word": "L"
+              },
               "extended": [
                 "G54.1"
               ],
-              "number_word": "P"
+              "number_word": "P",
+              "variables": {
+                "extended": [
+                  {
+                    "first": 7001,
+                    "numbers": [
+                      1,
+                      48
+                    ]
+                  },
+                  {
+                    "first": 14961,
+                    "numbers": [
+                      49,
+                      300
+                    ]
+                  }
+                ],
+                "external": 5201,
+                "first": 5221,
+                "older": {
+                  "axes": 4,
+                  "axis_stride": 100,
+                  "first": 2500
+                },
+                "stride": 20
+              }
             }
           }
         },
@@ -2356,7 +2649,8 @@
               null
             ],
             "unused_axes_zero": true,
-            "wcs": "G54"
+            "wcs": "G54",
+            "work_offsets": {}
           }
         },
         "machine": {
@@ -3416,6 +3710,16 @@
       "description": "Work coordinate systems.",
       "type": "object",
       "properties": {
+        "axes": {
+          "description": "The axes of the control in its own order: the order of the work\noffset variables (with FANUC's, `#5221` is the first axis of `G54`,\n`#5222` the second, …) and of the axis words of `data`. Empty: X, Y,\nZ, then the machine's tilt and rotary axes.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
+          }
+        },
         "codes": {
           "type": "array",
           "default": [
@@ -3428,6 +3732,24 @@
           ],
           "items": {
             "$ref": "#/$defs/Code"
+          }
+        },
+        "data": {
+          "description": "The data setting that writes a work offset (`G10 L2 P2 X…`), or\n`null` to skip every data setting as `OffsetData`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OffsetData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": {
+            "code": "G10",
+            "extended": 20.0,
+            "system_word": "P",
+            "systems": 2.0,
+            "type_word": "L"
           }
         },
         "extended": {
@@ -3445,6 +3767,43 @@
           "default": "P",
           "maxLength": 1,
           "minLength": 1
+        },
+        "variables": {
+          "description": "The macro variables that hold the work offsets, for a program that\nreads or writes them. `null`: none; offsets come from the settings\nalone.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OffsetVariables"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": {
+            "extended": [
+              {
+                "first": 7001,
+                "numbers": [
+                  1,
+                  48
+                ]
+              },
+              {
+                "first": 14961,
+                "numbers": [
+                  49,
+                  300
+                ]
+              }
+            ],
+            "external": 5201,
+            "first": 5221,
+            "older": {
+              "axes": 4,
+              "axis_stride": 100,
+              "first": 2500
+            },
+            "stride": 20
+          }
         }
       },
       "additionalProperties": false

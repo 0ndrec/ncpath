@@ -1,11 +1,13 @@
 # Macro variables
 
 Under the dialects of controls with FANUC Custom Macro B (`fanuc-mill`,
-`fanuc-turn`, `haas-mill`), ncpath follows the program's macro variables:
+`fanuc-turn`, `haas-mill`), or wherever `gcode.macros` is `true`, ncpath
+follows the program's macro variables:
 it runs each assignment in program order and reads a word whose value is a
 variable or an expression (`G0 X#500`, `X[#1+2.]`, `G#2`) when that value is
 known. Under any other dialect, and under a dialect file, a word with a macro
-value is not read, and the block is skipped as `ValueNotRead`.
+value is not read, and the block is skipped as `ValueNotRead`; so it is
+everywhere when `gcode.macros` is `false`.
 
 The rule is the same as everywhere in ncpath: a value is computed exactly or
 not at all. A value ncpath does not know is never guessed.
@@ -18,12 +20,14 @@ A variable is one of:
 |---|---|
 | a number | written by the program, from numbers it knows |
 | vacant | `#0`, or written from a vacant value (`#1=#0`) |
-| `G54`'s offset plus a number | a work offset of `G54` (`#5221`-`#5240`) the program has not written, and what `+` and `-` make of it (`#5224+90.`) |
+| `G54`'s offset plus a number | a work offset of the first system (`G54`, `#5221`-`#5240` by default) that neither the program nor `initial.work_offsets` gives, and what `+` and `-` make of it (`#5224+90.`) |
 | unknown | anything else |
 
 A variable the program reads before it writes it is **unknown**, except
-`#0` and the offsets of `G54`: a control keeps common variables
-(`#100`-`#199`, `#500`-`#999`) and may keep the others between programs.
+`#0`, the offsets of `G54` and the offsets given in `initial.work_offsets`:
+a control keeps common variables (`#100`-`#199`, `#500`-`#999`) and may keep
+the others between programs. Which variables hold the work offsets is
+`gcode.work_offsets.variables` ([settings](settings.md#gcodework_offsets)).
 
 ## Expressions
 
@@ -80,11 +84,16 @@ A word whose value is unknown, or `G54`'s offset plus a number, is not read:
 the block is skipped as `ValueNotRead` (see
 [skipped blocks](skipped-blocks.md)).
 
+## Work offsets
+
+A write to a work offset variable (`#5241=…`) or by `G10 L2` is followed,
+and a block in that system is drawn in `G54`'s coordinates by the
+difference, the rotary part turning the table: see
+[`gcode.work_offsets`](settings.md#gcodework_offsets).
+
 ## Not yet
 
-- work offsets: a write to `#5241`-`#5340` (or `G10 L2`) is followed as a
-  variable, but a block in `G55`-`G59` is not yet drawn shifted or turned by
-  it (see the [roadmap](../ROADMAP.md));
 - writes to other system variables are kept as variables, not acted on;
+- `#14001`-`#14960` are not read as the same variables as `#7001`-`#7960`;
 - `G65` and `G66` bodies are not run; an `M98` body with macro statements is
   not expanded (`MacroStatements`).

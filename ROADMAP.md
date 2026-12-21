@@ -180,6 +180,11 @@ that is not yet tested against a control or a simulator stays skipped.
   - `M98 P` / `M198` resolved from a configurable program directory;
   - a missing program is reported as skipped, not as an error;
   - `G65` macro calls once macro variables below are in.
+Status on dev-0.4: macro variables steps 1-4 and work offsets steps 1-5
+are in (docs/macros.md, `gcode.work_offsets`); open are macro step 5's
+report of system variable writes, `M98` bodies with assignments, and the
+demo's own view of `modal.offset`.
+
 - **Macro variables** (FANUC Custom Macro B), evaluated by ncpath: nclex
   lexes macros and does not run them, by its goals. Steps, each with its
   tests before it is used:

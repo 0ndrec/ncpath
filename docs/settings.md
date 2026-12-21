@@ -85,11 +85,15 @@ Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
 | `tilted_plane.method_word` | `"P"` | a block where it is not 0 is skipped: only Euler angles are supported |
 | `work_offsets.codes` | `G54`-`G59` | work coordinate systems |
 | `work_offsets.extended`, `number_word` | `["G54.1"]`, `"P"` | numbered systems |
+| `work_offsets.axes` | `[]` | the control's axes in its own order, the order of the offset variables and of `data`'s axis words; empty: X, Y, Z, then the machine's tilt and rotary axes |
+| `work_offsets.variables` | FANUC's, see below | the macro variables that hold the work offsets; `null` for none |
+| `work_offsets.data` | `G10 L2` / `L20`, see below | the data setting that writes a work offset; `null` skips every data setting |
+| `macros` | `null` | macro variables and expressions ([macro variables](macros.md)): `true` follows them, `false` does not read them, `null` follows them under `fanuc-mill`, `fanuc-turn` and `haas-mill` |
 | `program_end` | `M30 M2 M99` | no lines are read after it |
 | `subprogram_call` | `M97 M98 M198 G65` | a call: expanded when it is in `subprograms` and can be followed exactly, otherwise skipped with all positions lost |
 | `subprograms` | see below | which calls are expanded and how |
 | `dwell` | `G4` | axis words are time, not motion |
-| `data_setting` | `G10 G11` | offset data; skipped |
+| `data_setting` | `G10 G11` | offset data: skipped (`OffsetData`), except a work offset written by `work_offsets.data` |
 | `machine_coordinates` | `G27 G28 G29 G30 G53` | moves outside the work system; the axes mentioned are lost |
 | `probe` | `G31` | probing; the axes mentioned are lost |
 | `shifts` | see below | work coordinate shifts (`G52`, `G92`), followed exactly |
@@ -97,6 +101,52 @@ Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
 | `turning_axes` | `["U","W"]` | lathe-only axis letters: on a milling machine a program that moves one, or a turning dialect (default plane ZX) with one as an axis, is refused. Empty turns the check off, for a mill with such axes. A dialect with incremental addresses (`U` for `X`) is refused on a mill either way. Not used on a lathe |
 | `turning` | see below | the codes of a lathe, read only when `machine.type` is `Lathe` |
 | `drilling` | see below | drilling cycles of a mill (`G81`, `G83` ...): off by default |
+
+### `gcode.work_offsets`
+
+A block in a work system other than the first of `codes` (`G54`) is drawn in
+`G54`'s coordinates, shifted by the difference of the two offsets, along each
+axis where that difference is known; along the others it lies in its own
+system, as `modal.offset` (`null`) says. The difference comes from
+`initial.work_offsets` and from what the program writes to the offset
+variables (under macros) or by `data`. The rotary part turns the table: a
+program that indexes A by its `G59` offset (`#5324=#5224+90.` then
+`G59 G0 A0.`) turns the table by 90°. Offsets are not applied on a lathe,
+under a tilted plane or TCP (a block with a known offset there is skipped as
+`Transform`), and along a linear axis in units other than the path's.
+
+```json
+{ "gcode": { "work_offsets": {
+  "axes": [],
+  "variables": {
+    "stride": 20,
+    "external": 5201,
+    "first": 5221,
+    "extended": [ { "numbers": [1, 48], "first": 7001 },
+                  { "numbers": [49, 300], "first": 14961 } ],
+    "older": { "first": 2500, "axis_stride": 100, "axes": 4 }
+  },
+  "data": { "code": "G10", "type_word": "L", "system_word": "P",
+            "systems": 2, "extended": 20 }
+} } }
+```
+
+| field | meaning |
+|---|---|
+| `variables.stride` | variables per system: axis `i` (from 0, in the order of `axes`) of a system that begins at `v` is `v + i` |
+| `variables.external` | the first variable of the external offset, which adds to every system; once the program writes it, no difference is known. `null`: none |
+| `variables.first` | the first variable of the first of `codes`; the next system begins `stride` later |
+| `variables.extended` | the first variables of the numbered systems of the first `extended` code, by number ranges; the system `n` of a range begins at `first + stride * (n - numbers[0])` |
+| `variables.older` | older numbers of the same variables: axis `i` of system `s` (0 the external offset, 1 the first of `codes`, …) is `first + axis_stride * i + s`, for the first `axes` axes; `null` for none |
+| `data.code`, `type_word`, `system_word` | the data setting and its words: FANUC's `G10 L2 P…` |
+| `data.systems` | the type for the external offset (`P0`) and the systems of `codes` (`P1` the first) |
+| `data.extended` | the type for the numbered systems of the first `extended` code (`G10 L20 P3` is `G54.1 P3`); `null` for none |
+
+Values written by `data` are set under `G90` and added under `G91`, and are
+followed only under macros (`gcode.macros`), whose variables hold them. A
+control with other numbers is described by its own values here; one without
+offset variables by `"variables": null`, with the offsets in
+`initial.work_offsets`.
 
 ### `gcode.subprograms`
 
@@ -187,6 +237,7 @@ control that does what is described here. Not read on a lathe.
 | `r_word`, `peck_word`, `dwell_word`, `repeat_word` | `"R"`, `"Q"`, `"P"`, `"K"` | the R level, the depth of each peck, the dwell, the number of repetitions (Haas: `"L"`) |
 | `peck_clearance` | `null` | how far above the depth reached `G83` comes back in at rapid before the next peck (FANUC parameter 5115); `null` skips such cycles (`PeckParameter`) |
 | `peck_retract` | `null` | how far `G73` backs out after each peck (FANUC parameter 5114); `null` skips such cycles |
+| `other_words` | `G M N O F S T H D` | other words a cycle block may have, which do not change its path; any other word keeps the cycle skipped (`UnknownWord`) |
 
 `cycles` maps a code to one of:
 
@@ -298,6 +349,7 @@ or back and forth between moves without moving, is free.
 | `wcs` | `"G54"` | work coordinate system before the first line |
 | `position` | `[null, null, null, null, null]` | `[X, Y, Z, tilt, rotary]`; `null` is unknown. On a lathe X is as the program gives it (a diameter), and the axes it does not have are 0 |
 | `unused_axes_zero` | `true` | axes the program never mentions stand at 0 |
+| `work_offsets` | `{}` | work offsets as set on the control, by system (`"G54"`, `"G55"`, `"G54.1 P3"`): `[X, Y, Z, tilt, rotary]` in the units of the path, `null` unknown. Only differences count: give `G54` with the others for a system's difference to it (see [`gcode.work_offsets`](#gcodework_offsets)) |
 
 With an unknown start, the first move of an axis is skipped (`UnknownPosition`):
 ncpath does not know where it starts. Give `position` when you know where the

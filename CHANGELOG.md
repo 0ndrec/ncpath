@@ -39,6 +39,20 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   after a jump, a loop or a call that is not expanded. Such a word is still
   `ValueNotRead`.
 
+- Work offsets (see docs/settings.md, `gcode.work_offsets`): a block in
+  `G55`-`G59` or `G54.1 P…` is drawn in `G54`'s coordinates, along each axis
+  where the difference of the offsets is known: from `initial.work_offsets`
+  and from what the program writes, by macro variables or `G10 L2`/`L20`.
+  The rotary part turns the table, so a program that indexes A through a
+  work offset shows the turns. Where the difference is not known the block
+  lies in its own system, as before. Segments have `modal.offset`. The
+  variable numbers, the control's axis order, the data setting and whether
+  macros are read are settings (`work_offsets.variables`, `axes`, `data`,
+  `gcode.macros`), FANUC's by default. A hand-worked reference program
+  (`tests/reference/mill-offsets.nc`) checks every move.
+- `gcode.drilling.other_words`: the words a cycle block may have besides
+  its own, until now fixed in the code.
+
 - Demo: a four-axis example (an A table, indexed sides and a wrap), a
   fourth axis drawn with a chuck and a tailstock for a part cut all around
   the tilt axis, and an offer to run a program that turns A on the A table
@@ -56,6 +70,11 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   that version. `rust-version` is 1.100 (was 1.88, which nothing tested).
 
 ### Fixed
+
+- A dwell or data setting with a word whose value is not known (`G10 L2 P2
+  X#1`) lost the position of that axis, as if it were a move.
+- The contour end of a lathe cycle is found by the dialect's block number,
+  not by an `N` fixed in the code.
 
 - A word whose value is a macro variable or an expression (`G0 X#500`,
   `X[1+2]`), or a number out of range, was dropped without a word: the

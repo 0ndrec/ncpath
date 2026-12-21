@@ -123,6 +123,11 @@ pub struct GCode {
     pub dwell: Vec<Code>,
     /// Offset and parameter data setting.
     pub data_setting: Vec<Code>,
+    /// Macro variables and expressions (FANUC Custom Macro B, see
+    /// docs/macros.md): followed when `true`, not read when `false`;
+    /// `null` follows them under the built-in dialects `fanuc-mill`,
+    /// `fanuc-turn` and `haas-mill`.
+    pub macros: Option<bool>,
     /// Moves in machine coordinates and through a reference point.
     pub machine_coordinates: Vec<Code>,
     /// Probing move.
@@ -231,6 +236,11 @@ pub struct DrillingCodes {
     /// How far a `HighSpeedPeck` cycle backs out after each peck (FANUC
     /// parameter 5114). `null`: unknown, and such cycles are skipped.
     pub peck_retract: Option<f64>,
+    /// Other words a cycle block may have, which do not change its path:
+    /// codes, block number, feed, speed, tool, offsets. A word not listed
+    /// here, among the axes or the cycle's own words keeps the cycle
+    /// skipped (`UnknownWord`).
+    pub other_words: Vec<char>,
 }
 
 impl Default for DrillingCodes {
@@ -256,6 +266,7 @@ impl Default for DrillingCodes {
             repeat_word: 'K',
             peck_clearance: None,
             peck_retract: None,
+            other_words: vec!['G', 'M', 'N', 'O', 'F', 'S', 'T', 'H', 'D'],
         }
     }
 }
@@ -483,6 +494,181 @@ pub struct WorkOffsetCodes {
     /// Additional systems numbered by the `number_word` word.
     pub extended: Vec<Code>,
     pub number_word: char,
+    /// The axes of the control in its own order: the order of the work
+    /// offset variables (with FANUC's, `#5221` is the first axis of `G54`,
+    /// `#5222` the second, …) and of the axis words of `data`. Empty: X, Y,
+    /// Z, then the machine's tilt and rotary axes.
+    pub axes: Vec<char>,
+    /// The macro variables that hold the work offsets, for a program that
+    /// reads or writes them. `null`: none; offsets come from the settings
+    /// alone.
+    pub variables: Option<OffsetVariables>,
+    /// The data setting that writes a work offset (`G10 L2 P2 X…`), or
+    /// `null` to skip every data setting as `OffsetData`.
+    pub data: Option<OffsetData>,
+}
+
+/// Where the work offsets are among the macro variables.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OffsetVariables {
+    /// Variables per system: axis `i` (from 0) of a system whose first
+    /// variable is `v` is `v + i`.
+    pub stride: u32,
+    /// The first variable of the external offset, which adds to every
+    /// system; `null` if there is none.
+    pub external: Option<u32>,
+    /// The first variable of the first of `codes`; the system after it
+    /// begins `stride` later, and so on.
+    pub first: u32,
+    /// The first variables of the systems of the first `extended` code, by
+    /// their number (`G54.1 P1` …).
+    pub extended: Vec<NumberedVariables>,
+    /// Older numbers of the same variables, or `null`.
+    pub older: Option<OlderVariables>,
+}
+
+/// The systems `numbers[0]`..=`numbers[1]` of an extended code: system `n`
+/// begins at `first + stride * (n - numbers[0])`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NumberedVariables {
+    pub numbers: [u32; 2],
+    pub first: u32,
+}
+
+/// Older variable numbers (FANUC `#2500`-`#2806`): axis `i` of system `s`
+/// (0 the external offset, 1 the first of `codes`, …) is `first +
+/// axis_stride * i + s`, for the first `axes` axes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OlderVariables {
+    pub first: u32,
+    pub axis_stride: u32,
+    pub axes: u32,
+}
+
+/// A data setting that writes work offsets: `code`, with `type_word` equal
+/// to `systems` for the external offset (`system_word` 0) and the systems
+/// of `codes` (1, 2, …), or to `extended` for the numbered systems of the
+/// first `extended` code. Axis words are the offset, set under `G90` and
+/// added under `G91`. Read only under macros (`gcode.macros`), whose
+/// variables hold the offsets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OffsetData {
+    pub code: Code,
+    pub type_word: char,
+    pub system_word: char,
+    pub systems: f64,
+    pub extended: Option<f64>,
+}
+
+/// Numbers above any variable of a program, for systems that have none.
+const PRIVATE: u32 = 3_000_000_000;
+
+impl WorkOffsetCodes {
+    /// Variables per system.
+    pub(crate) fn stride(&self) -> u32 {
+        self.variables.as_ref().map_or(20, |v| v.stride)
+    }
+
+    /// The first variable of the external offset.
+    pub(crate) fn external(&self) -> Option<u32> {
+        self.variables.as_ref()?.external
+    }
+
+    /// The first variable of system `s` of `codes` (from 0).
+    fn system(&self, s: u32) -> u32 {
+        match &self.variables {
+            Some(v) => v.first + v.stride * s,
+            None => PRIVATE + 20 * s,
+        }
+    }
+
+    /// The first variable of system `n` of extended code `j` (from 0).
+    fn numbered(&self, j: u32, n: u32) -> u32 {
+        let v = self.variables.as_ref().filter(|_| j == 0);
+        let range = v.and_then(|v| {
+            v.extended
+                .iter()
+                .find(|r| (r.numbers[0]..=r.numbers[1]).contains(&n))
+                .map(|r| r.first + v.stride * (n - r.numbers[0]))
+        });
+        range.unwrap_or(PRIVATE + 1_000_000 * (j + 1) + 20 * n)
+    }
+
+    /// The variable of the first axis of the work system `wcs`, a name as in
+    /// `modal.wcs` (`G55`, `G54.1 P3`); systems without variables in
+    /// `variables` are kept under numbers no program writes. `None` for a
+    /// name that is not a system of these codes.
+    pub(crate) fn variables(&self, wcs: &str) -> Option<u32> {
+        for (i, code) in self.codes.iter().enumerate() {
+            if code.to_string() == wcs {
+                return Some(self.system(u32::try_from(i).ok()?));
+            }
+        }
+        for (j, code) in self.extended.iter().enumerate() {
+            let prefix = format!("{code} {}", self.number_word);
+            let Some(n) = wcs
+                .strip_prefix(&prefix)
+                .and_then(|p| p.parse::<f64>().ok())
+            else {
+                continue;
+            };
+            if !(1.0..=100_000.0).contains(&n) || n.fract() != 0.0 {
+                return None;
+            }
+            return Some(self.numbered(u32::try_from(j).ok()?, n as u32));
+        }
+        None
+    }
+
+    /// The first variable of the system a data setting names: `type` and
+    /// `system` the values of its type and system words.
+    pub(crate) fn data_system(&self, kind: f64, system: f64) -> Option<u32> {
+        let data = self.data.as_ref()?;
+        if system.fract() != 0.0 || !(0.0..=100_000.0).contains(&system) {
+            return None;
+        }
+        let n = system as u32;
+        if kind == data.systems {
+            let count = u32::try_from(self.codes.len()).ok()?;
+            match n {
+                0 => self.external(),
+                1.. if n <= count => Some(self.system(n - 1)),
+                _ => None,
+            }
+        } else if Some(kind) == data.extended && !self.extended.is_empty() && n >= 1 {
+            Some(self.numbered(0, n))
+        } else {
+            None
+        }
+    }
+
+    /// The older numbers of the offset variables and the numbers they stand
+    /// for.
+    pub(crate) fn aliases(&self) -> Vec<(u32, u32)> {
+        let Some(v) = &self.variables else {
+            return Vec::new();
+        };
+        let Some(o) = &v.older else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for axis in 0..o.axes {
+            for s in 0..=self.codes.len() as u32 {
+                let new = match s {
+                    0 => v.external,
+                    _ => Some(self.system(s - 1)),
+                };
+                if let Some(new) = new {
+                    out.push((o.first + o.axis_stride * axis + s, new + axis));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// What is lost when a transform is set or cancelled.
@@ -545,6 +731,7 @@ impl Default for GCode {
             shifts: ShiftCodes::default(),
             dwell: codes(&[g(4.0)]),
             data_setting: codes(&[g(10.0), g(11.0)]),
+            macros: None,
             machine_coordinates: codes(&[g(27.0), g(28.0), g(29.0), g(30.0), g(53.0)]),
             probe: codes(&[g(31.0)]),
             transforms: vec![
@@ -596,6 +783,34 @@ impl Default for WorkOffsetCodes {
             codes: [54.0, 55.0, 56.0, 57.0, 58.0, 59.0].map(Code::g).to_vec(),
             extended: codes(&[Code::g(54.1)]),
             number_word: 'P',
+            axes: Vec::new(),
+            variables: Some(OffsetVariables {
+                stride: 20,
+                external: Some(5201),
+                first: 5221,
+                extended: vec![
+                    NumberedVariables {
+                        numbers: [1, 48],
+                        first: 7001,
+                    },
+                    NumberedVariables {
+                        numbers: [49, 300],
+                        first: 14961,
+                    },
+                ],
+                older: Some(OlderVariables {
+                    first: 2500,
+                    axis_stride: 100,
+                    axes: 4,
+                }),
+            }),
+            data: Some(OffsetData {
+                code: Code::g(10.0),
+                type_word: 'L',
+                system_word: 'P',
+                systems: 2.0,
+                extended: Some(20.0),
+            }),
         }
     }
 }
@@ -700,6 +915,37 @@ impl GCode {
             letter("tilted_plane.origin_words", c)?;
         }
         letter("work_offsets.number_word", self.work_offsets.number_word)?;
+        for (i, &c) in self.work_offsets.axes.iter().enumerate() {
+            letter("work_offsets.axes", c)?;
+            if self.work_offsets.axes[..i].contains(&c) {
+                return Err(format!("work_offsets.axes: '{c}' appears twice"));
+            }
+        }
+        if let Some(v) = &self.work_offsets.variables {
+            if v.stride == 0 {
+                return Err("work_offsets.variables.stride: at least 1".into());
+            }
+            for r in &v.extended {
+                if r.numbers[0] == 0 || r.numbers[0] > r.numbers[1] {
+                    return Err(format!(
+                        "work_offsets.variables.extended: numbers {:?} must be from 1 and in order",
+                        r.numbers
+                    ));
+                }
+            }
+            if let Some(o) = &v.older
+                && (o.axis_stride as usize) <= self.work_offsets.codes.len()
+            {
+                return Err(
+                    "work_offsets.variables.older.axis_stride: must be more than the systems"
+                        .into(),
+                );
+            }
+        }
+        if let Some(d) = &self.work_offsets.data {
+            letter("work_offsets.data.type_word", d.type_word)?;
+            letter("work_offsets.data.system_word", d.system_word)?;
+        }
         let sp = &self.subprograms;
         for (name, c) in [
             ("subprograms.number_word", Some(sp.number_word)),
