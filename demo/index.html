@@ -35,10 +35,15 @@
         <button id="run" title="Run ncpath (Ctrl+Enter)">Run</button>
         <input id="file" type="file" multiple hidden>
       </div>
+      <div class="row">
+        <select id="machine" title="Machine: puts its kinematics into the settings and runs again">
+          <option value="custom" hidden>Machine: from the settings</option>
+        </select>
+      </div>
       <div id="status" class="status"></div>
       <div id="hint" class="hint" hidden>
         <span id="hint-text"></span>
-        <button id="hint-use" title="Put the machine of the four-axis example into the settings and run again">Use an A table</button>
+        <button id="hint-use" title="Put an A table into the settings and run again">Use an A table</button>
       </div>
     </section>
 

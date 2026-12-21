@@ -48,7 +48,7 @@ jobs:
       - name: Assemble the site (the page and what it loads, nothing else)
         run: |
           mkdir -p _site
-          cp demo/index.html demo/style.css demo/main.js demo/wasi.js demo/settings.json _site/
+          cp demo/index.html demo/style.css demo/main.js demo/wasi.js demo/settings.json demo/machines.json _site/
           cp target/wasm32-wasip1/release/ncpath.wasm _site/
           cp -r demo/programs demo/data _site/
           ls -R _site

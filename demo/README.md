@@ -38,6 +38,13 @@ access the first time.
 - Play, pause and scrub the program pose by pose; the HUD shows the block, mode,
   feed, rotary angles and tip position, the lines of the subprogram calls the
   block runs inside, and the work shift (`G52`, `G92`) it is drawn with.
+  The block of the pose is marked in the G-code editor and scrolled into
+  view, as long as the editor holds the program that was run.
+- Pick the **machine** (`machines.json`): the ncpath default B/C trunnion,
+  an A/C trunnion, the A table of the *Four-axis* example or the lathe of
+  the *Shaft* example. The choice puts its `machine` (and, for the lathe,
+  the turning dialect) into the settings and runs again; the rest of the
+  settings stay. Settings with another machine show as *from the settings*.
 - Colour by motion kind, by mode (Plain, Tilted, Tcp), by **subprogram call**
   (the blocks of one called body share a colour, the main program is grey) or
   by **work shift**; switch between part coordinates, machine coordinates and
@@ -74,11 +81,11 @@ access the first time.
   moving together. It opens in the table motion view.
 - A program that turns A on a machine without it (the default settings are
   a B/C table) has those blocks skipped as `ForeignAxis`; the page then
-  offers **Use an A table**, which puts the four-axis example's `machine`
-  into the settings and runs again in the table view. If the program names
-  A or C but the table never turns, the status line says so: an angle set
-  in a work offset (by `G10` or `#` variables) is not applied, since ncpath
-  does not apply work offsets or run macros.
+  offers **Use an A table**, which picks the A table machine and runs again
+  in the table view. If the program names A or C but the table never turns,
+  the status line says so: an angle set in a work offset is applied only
+  where ncpath knows its value (from `initial.work_offsets`, `G10`, or `#`
+  variables it can work out).
 - Click a diagnostic, a finding or a skipped block to jump to that place in the
   program. The summary counts the subprogram calls expanded and nclex's
   diagnostics by severity.
@@ -105,5 +112,6 @@ access the first time.
 | `test-wasi.mjs` | runs `wasi.js` in Node and checks its output equals the native binary's |
 | `programs/*.nc` | example programs |
 | `settings.json` | settings the examples run with |
+| `machines.json` | the machines offered: `id`, `label`, `short`, and the `machine` (and `dialect`) put into the settings; none: ncpath's default. `tests/demo.rs` runs ncpath with each |
 | `programs/<name>.settings.json` | settings of an example that needs its own (the lathe); the build scripts and `tests/demo.rs` use them |
 | `data/*.json` | pre-built output; `tests/demo.rs` fails when it is stale |

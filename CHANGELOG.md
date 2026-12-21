@@ -53,6 +53,9 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 - `gcode.drilling.other_words`: the words a cycle block may have besides
   its own, until now fixed in the code.
 
+- Demo: a machine selector (B/C trunnion, A/C trunnion, A table, lathe;
+  `demo/machines.json`, each checked by `tests/demo.rs`), and the block of
+  the pose marked in the G-code editor.
 - Demo: a four-axis example (an A table, indexed sides and a wrap), a
   fourth axis drawn with a chuck and a tailstock for a part cut all around
   the tilt axis, and an offer to run a program that turns A on the A table

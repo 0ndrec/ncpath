@@ -1,0 +1,49 @@
+[
+  {
+    "id": "default",
+    "label": "B/C trunnion, 5 axes (ncpath default)",
+    "short": "B/C trunnion"
+  },
+  {
+    "id": "ac-trunnion",
+    "label": "A/C trunnion, 5 axes",
+    "short": "A/C trunnion",
+    "machine": {
+      "type": "TableTable",
+      "tilt": { "letter": "A", "dir": [-1, 0, 0], "centre": [0, 0, 50] },
+      "rotary": { "letter": "C", "dir": [0, 0, -1], "centre": [0, 0, 0] },
+      "tilt_range": [-120, 30],
+      "rotary_range": null,
+      "travel": [[-400, 400], [-250, 250], [-400, 0]]
+    }
+  },
+  {
+    "id": "a-table",
+    "label": "A table, 4 axes (indexer along X)",
+    "short": "A table",
+    "machine": {
+      "type": "TableTable",
+      "tilt": { "letter": "A", "dir": [-1, 0, 0], "centre": [0, 0, 0] },
+      "rotary": { "letter": "C", "dir": [0, 0, -1], "centre": [0, 0, 0] },
+      "tilt_range": [-360, 360],
+      "rotary_range": null,
+      "travel": [[-500, 500], [-300, 300], [-400, 0]]
+    }
+  },
+  {
+    "id": "lathe",
+    "label": "Lathe, 2 axes (FANUC turning)",
+    "short": "lathe",
+    "dialect": { "builtin": "fanuc-turn" },
+    "machine": {
+      "type": "Lathe",
+      "travel": [[-5, 160], [-400, 110]],
+      "tools": [
+        { "offset": 1, "tip": 3, "nose_radius": 0.8, "insert_angle": 80 },
+        { "offset": 3, "tip": 3, "nose_radius": 0.4, "insert_angle": 35 },
+        { "offset": 5, "tip": 3, "nose_radius": 0.2, "insert_angle": 90 },
+        { "offset": 7, "tip": 8, "nose_radius": 0.1, "insert_angle": 60 }
+      ]
+    }
+  }
+]

@@ -38,6 +38,7 @@ const ui = {
   color: $('color'), space: $('space'), axes: $('axes'), frames: $('frames'),
   view: $('view'), controls: $('controls'),
   hint: $('hint'), hintText: $('hint-text'), hintUse: $('hint-use'),
+  machine: $('machine'),
 };
 
 // ---------------------------------------------------------------- scene
@@ -794,6 +795,7 @@ function update() {
     insert.visible = false;
     ui.hudLine.textContent = doc ? 'no segments' : '';
     ui.hudState.textContent = '';
+    markBlock(null);
     return;
   }
   const k = Math.floor(cursor);
@@ -832,6 +834,7 @@ function update() {
   ui.scrub.value = k;
 
   const letters = doc.settings?.machine ? [doc.settings.machine.tilt?.letter, doc.settings.machine.rotary?.letter] : ['tilt', 'rotary'];
+  markBlock(s.line);
   ui.hudLine.textContent = `N${s.line + 1}  ${s.block}${s.calls ? `   (${inCalls(s.calls)})` : ''}`;
   ui.hudState.textContent = [
     `${s.kind} / ${s.mode}`,
@@ -848,6 +851,39 @@ function update() {
     s.modal?.shift ? `shift ${s.modal.shift.map((v) => (v == null ? '?' : fmt(v, 2))).join(' ')}` : '',
   ].filter(Boolean).join('   ');
 }
+
+// ---------------------------------------------------------------- current block
+
+// The program text the document was made from: lines are marked only while
+// the editor still holds it (not after an edit, nor for opened output).
+let docSource = null;
+let marked = null; // the line with the band
+let wanted = null; // the line of the pose, banded or not
+
+/**
+ * Marks `line` (counted from 0) in the G-code editor with a band behind it
+ * and scrolls it into view; null takes the band away.
+ */
+function markBlock(line) {
+  const g = ui.gcode;
+  wanted = line;
+  if (docSource == null || g.value !== docSource) line = null;
+  if (line === marked) return;
+  marked = line;
+  if (line == null) {
+    g.style.backgroundSize = '';
+    return;
+  }
+  const style = getComputedStyle(g);
+  const lh = parseFloat(style.lineHeight);
+  const y = parseFloat(style.paddingTop) + line * lh;
+  g.style.backgroundSize = `100% ${lh}px`;
+  g.style.backgroundPosition = `0 ${y}px`;
+  // Into view with some lines of context above, unless it is already there.
+  if (y < g.scrollTop || y + lh > g.scrollTop + g.clientHeight) g.scrollTop = Math.max(0, y - g.clientHeight / 3);
+}
+
+ui.gcode.addEventListener('input', () => markBlock(wanted));
 
 let last = performance.now();
 function frame(now) {
@@ -919,9 +955,12 @@ function setStatus(text, error = false) {
   ui.status.classList.toggle('error', error);
 }
 
-function show(document, note) {
+/** Shows a document; `source` is the program text it was made from, if known. */
+function show(document, note, source = null) {
   if (document.format !== 'ncpath') throw new Error('not an ncpath document (format field)');
   doc = document;
+  docSource = source;
+  marked = undefined; // draw the band again: the text may have changed
   const tableOption = ui.space.querySelector('option[value=table]');
   tableOption.disabled = doc.settings?.machine?.type !== 'TableTable';
   if (tableOption.disabled && tableView()) ui.space.value = 'tip';
@@ -933,6 +972,7 @@ function show(document, note) {
   update();
   setStatus(note + tableNote() + stillNote());
   showHint();
+  syncMachine();
 }
 
 /**
@@ -976,32 +1016,77 @@ function stillNote() {
   const { tilt, rotary } = doc.settings.machine;
   const named = [tilt.letter, rotary.letter].filter(mentions);
   if (!named.length) return '';
-  return `\nThe program names ${named.join(' and ')} but never turns the table, so it stays still. An angle set in a work offset (G54.. by G10 or by #-variables) is not applied: ncpath does not apply work offsets or run macros.`;
+  return `\nThe program names ${named.join(' and ')} but never turns the table, so it stays still. An angle set in a work offset is applied only where ncpath knows its value (from initial.work_offsets, G10, or #-variables it can work out).`;
 }
 
-/** Runs the program again on the A table of the four-axis example, in the table view. */
-async function useATable() {
-  let settings = {};
+// ---------------------------------------------------------------- machines
+
+// The machines offered (machines.json): each puts its `machine` (and a
+// `dialect`, for a lathe) into the settings; one without `machine` is
+// ncpath's default.
+let machines = [];
+
+async function loadMachines() {
+  try {
+    machines = await fetch('machines.json').then((r) => r.json());
+  } catch {
+    machines = [];
+  }
+  for (const m of machines) {
+    const o = document.createElement('option');
+    o.value = m.id;
+    o.textContent = `Machine: ${m.label}`;
+    ui.machine.append(o);
+  }
+}
+
+/** The settings in the editor as an object, or null if they are not JSON. */
+function settingsObject() {
   const text = ui.settings.value.trim();
+  if (!text) return {};
   try {
-    if (text) settings = JSON.parse(text);
-  } catch (e) {
-    setStatus(`The settings are not valid JSON: ${e.message}`, true);
-    return;
+    const v = JSON.parse(text);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
   }
-  try {
-    const example = await fetch('programs/four-axis.settings.json').then((r) => r.json());
-    settings.machine = example.machine;
-  } catch (e) {
-    setStatus(`error: ${e.message}`, true);
-    return;
-  }
-  ui.settings.value = JSON.stringify(settings, null, 2);
-  ui.settingsName.textContent = '(machine: A table)';
-  ui.space.value = 'table';
-  await run();
 }
 
+/** Shows in the selector which offered machine the settings name, or "from the settings". */
+function syncMachine() {
+  const settings = settingsObject();
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const m = settings && machines.find((m) => same(settings.machine, m.machine));
+  ui.machine.value = m ? m.id : 'custom';
+  ui.machine.querySelector('option[value=custom]').hidden = !!m;
+}
+
+/** Puts the machine `id` into the settings and runs the program again on it. */
+async function chooseMachine(id) {
+  const m = machines.find((m) => m.id === id);
+  const settings = settingsObject();
+  if (!m) return;
+  if (!settings) {
+    setStatus('The settings are not valid JSON: fix them to choose a machine.', true);
+    syncMachine();
+    return;
+  }
+  if (m.machine) settings.machine = m.machine;
+  else delete settings.machine;
+  // A lathe reads a turning dialect; any other machine the default one.
+  if (m.dialect) settings.dialect = m.dialect;
+  else if (settings.dialect?.builtin === 'fanuc-turn') delete settings.dialect;
+  ui.settings.value = JSON.stringify(settings, null, 2);
+  ui.settingsName.textContent = `(machine: ${m.short})`;
+  if (m.machine?.type === 'TableTable') ui.space.value = 'table';
+  await run();
+  syncMachine();
+}
+
+ui.machine.addEventListener('change', () => chooseMachine(ui.machine.value));
+ui.settings.addEventListener('input', syncMachine);
+
+const useATable = () => chooseMachine('a-table');
 ui.hintUse.addEventListener('click', useATable);
 
 /** A warning when the drawn table does not reproduce ncpath's machine coordinates. */
@@ -1053,14 +1138,15 @@ async function run() {
   const args = settings ? ['-s', `${WASI_DIR}/settings.json`, '-'] : ['-'];
   const t0 = performance.now();
   try {
-    const r = await runWasi(wasm, args, { stdin: ui.gcode.value, files: { 'settings.json': settings } });
+    const source = ui.gcode.value;
+    const r = await runWasi(wasm, args, { stdin: source, files: { 'settings.json': settings } });
     const ms = (performance.now() - t0).toFixed(0);
     if (r.code !== 0) {
       setStatus(`ncpath exited with ${r.code}:\n${r.stderr.trim()}`, true);
       return;
     }
     const from = [ui.gcodeName.textContent, ui.settingsName.textContent].filter(Boolean).join(' with ');
-    show(JSON.parse(r.stdout), `${from ? `${from}: ` : ''}ncpath.wasm: ${ms} ms, ${(r.stdout.length / 1024).toFixed(0)} KiB of JSON`);
+    show(JSON.parse(r.stdout), `${from ? `${from}: ` : ''}ncpath.wasm: ${ms} ms, ${(r.stdout.length / 1024).toFixed(0)} KiB of JSON`, source);
   } catch (e) {
     setStatus(`error: ${e.message}`, true);
   }
@@ -1084,7 +1170,7 @@ async function loadExample(name) {
     await run();
   } else {
     const d = await fetch(`data/${name}.json`).then((r) => r.json());
-    show(d, 'Pre-built JSON (ncpath.wasm not found: build it to run edited programs in the browser).');
+    show(d, 'Pre-built JSON (ncpath.wasm not found: build it to run edited programs in the browser).', gcode);
   }
 }
 
@@ -1166,6 +1252,7 @@ async function openFiles(list) {
   if (settings) {
     ui.settings.value = settings.text;
     ui.settingsName.textContent = settings.file.name;
+    syncMachine();
   }
   if (program) {
     ui.gcode.value = program.text;
@@ -1200,7 +1287,7 @@ window.addEventListener('drop', (e) => {
   openFiles(e.dataTransfer.files);
 });
 
-await loadWasm();
+await Promise.all([loadWasm(), loadMachines()]);
 await loadExample(ui.program.value);
 
 // For checks from the console or tests.

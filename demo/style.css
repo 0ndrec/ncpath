@@ -11,6 +11,7 @@
   --accent: #1565c0;
   --accent-text: #ffffff;
   --hover: #dbe8f6;
+  --mark: #fff2b3; /* the current block in the G-code */
   --warn: #a35200;
   --bad: #c62828;
   /* The viewport: darker grey at the top, lighter at the bottom. */
@@ -143,6 +144,17 @@ textarea {
 }
 
 #settings { height: 160px; }
+#side .row + .row { margin-top: 6px; }
+
+/* The block at the pose: a band behind its line, drawn as the background so
+   that it scrolls with the text (main.js sets its position). */
+#gcode {
+  line-height: 18px;
+  background-image: linear-gradient(var(--mark), var(--mark));
+  background-repeat: no-repeat;
+  background-size: 100% 0;
+  background-attachment: local;
+}
 
 dl {
   display: grid;
@@ -244,6 +256,7 @@ body.dragging #view::after {
   select, button { min-height: 40px; }
   #play { width: 44px; }
   textarea { height: 180px; }
+  #gcode { line-height: 22px; }
   .list li { padding: 8px 6px; }
 
   #hud { top: 8px; left: 10px; right: 10px; font-size: 12px; }
