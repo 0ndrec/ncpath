@@ -30,7 +30,7 @@ move is skipped: the one that brings the axis back to a known place.
 | transform set or cancelled | per rule: X Y Z or all |
 | tool axis control (`G53.1`) | none: the angles come from inverse kinematics; lost only if there is no solution |
 | a move in other units than the path's (`UnitsChanged`) | the axes it moves |
-| a word not read, a macro variable or an expression (`ValueNotRead`) | the axes it names, X Y Z in a cycle, all for a `G` code |
+| a word whose value is not known, a macro variable or an expression (`ValueNotRead`) | the axes it names, X Y Z in a cycle, all for a `G` code |
 
 ## Reasons
 
@@ -47,7 +47,7 @@ move is skipped: the one that brings the axis back to a known place.
 | `MachineCoordinates` | `code` | a move in machine coordinates or via the reference point | expected; the next move is skipped too (`UnknownPosition`) |
 | `Probe` | `code` | a probing move: where it stops is unknown | expected |
 | `Subprogram` | `code`, `why` | a subprogram or macro call that was not expanded, or motion under a modal macro (`G66`) | see [below](#subprogram-calls) |
-| `ValueNotRead` | `words` | a word whose value ncpath does not read: a macro variable or an expression (`G0 X#500`, `X[#1+2.]`), or a number out of range. Macros are not evaluated | the block is not drawn; the axes it names are unknown after it (every axis for a `G` code, X Y Z in a cycle; a call is `Subprogram`), and the feed for an `F` word until the next readable one |
+| `ValueNotRead` | `words` | a word whose value ncpath does not know: a macro variable or an expression it cannot compute (`G0 X#500` before the program writes `#500`; any under a dialect without FANUC macros, see [macro variables](macros.md)), or a number out of range | the block is not drawn; the axes it names are unknown after it (every axis for a `G` code, X Y Z in a cycle; a call is `Subprogram`), and the feed for an `F` word until the next readable one |
 | `Transform` | `code` | motion while a transform ncpath does not model is active (`G68`, `G51`, `G51.1`, `G12.1`, or a tilted plane given other than by Euler angles), or under a shift (`G52`, `G92`) with a tilted plane or TCP | the path under it is not drawn |
 | `UnknownShift` | `code`, `axes` | an absolute move along axes whose work coordinate shift is unknown: `code` set it by an incremental address (`G50 U10.`), which controls read differently (see `gcode.shifts` in [Settings](settings.md#gcodeshifts)) | set the shift with an absolute value |
 | `ToolAxisControl` | `angles` | `G53.1` turns the rotary axes to the plane; the turn itself is not drawn | informational: `angles` are the resulting `[tilt, rotary]`, or `null` if unreachable |

@@ -179,12 +179,61 @@ that is not yet tested against a control or a simulator stays skipped.
 - **Subprograms from other files:**
   - `M98 P` / `M198` resolved from a configurable program directory;
   - a missing program is reported as skipped, not as an error;
-  - `G65` and macro variables (`#`) only where nclex evaluates them.
-- **Work offsets table:**
-  - optional `G54`-`G59` / `G54.1` values in settings, so that blocks in
-    different systems land in one coordinate frame;
-  - without values, as today: each block in its own system, `modal.wcs` says
-    which.
+  - `G65` macro calls once macro variables below are in.
+- **Macro variables** (FANUC Custom Macro B), evaluated by ncpath: nclex
+  lexes macros and does not run them, by its goals. Steps, each with its
+  tests before it is used:
+  1. an expression evaluator: numbers, `#n`, `#[expr]`, `+ - * /`, `MOD`,
+     brackets, and `SIN COS TAN ASIN ACOS ATAN SQRT ABS ROUND FIX FUP LN
+     EXP POW`, angles in degrees; a value is a number, vacant (FANUC's
+     `<vacant>`) or unknown, and an unknown value spreads to everything
+     computed from it; a division by zero, a syntax ncpath does not read or
+     a function it does not know gives unknown, never a guess;
+  2. a work offset variable read before the program writes it is a value
+     relative to the same axis of `G54` (`#5221 + d`): adding or taking a
+     number keeps it relative, anything else makes it unknown, so the
+     common post-processor pattern `#5324=#5224+90.` gives "G59 A is G54 A
+     plus 90" without the machine's offsets;
+  3. statements in program order, through expanded calls: `#i=expr`,
+     `#[expr]=expr`, `IF [cond] THEN #i=expr`; a jump or a loop (`GOTO`,
+     `IF ... GOTO`, `WHILE`, `DO`, `END`) is not followed, and every
+     variable is unknown after it;
+     an `M98` body with assignments and `IF ... THEN` only is expanded
+     (today it is `MacroStatements`);
+  4. words with a macro value (`X#500`, `X[#1+2.]`) read through the
+     evaluator: a vacant value leaves the address out, as FANUC does; an
+     unknown one keeps the block skipped as `ValueNotRead`;
+  5. writes to system variables other than the work offsets are not
+     followed and are reported; reads of them are unknown;
+  6. other controls' macro languages (Siemens R parameters, Heidenhain Q)
+     stay unread: on by dialect, `fanuc-mill`, `haas-mill`, `fanuc-turn`.
+- **Work offsets** (`G54`-`G59`, `G54.1 P`, the external offset):
+  1. the table: `G54` is ncpath's frame, as today; each other system is
+     known relative to it, absolute from settings, or unknown;
+  2. written by the program: the system variables (`#5201`-`#5340`,
+     `#7001`- for `G54.1`, 20 per system) and `G10 L2 P` / `G10 L20 P`, in
+     `G90` and `G91`;
+  3. applied: a block in another system is drawn in `G54`'s frame, shifted
+     by the difference, and its rotary angles turned by the rotary part of
+     the offset, so that an axis indexed by its work offset
+     (`G59 G0 A0.` after `#5324=#5224+90.`) turns the table;
+  4. a block in a system whose offset is unknown is drawn as today, in its
+     own system, and `modal.wcs` says which; nothing is assumed;
+  5. the offset in force on each segment in the output, and the demo turns
+     the table by it.
+- **Tests for both**, written before each step is used:
+  - evaluator: precedence, each function against its definition (`ROUND`
+    and `FIX` of negative halves), vacant in arithmetic and in assignment,
+    unknown spreading, `#[...]`, division by zero, relative values through
+    `+` and `-` only, and a property test that no input panics;
+  - statements: a four-axis side indexed through a work offset (the angle
+    normalised by `FIX`, then `#[5224+20*[#10-1]]=#5224+#12`),
+    `IF ... THEN`, a `GOTO` making later values unknown;
+  - work offsets: hand-worked reference programs: a part cut in `G54` and
+    `G55` from settings values, `G10 L2` and `#5241` writes, a four-sided
+    part indexed through `G59`'s A offset with the table angle and the
+    machine coordinates of every pose worked out by hand, and every
+    existing reference program unchanged.
 
 Exit criteria: every new construct has golden tests from real controls;
 `summary.skipped` on the corpus drops measurably; nothing previously exact

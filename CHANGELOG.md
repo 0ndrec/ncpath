@@ -29,6 +29,16 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   not yet checked against a control. A hand-worked reference program
   (`tests/reference/drilling.nc`) checks every move.
 
+- Macro variables under the FANUC dialects (`fanuc-mill`, `fanuc-turn`,
+  `haas-mill`; see docs/macros.md): assignments run in program order, and
+  a word with a macro value (`G0 X#1`, `X[#1+2.]`, `G#2`) is read when its
+  value is known; a vacant one is left out, as on the control. A value
+  ncpath cannot compute exactly is unknown, never guessed: a variable read
+  before it is written (except `#0` and `G54`'s offsets), an unknown
+  function, a division by zero, a negative arc tangent, and every variable
+  after a jump, a loop or a call that is not expanded. Such a word is still
+  `ValueNotRead`.
+
 - Demo: a four-axis example (an A table, indexed sides and a wrap), a
   fourth axis drawn with a chuck and a tailstock for a part cut all around
   the tilt axis, and an offer to run a program that turns A on the A table

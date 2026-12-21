@@ -10,8 +10,9 @@ use crate::arc::{ArcError, ArcMove, ArcRules};
 use crate::gcode::{Code, DrillKind, GCode, LostAxes, ReportAs, ReturnLevel};
 use crate::geom::{Frame, V3, Z, dist, dot, lerp3, normalize, slerp};
 use crate::kinematics::Kinematics;
+use crate::macros::Memory;
 use crate::rapid::{Joints, dogleg};
-use crate::settings::{Rapid, Settings};
+use crate::settings::{DialectSource, Rapid, Settings};
 use crate::subprogram::{NotExpanded, Role, expand};
 use crate::words::Words;
 use nclex::lex::TokenKind;
@@ -230,12 +231,13 @@ pub enum SkipReason {
     /// A subprogram or macro call (`M98`, `G65`; motion blocks under `G66`)
     /// that is not expanded, and why; positions after it are unknown.
     Subprogram { code: String, why: NotExpanded },
-    /// The block has words whose value ncpath does not read: a macro variable
-    /// or an expression (`X#500`, `X[#1+2.]`), or a number out of range.
-    /// Macros are not evaluated, so the block is not followed: the axes it
-    /// names are unknown after it (all of them for a `G` code, X Y Z in a
-    /// cycle), and so is the feed for an `F` word. A call with such a word
-    /// is `Subprogram`.
+    /// The block has words whose value ncpath does not know: a macro
+    /// variable or an expression it cannot compute (`X#500` before the
+    /// program writes `#500`, any under a dialect without FANUC macros), or
+    /// a number out of range. The block is not followed: the axes it names
+    /// are unknown after it (all of them for a `G` code, X Y Z in a cycle),
+    /// and so is the feed for an `F` word. A call with such a word is
+    /// `Subprogram`.
     ValueNotRead { words: Vec<char> },
     /// The work coordinate shift along these axes is unknown: `code` set it
     /// by an incremental address (`G50 U10.`), which controls read
@@ -537,6 +539,14 @@ impl Axes {
         a.is_some() || i.is_some()
     }
 
+    /// Whether the block names axis `k` by a word whose value is not read.
+    fn names_unread(&self, w: &Words, k: usize) -> bool {
+        [self.letters[k], self.incremental[k]]
+            .into_iter()
+            .flatten()
+            .any(|a| w.unread().contains(&a))
+    }
+
     /// Where the words of the block put axis `k`, in distance mode `absolute`.
     fn end(&self, w: &Words, k: usize, absolute: bool) -> End {
         match self.words(w, k) {
@@ -646,14 +656,15 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
 
     // Axes the program mentions, in the lines the build reads (up to the
     // main program end, with the bodies of expanded calls) and not as call
-    // arguments, dwell time or offset data. Turning to the plane sets the
-    // angles itself, so the rotary axes count as mentioned too.
+    // arguments, dwell time or offset data; a word with a macro value counts.
+    // Turning to the plane sets the angles itself, so the rotary axes count
+    // as mentioned too.
     let mut used = [false; 5];
     for line in program.lines_in(0..walk_end) {
         let w = Words::of(&line);
         if !not_axis_words(&w, g) {
             for (k, u) in used.iter_mut().enumerate() {
-                *u |= ax.mentions(&w, k);
+                *u |= ax.mentions(&w, k) || ax.names_unread(&w, k);
             }
         }
         if w.any(&g.tilted_plane.tool_axis_control).is_some() {
@@ -746,10 +757,27 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         },
         ..Toolpath::default()
     };
+    let macros = evaluates_macros(settings);
+    let mut memory = Memory::default();
     for (walk, (line, state)) in states(program).enumerate().take(walk_end) {
-        let w = Words::of(&line);
+        let w = if macros {
+            Words::read(&line, &memory)
+        } else {
+            Words::of(&line)
+        };
         let at = e.line(walk);
         let outcome = b.block(&line, &state, &w, e.role(walk), walk);
+        if macros {
+            // A call not expanded may write any variable.
+            if matches!(outcome, Outcome::Skip(SkipReason::Subprogram { .. })) {
+                memory.lose();
+            }
+            for token in line.tokens() {
+                if matches!(token.kind(), TokenKind::Macro) {
+                    memory.run(token.text());
+                }
+            }
+        }
         if let Some((code, axes)) = b.new_system.take() {
             out.new_systems.push(NewSystem {
                 line: at,
@@ -789,6 +817,15 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         }
     }
     Ok(out)
+}
+
+/// Whether macro statements and macro values are evaluated: under the
+/// dialects of controls with FANUC Custom Macro B. Another dialect's macro
+/// language differs, and so do the rules of a dialect file, which ncpath
+/// does not know.
+fn evaluates_macros(settings: &Settings) -> bool {
+    matches!(&settings.dialect, DialectSource::Builtin(name)
+        if ["fanuc-mill", "fanuc-turn", "haas-mill"].contains(&name.as_str()))
 }
 
 struct Builder<'a> {
@@ -3141,10 +3178,9 @@ mod tests {
     // Words ncpath does not read.
 
     #[test]
-    fn a_macro_word_is_not_followed_and_its_axis_is_lost() {
-        let r = reasons(
-            "G90G0X0Y0Z10.\nG1X1.F100\n#500=7.\nG0X#500\nG1Y5.\nX2.\nG0X[1+2]Y3.\nY4.\nM30\n",
-        );
+    fn a_macro_word_not_known_is_not_followed_and_its_axis_is_lost() {
+        let r =
+            reasons("G90G0X0Y0Z10.\nG1X1.F100\nG0X#500\nG1Y5.\nX2.\nG0X[1+#501]Y3.\nY4.\nM30\n");
         let not_read = |w: &str| SkipReason::ValueNotRead {
             words: w.chars().collect(),
         };
@@ -3152,14 +3188,97 @@ mod tests {
             r,
             [
                 (0, unknown("XYZ")),
-                (3, not_read("X")),
-                (4, unknown("X")),
+                (2, not_read("X")),
+                (3, unknown("X")),
                 // Absolute, but from an unknown start.
-                (5, unknown("X")),
-                (6, not_read("X")),
-                (7, unknown("XY")),
+                (4, unknown("X")),
+                (5, not_read("X")),
+                (6, unknown("XY")),
             ]
         );
+    }
+
+    /// The end of the last segment of each line, in X and Y.
+    fn xy_ends(src: &str) -> Vec<(usize, f64, f64)> {
+        let mut out: Vec<(usize, f64, f64)> = Vec::new();
+        for s in run(src) {
+            let p = s.tips().last().unwrap();
+            if let Some(last) = out.last_mut().filter(|l| l.0 == s.line) {
+                *last = (s.line, p[0], p[1]);
+            } else {
+                out.push((s.line, p[0], p[1]));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_macro_word_with_a_known_value_is_read() {
+        let src = "G90G0X0Y0Z10.\n#500=7.\n#1=#500/2\nG0X#500\nG0X[1+2]Y#1\n\
+                   G0X-#1Y-[#500-1]\nG#2X0Y0\nM30\n";
+        assert!(reasons(&src.replace("G#2X0Y0\n", ""))[1..].is_empty());
+        assert_eq!(
+            xy_ends(&src.replace("G#2X0Y0\n", "")),
+            [(3, 7.0, 0.0), (4, 3.0, 3.5), (5, -3.5, -6.0)]
+        );
+        // A G code by a variable: #2 is not known.
+        assert_eq!(
+            reasons(src)[1..],
+            [(6, SkipReason::ValueNotRead { words: vec!['G'] })]
+        );
+        let src = src.replace("G#2", "#2=1\nG#2");
+        assert_eq!(xy_ends(&src).last(), Some(&(7, 0.0, 0.0)));
+        assert!(reasons(&src)[1..].is_empty());
+    }
+
+    #[test]
+    fn a_vacant_word_is_left_out() {
+        let src = "G90G0X0Y0Z10.\nX4.\n#1=#0\nG0X#1Y5.\nM30\n";
+        assert!(reasons(src)[1..].is_empty());
+        assert_eq!(xy_ends(src), [(1, 4.0, 0.0), (3, 4.0, 5.0)]);
+    }
+
+    #[test]
+    fn a_jump_or_a_call_not_expanded_makes_every_variable_unknown() {
+        let not_read = SkipReason::ValueNotRead { words: vec!['X'] };
+        let taken = "#1=5.\nG90G0X0Y0Z10.\nIF[#1EQ5]GOTO10\nG0X#1\nN10M30\n";
+        assert_eq!(reasons(taken)[1..], [(3, not_read.clone())]);
+        let not_taken = taken.replace("EQ5", "EQ6");
+        assert!(reasons(&not_taken)[1..].is_empty());
+        assert_eq!(xy_ends(&not_taken), [(3, 5.0, 0.0)]);
+        let call = "#1=5.\nG90G0X0Y0Z10.\nG65P9000A1.\nG0X#1\nM30\n";
+        let r = reasons(call);
+        assert_eq!(r.last(), Some(&(3, not_read)));
+    }
+
+    #[test]
+    fn if_then_sets_a_variable_by_its_condition() {
+        let src = "G90G0X0Y0Z10.\n#1=2.\nIF[#1GT1]THEN#2=10.\nIF[#1GT5]THEN#3=1.\n\
+                   #3=#3+1\nG0X#2Y#3\nM30\n";
+        // #3 was never written: #3+1 is unknown.
+        assert_eq!(
+            reasons(src)[1..],
+            [(5, SkipReason::ValueNotRead { words: vec!['Y'] })]
+        );
+        let src = src.replace("#3=#3+1", "#3=1");
+        assert!(reasons(&src)[1..].is_empty());
+        assert_eq!(xy_ends(&src), [(5, 10.0, 1.0)]);
+    }
+
+    #[test]
+    fn macros_are_read_only_under_a_dialect_with_fanuc_macros() {
+        let mut s = Settings::default();
+        s.dialect = crate::settings::DialectSource::Builtin("generic-iso".into());
+        let src = "G90G0X0Y0Z10.\n#1=5.\nG0X#1\nM30\n";
+        let tp = run_with(src, &s);
+        assert_eq!(
+            tp.skipped.last().map(|k| &k.reason),
+            Some(&SkipReason::ValueNotRead { words: vec!['X'] })
+        );
+        s.dialect = crate::settings::DialectSource::Builtin("haas-mill".into());
+        let tp = run_with(src, &s);
+        assert_eq!(tp.skipped.len(), 1);
+        assert_eq!(tp.segments.last().map(|g| g.line), Some(2));
     }
 
     #[test]

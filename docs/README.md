@@ -10,6 +10,7 @@ ncpath is in an **experimental stage**: the output format is versioned
 | [Output format](output-format.md) | read the JSON or NDJSON in a simulator |
 | [Settings](settings.md) | describe your machine, control and thresholds |
 | [Skipped blocks](skipped-blocks.md) | understand why a block was not built and what ncpath tracks |
+| [Macro variables](macros.md) | know which macro values ncpath computes and which it leaves unknown |
 | [Kinematics](kinematics.md) | know the conventions and add a new machine type |
 | [Architecture](architecture.md) | find your way around the source |
 | [Demo](../demo/README.md) | see the output in a browser |

@@ -1,0 +1,90 @@
+# Macro variables
+
+Under the dialects of controls with FANUC Custom Macro B (`fanuc-mill`,
+`fanuc-turn`, `haas-mill`), ncpath follows the program's macro variables:
+it runs each assignment in program order and reads a word whose value is a
+variable or an expression (`G0 X#500`, `X[#1+2.]`, `G#2`) when that value is
+known. Under any other dialect, and under a dialect file, a word with a macro
+value is not read, and the block is skipped as `ValueNotRead`.
+
+The rule is the same as everywhere in ncpath: a value is computed exactly or
+not at all. A value ncpath does not know is never guessed.
+
+## Values
+
+A variable is one of:
+
+| value | when |
+|---|---|
+| a number | written by the program, from numbers it knows |
+| vacant | `#0`, or written from a vacant value (`#1=#0`) |
+| `G54`'s offset plus a number | a work offset of `G54` (`#5221`-`#5240`) the program has not written, and what `+` and `-` make of it (`#5224+90.`) |
+| unknown | anything else |
+
+A variable the program reads before it writes it is **unknown**, except
+`#0` and the offsets of `G54`: a control keeps common variables
+(`#100`-`#199`, `#500`-`#999`) and may keep the others between programs.
+
+## Expressions
+
+- numbers, `#n`, `#[expr]` (a variable number must be a whole number from
+  0; another is unknown, since the control may round it);
+- `+ - * /` and brackets `[ ]`, with `* /` before `+ -`;
+- `MOD` of whole numbers from 0; `AND`, `OR`, `XOR` give unknown;
+- `SIN COS TAN ASIN ACOS ATAN SQRT ABS ROUND FIX FUP LN EXP POW`, angles in
+  degrees. `ROUND` rounds a half away from zero; `FIX` truncates towards
+  zero and `FUP` away from it (`FIX[-1.2]` is -1, `FUP[-1.2]` is -2);
+- `ATAN[a]/[b]` and `ATAN[a,b]`; a negative arc tangent or arc sine is
+  unknown, since a parameter of the control chooses its range;
+- vacant counts as 0 in arithmetic and in functions (`#1+2` is 2 when `#1`
+  is vacant); a vacant variable alone stays vacant;
+- `G54`'s offset plus a number stays one through `+` and `-` with a number,
+  and the difference of two of the same axis is a number; anything else of
+  it is unknown;
+- a division by zero, a function ncpath does not know (`BIN`, `BCD`, named
+  variables) or a syntax it does not read gives unknown, and so does
+  everything computed from an unknown value.
+
+## Statements
+
+| statement | what ncpath does |
+|---|---|
+| `#n=expr`, `#[expr]=expr` | writes the variable; a write to `#0` is ignored, and a variable number not known makes every variable unknown |
+| `IF [cond] THEN #n=expr` | writes it when the condition is true; when the condition is not known, `#n` becomes unknown |
+| `IF [cond] GOTO n` | nothing when the condition is false; otherwise every variable becomes unknown |
+| `GOTO`, `WHILE`, `DO`, `END` | every variable becomes unknown |
+
+Conditions compare with `EQ NE GT LT GE LE`, joined by `AND`, `OR` and `XOR`
+in brackets (`[[#1 GT 0] AND [#2 EQ 0]]`). Vacant differs from 0 under `EQ`
+and `NE`, and is 0 under the others.
+
+ncpath walks the lines in order and does not follow jumps or loops: the
+lines after a `GOTO` are still built as they come. What changes is that no
+variable is known after it.
+
+A call that is not expanded (`G65`, `G66`, an `M98` that cannot be
+followed) may write any variable, so every variable is unknown after it.
+Expanded `M98` calls are walked in place, with the caller's variables.
+
+## Words
+
+A word whose value is known is read as if the number were written: `G0 X#1`
+with `#1` at 7.5 is `G0 X7.5`. The control rounds such a value to its least
+input increment; ncpath uses it as computed, a difference below half that
+increment.
+
+A word whose value is vacant is left out, as on the control: `G0 X#1 Y5.`
+with `#1` vacant moves Y only.
+
+A word whose value is unknown, or `G54`'s offset plus a number, is not read:
+the block is skipped as `ValueNotRead` (see
+[skipped blocks](skipped-blocks.md)).
+
+## Not yet
+
+- work offsets: a write to `#5241`-`#5340` (or `G10 L2`) is followed as a
+  variable, but a block in `G55`-`G59` is not yet drawn shifted or turned by
+  it (see the [roadmap](../ROADMAP.md));
+- writes to other system variables are kept as variables, not acted on;
+- `G65` and `G66` bodies are not run; an `M98` body with macro statements is
+  not expanded (`MacroStatements`).

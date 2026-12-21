@@ -2677,7 +2677,7 @@
           ]
         },
         {
-          "description": "The block has words whose value ncpath does not read: a macro variable\nor an expression (`X#500`, `X[#1+2.]`), or a number out of range.\nMacros are not evaluated, so the block is not followed: the axes it\nnames are unknown after it (all of them for a `G` code, X Y Z in a\ncycle), and so is the feed for an `F` word. A call with such a word\nis `Subprogram`.",
+          "description": "The block has words whose value ncpath does not know: a macro\nvariable or an expression it cannot compute (`X#500` before the\nprogram writes `#500`, any under a dialect without FANUC macros), or\na number out of range. The block is not followed: the axes it names\nare unknown after it (all of them for a `G` code, X Y Z in a cycle),\nand so is the feed for an `F` word. A call with such a word is\n`Subprogram`.",
           "type": "object",
           "properties": {
             "reason": {

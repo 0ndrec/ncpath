@@ -13,6 +13,7 @@
 //! | `kinematics` | machine kinematics trait; table-table                     |
 //! | `geom`       | vectors, matrices, frames                                 |
 //! | `path`       | G-code -> blocks of poses, and skipped blocks with reasons |
+//! | `macros`     | FANUC macro expressions, evaluated exactly or not at all  |
 //! | `arc`        | G2/G3 arcs                                                |
 //! | `rapid`      | G0 as a dogleg along machine axes                         |
 //! | `analysis`   | limits, pole, jumps, dither, time, speeds                 |
@@ -31,6 +32,7 @@ pub mod gcode;
 mod geom;
 pub mod json;
 pub mod kinematics;
+pub(crate) mod macros;
 pub mod path;
 mod rapid;
 pub mod settings;
