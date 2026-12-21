@@ -2592,6 +2592,28 @@
           ]
         },
         {
+          "description": "The block has words whose value ncpath does not read: a macro variable\nor an expression (`X#500`, `X[#1+2.]`), or a number out of range.\nMacros are not evaluated, so the block is not followed: the axes it\nnames are unknown after it (all of them for a `G` code, X Y Z in a\ncycle), and so is the feed for an `F` word. A call with such a word\nis `Subprogram`.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "ValueNotRead"
+            },
+            "words": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 1,
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "reason",
+            "words"
+          ]
+        },
+        {
           "description": "The work coordinate shift along these axes is unknown: `code` set it\nby an incremental address (`G50 U10.`), which controls read\ndifferently, or in other units than the path's.",
           "type": "object",
           "properties": {

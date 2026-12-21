@@ -42,6 +42,13 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 ### Fixed
 
+- A word whose value is a macro variable or an expression (`G0 X#500`,
+  `X[1+2]`), or a number out of range, was dropped without a word: the
+  block was drawn as if it did not move along that axis, and an `F#1` kept
+  the previous feed. Such a block is now skipped as `ValueNotRead` (a new
+  reason, part of format version 4) and the axes it names, or the feed,
+  are unknown after it.
+
 - `docs/settings.md` now says that `machine` and `rapid` must be given whole
   for their `type` (a `TableTable` needs `tilt`, `rotary`, `tilt_range` and
   `travel`), and that lists replace the defaults rather than add to them.

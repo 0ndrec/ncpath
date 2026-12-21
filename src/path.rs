@@ -230,6 +230,13 @@ pub enum SkipReason {
     /// A subprogram or macro call (`M98`, `G65`; motion blocks under `G66`)
     /// that is not expanded, and why; positions after it are unknown.
     Subprogram { code: String, why: NotExpanded },
+    /// The block has words whose value ncpath does not read: a macro variable
+    /// or an expression (`X#500`, `X[#1+2.]`), or a number out of range.
+    /// Macros are not evaluated, so the block is not followed: the axes it
+    /// names are unknown after it (all of them for a `G` code, X Y Z in a
+    /// cycle), and so is the feed for an `F` word. A call with such a word
+    /// is `Subprogram`.
+    ValueNotRead { words: Vec<char> },
     /// The work coordinate shift along these axes is unknown: `code` set it
     /// by an incremental address (`G50 U10.`), which controls read
     /// differently, or in other units than the path's.
@@ -462,6 +469,8 @@ struct Tracker {
     units: Option<Units>,
     /// The units the feed was last given in.
     feed_units: Option<Units>,
+    /// The feed was last given by a word that was not read (`F#1`).
+    feed_unread: bool,
     /// Where a drilling cycle returns after each hole (`G98`, `G99`).
     return_level: ReturnLevel,
     /// The data of the active drilling cycle; `None` outside one.
@@ -725,6 +734,7 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             contour: None,
             units: None,
             feed_units: None,
+            feed_unread: false,
             return_level: g.drilling.default_return,
             cycle: None,
         },
@@ -874,10 +884,13 @@ impl Builder<'_> {
     ) -> Outcome {
         let g = self.g;
         let units = Units::of(state);
-        if let Some(f) = self.feed_letter
-            && w.get(f).is_some()
-        {
-            self.t.feed_units = Some(units);
+        if let Some(f) = self.feed_letter {
+            if w.get(f).is_some() {
+                self.t.feed_units = Some(units);
+                self.t.feed_unread = false;
+            } else if w.unread().contains(&f) {
+                self.t.feed_unread = true;
+            }
         }
         if !self.lathe {
             self.cycle_data(state, w);
@@ -889,6 +902,35 @@ impl Builder<'_> {
             && let Some(outcome) = self.turning_cycle(w, walk)
         {
             return outcome;
+        }
+
+        // A word ncpath cannot read: macros are not evaluated, so where the
+        // block goes is unknown.
+        // A call is left to the call rules below, which lose every position
+        // when they cannot follow it.
+        if !w.unread().is_empty() && w.any(&g.subprogram_call).is_none() {
+            let unread = w.unread();
+            let reads = |k: usize| {
+                [self.ax.letters[k], self.ax.incremental[k]]
+                    .into_iter()
+                    .flatten()
+                    .any(|a| unread.contains(&a))
+            };
+            let cycle = matches!(state.motion(), Some(Motion::Cycle(_)));
+            if unread.contains(&'G') {
+                self.t.forget_all();
+            } else {
+                if cycle {
+                    self.t.forget_linear();
+                }
+                let lost: Vec<usize> = (0..5)
+                    .filter(|&k| reads(k) || self.ax.mentions(w, k))
+                    .collect();
+                self.t.forget(lost);
+            }
+            return Outcome::Skip(SkipReason::ValueNotRead {
+                words: unread.to_vec(),
+            });
         }
 
         // Work coordinate system.
@@ -1614,7 +1656,7 @@ impl Builder<'_> {
     /// The feed of a move in units per minute; `None` for a rapid and when
     /// unknown.
     fn feed(&self, state: &State, units: Units, rapid: bool) -> Option<f64> {
-        if rapid {
+        if rapid || self.t.feed_unread {
             return None;
         }
         // Given in other units: not converted.
@@ -3094,5 +3136,58 @@ mod tests {
         assert_eq!(why("G81X1.Z-1.R1.K1.5", keep), not(C::Repeat));
         let tp = drilling("G21G90G17\nG81X1.Y1.Z-1.R1.F100\nM30\n", |_| {});
         assert_eq!(tp.skipped.last().unwrap().reason, not(C::UnknownPosition));
+    }
+
+    // Words ncpath does not read.
+
+    #[test]
+    fn a_macro_word_is_not_followed_and_its_axis_is_lost() {
+        let r = reasons(
+            "G90G0X0Y0Z10.\nG1X1.F100\n#500=7.\nG0X#500\nG1Y5.\nX2.\nG0X[1+2]Y3.\nY4.\nM30\n",
+        );
+        let not_read = |w: &str| SkipReason::ValueNotRead {
+            words: w.chars().collect(),
+        };
+        assert_eq!(
+            r,
+            [
+                (0, unknown("XYZ")),
+                (3, not_read("X")),
+                (4, unknown("X")),
+                // Absolute, but from an unknown start.
+                (5, unknown("X")),
+                (6, not_read("X")),
+                (7, unknown("XY")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_feed_not_read_is_unknown_until_given_again() {
+        let src = "G90G0X0Y0Z10.\nG0X0Y0\nF#1\nG1X1.\nF100.\nG1X2.\nM30\n";
+        let segs = run(src);
+        let feeds: Vec<(usize, Option<f64>)> = segs.iter().map(|s| (s.line, s.feed)).collect();
+        assert_eq!(feeds, [(3, None), (5, Some(100.0))]);
+    }
+
+    #[test]
+    fn a_g_code_not_read_loses_every_axis_and_a_call_is_a_call() {
+        let not_read = |w: &str| SkipReason::ValueNotRead {
+            words: w.chars().collect(),
+        };
+        let r = reasons("G90G0X0Y0Z10.\nG0X1.\nG#1X2.\nG0Y1.\nM30\n");
+        assert_eq!(r[1..], [(2, not_read("G")), (3, unknown("XYZ"))]);
+        let r = reasons("G90G0X0Y0Z10.\nG0X1.\nM98P#1\nG0Y1.\nM30\n");
+        let call = SkipReason::Subprogram {
+            code: "M98".into(),
+            why: NotExpanded::Arguments,
+        };
+        assert_eq!(r[1..], [(2, call), (3, unknown("XYZ"))]);
+    }
+
+    #[test]
+    fn a_number_out_of_range_is_not_read() {
+        let r = reasons("G90G0X0Y0Z10.\nG0X1.\nX1234567890123456789\nM30\n");
+        assert_eq!(r[1..], [(2, SkipReason::ValueNotRead { words: vec!['X'] })]);
     }
 }
