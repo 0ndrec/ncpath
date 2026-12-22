@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { runWasi, WASI_DIR } from './wasi.js';
+import { decodeToolList, parseToolList, toolLabel, toolShape } from './tools.js';
 
 // Colours for a grey viewport (as in CAM systems: rapids red, cuts blue).
 const COLORS = {
@@ -38,7 +39,9 @@ const ui = {
   color: $('color'), space: $('space'), axes: $('axes'), frames: $('frames'),
   view: $('view'), controls: $('controls'),
   hint: $('hint'), hintText: $('hint-text'), hintUse: $('hint-use'),
-  machine: $('machine'),
+  machine: $('machine'), loop: $('loop'),
+  tools: $('tools'), toolsName: $('tools-name'), toolsNote: $('tools-note'),
+  toolsOpen: $('tools-open'), toolsRemove: $('tools-remove'), toolsFile: $('tools-file'),
 };
 
 // ---------------------------------------------------------------- scene
@@ -77,14 +80,17 @@ grid.rotation.x = Math.PI / 2; // GridHelper lies in XZ; the machine table is XY
 scene.add(grid);
 scene.add(new THREE.AxesHelper(20));
 
-const tool = makeTool();
+const tool = new THREE.Group(); // its +Y is the tool axis, the origin the tip
 scene.add(tool);
+const plainTool = makePlainTool();
+let toolKey; // what `tool` holds: an entry of the tool list, or null for the plain tool
 
-function makeTool() {
+/** The tool drawn when no list says what it is: sized to the path, not real. */
+function makePlainTool() {
   const g = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({ color: 0xe5e7eb, metalness: 0.6, roughness: 0.35 });
   const body = new THREE.Mesh(new THREE.CylinderGeometry(TOOL_RADIUS, TOOL_RADIUS, TOOL_LENGTH, 24), mat);
-  body.position.y = TOOL_LENGTH / 2; // the group's +Y is the tool axis, origin at the tip
+  body.position.y = TOOL_LENGTH / 2;
   const holder = new THREE.Mesh(
     new THREE.CylinderGeometry(TOOL_RADIUS * 3, TOOL_RADIUS * 3, 12, 24),
     new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.4, roughness: 0.5 }),
@@ -92,6 +98,38 @@ function makeTool() {
   holder.position.y = TOOL_LENGTH + 6;
   g.add(body, holder);
   return g;
+}
+
+/**
+ * Puts the tool of a list entry into `tool`, at its real size in the
+ * document's units, or the plain tool for null.
+ */
+function setTool(entry) {
+  const mm = doc?.segments[0]?.modal?.units === 'Inch' ? 1 / 25.4 : 1;
+  if (entry) tool.scale.setScalar(mm);
+  else tool.scale.setScalar((scale * TOOL_FRACTION) / TOOL_LENGTH);
+  if (entry === toolKey) return;
+  toolKey = entry;
+  for (const m of tool.children) {
+    if (m === plainTool) continue;
+    m.geometry.dispose();
+    m.material.dispose();
+  }
+  tool.clear();
+  if (!entry) {
+    tool.add(plainTool);
+    return;
+  }
+  const { cutter, body, holder } = toolShape(entry);
+  const turn = (points, color, opacity = 1) => new THREE.Mesh(
+    new THREE.LatheGeometry(points.map(([r, z]) => new THREE.Vector2(r, z)), 48),
+    // Flat: an outline has sharp corners, which smooth shading would blur.
+    new THREE.MeshStandardMaterial({ color, metalness: 0.4, roughness: 0.45, flatShading: true, side: THREE.DoubleSide, transparent: opacity < 1, opacity }),
+  );
+  tool.add(turn(cutter, 0xf0b429));
+  if (body) tool.add(turn(body, 0xe5e7eb));
+  // See-through, so that a real holder does not hide the path under it.
+  tool.add(turn(holder, 0x475569, 0.4));
 }
 
 // ---------------------------------------------------------------- lathe insert
@@ -507,7 +545,6 @@ function buildScene() {
   const sized = focus ?? box;
   scale = sized.isEmpty() ? 100 : sized.getSize(new THREE.Vector3()).length() || 100;
   const axisLength = scale * AXIS_FRACTION;
-  tool.scale.setScalar((scale * TOOL_FRACTION) / TOOL_LENGTH);
 
   const parent = tableView() ? buildMachine(doc.settings.machine) : world;
   if (table) {
@@ -768,7 +805,7 @@ function inCalls(calls) {
   return `called from line ${calls.map((l) => l + 1).join(' > ')}`;
 }
 
-for (const list of [ui.diagnostics, ui.findings, ui.skipped]) {
+for (const list of [ui.diagnostics, ui.findings, ui.skipped, ui.tools]) {
   list.addEventListener('click', (e) => {
     const li = e.target.closest('li[data-line]');
     if (!li) return;
@@ -781,6 +818,111 @@ for (const list of [ui.diagnostics, ui.findings, ui.skipped]) {
     if (k !== undefined) seek(k);
   });
 }
+
+// ---------------------------------------------------------------- tool list
+
+// The tool list opened: { name, tools, warnings }, or null. It only says how
+// tools look: ncpath is not given it, and the path does not depend on it.
+let toolList = null;
+
+/** The tools of the program in the order of use, each with its first line. */
+function usedTools() {
+  const used = new Map();
+  for (const s of doc?.segments ?? []) {
+    const n = s.modal?.tool;
+    if (n != null && !used.has(n)) used.set(n, s.line);
+  }
+  return used;
+}
+
+function renderTools() {
+  const used = usedTools();
+  const isLathe = !!lathe();
+  ui.toolsName.textContent = toolList ? `${toolList.name} (${toolList.tools.size})` : '';
+  ui.toolsRemove.hidden = !toolList;
+  ui.tools.innerHTML = [...used]
+    .map(([n, line]) => {
+      const t = toolList?.tools.get(n);
+      const { stickout, assumed } = t ? toolShape(t) : {};
+      const text = t
+        ? `${esc(toolLabel(t))}<span class="block">${esc([t.type, `${fmt(stickout, 1)} mm out of ${t.holder || 'the holder'}`].filter(Boolean).join(', '))}${assumed.length ? `; drawn plain: ${esc(assumed.join(', '))}` : ''}</span>`
+        : toolList && !isLathe ? '<span class="why">not in the tool list, drawn plain</span>' : '';
+      return `<li data-line="${line}" data-tool="${n}" title="First used in line ${line + 1}"><span class="ln">T${n}</span>${text}</li>`;
+    })
+    .join('') || '<li class="still">the program names no tool</li>';
+  const notes = [];
+  if (isLathe) notes.push('On a lathe the inserts are drawn from machine.tools in the settings, not from a tool list.');
+  else if (!toolList) notes.push('No tool list: tools are drawn plain, not to size.');
+  else {
+    const rest = [...toolList.tools.keys()].filter((n) => !used.has(n));
+    if (rest.length) notes.push(`Not used by the program: ${rest.map((n) => `T${n}`).join(', ')}`);
+  }
+  if (toolList) {
+    notes.push(...toolList.warnings.slice(0, 10));
+    if (toolList.warnings.length > 10) notes.push(`and ${toolList.warnings.length - 10} more`);
+  }
+  ui.toolsNote.textContent = notes.join('\n');
+}
+
+/** Marks the tool of the pose in the list of tools and scrolls the list to it. */
+function markTool(n) {
+  const li = [...ui.tools.children].find((e) => n != null && e.dataset.tool === String(n));
+  const before = ui.tools.querySelector('.now');
+  if ((li ?? null) === before) return;
+  before?.classList.remove('now');
+  if (!li) return;
+  li.classList.add('now');
+  // The list only, not the page.
+  const list = ui.tools.getBoundingClientRect();
+  const at = li.getBoundingClientRect();
+  if (at.top < list.top) ui.tools.scrollTop -= list.top - at.top;
+  else if (at.bottom > list.bottom) ui.tools.scrollTop += at.bottom - list.bottom;
+}
+
+/** Uses a tool list (null: none) and draws it. */
+function setToolList(list) {
+  toolList = list;
+  renderTools();
+  update();
+}
+
+/** What a tool list gives the program, for the status line. */
+function toolNote() {
+  if (!toolList || lathe()) return '';
+  const used = [...usedTools().keys()];
+  const missing = used.filter((n) => !toolList.tools.has(n));
+  const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+  const parts = [count(toolList.tools.size, 'tool')];
+  if (missing.length) parts.push(`the program also uses ${missing.map((n) => `T${n}`).join(', ')}, not in the list`);
+  if (toolList.warnings.length) parts.push(`${count(toolList.warnings.length, 'note')} under Tools`);
+  return `\n${toolList.name}: ${parts.join('; ')}.`;
+}
+
+/** Reads a tool list file; throws if it is not one. */
+async function readToolList(file) {
+  const { text, exact } = decodeToolList(await file.arrayBuffer());
+  const list = { name: file.name, ...parseToolList(text) };
+  if (!exact) list.warnings.push('the file is not UTF-8: names with letters other than a-z may be shown wrong');
+  return list;
+}
+
+ui.toolsOpen.addEventListener('click', () => ui.toolsFile.click());
+ui.toolsFile.addEventListener('change', async () => {
+  const [file] = ui.toolsFile.files;
+  if (file) {
+    try {
+      setToolList(await readToolList(file));
+      showStatus();
+    } catch (e) {
+      setStatus(`${file.name}: ${e.message}`, true);
+    }
+  }
+  ui.toolsFile.value = '';
+});
+ui.toolsRemove.addEventListener('click', () => {
+  setToolList(null);
+  showStatus();
+});
 
 // ---------------------------------------------------------------- playback
 
@@ -796,6 +938,7 @@ function update() {
     ui.hudLine.textContent = doc ? 'no segments' : '';
     ui.hudState.textContent = '';
     markBlock(null);
+    markTool(null);
     return;
   }
   const k = Math.floor(cursor);
@@ -827,6 +970,8 @@ function update() {
   }
   insert.visible = !!l;
   tool.visible = !l;
+  const listed = l ? null : toolList?.tools.get(s.modal?.tool) ?? null;
+  setTool(listed);
   tool.position.copy(tip);
   tool.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
 
@@ -835,6 +980,7 @@ function update() {
 
   const letters = doc.settings?.machine ? [doc.settings.machine.tilt?.letter, doc.settings.machine.rotary?.letter] : ['tilt', 'rotary'];
   markBlock(s.line);
+  markTool(s.modal?.tool ?? null);
   ui.hudLine.textContent = `N${s.line + 1}  ${s.block}${s.calls ? `   (${inCalls(s.calls)})` : ''}`;
   ui.hudState.textContent = [
     `${s.kind} / ${s.mode}`,
@@ -843,7 +989,7 @@ function update() {
     lathe()
       ? `tip X${lathe().diameter === false ? '' : '⌀'}${fmt(tip.x * (lathe().diameter === false ? 1 : 2), 2)} Z${fmt(tip.z, 2)}`
       : `${table ? 'machine' : 'tip'} ${tip.toArray().map((v) => fmt(v, 2)).join(' ')}`,
-    s.modal?.tool != null ? `T${s.modal.tool}` : '',
+    s.modal?.tool != null ? `T${s.modal.tool}${listed ? ` ${toolLabel(listed)}` : toolList && !l ? ' (not in the tool list)' : ''}` : '',
     l && offset != null
       ? `offset ${offset}${entry ? ` r${fmt(entry.nose_radius, 2)} tip ${entry.tip}` : offset ? ' (not in machine.tools)' : ''}`
       : '',
@@ -892,8 +1038,11 @@ function frame(now) {
   if (playing && poses.length) {
     cursor += dt * Number(ui.speed.value);
     if (cursor >= poses.length - 1) {
-      cursor = poses.length - 1;
-      setPlaying(false);
+      if (ui.loop.checked) cursor = 0;
+      else {
+        cursor = poses.length - 1;
+        setPlaying(false);
+      }
     }
     update();
   }
@@ -919,7 +1068,7 @@ for (const el of [ui.color, ui.space]) {
     buildScene();
     if (el === ui.space) {
       fitCamera();
-      ui.status.textContent = ui.status.textContent.split('\n')[0] + tableNote() + stillNote();
+      showStatus();
     }
     update();
   });
@@ -955,6 +1104,13 @@ function setStatus(text, error = false) {
   ui.status.classList.toggle('error', error);
 }
 
+let shownNote = ''; // where the document shown comes from
+
+/** The status line of the document shown, with its notes. */
+function showStatus() {
+  setStatus(shownNote + tableNote() + stillNote() + toolNote());
+}
+
 /** Shows a document; `source` is the program text it was made from, if known. */
 function show(document, note, source = null) {
   if (document.format !== 'ncpath') throw new Error('not an ncpath document (format field)');
@@ -969,8 +1125,10 @@ function show(document, note, source = null) {
   cursor = Math.max(0, poses.length - 1); // start with the whole path drawn
   fitCamera();
   renderPanels();
+  renderTools();
   update();
-  setStatus(note + tableNote() + stillNote());
+  shownNote = note;
+  showStatus();
   showHint();
   syncMachine();
 }
@@ -1163,6 +1321,13 @@ async function loadExample(name) {
   ui.settings.value = settings;
   ui.program.querySelector('option[data-file]')?.remove();
   ui.gcodeName.textContent = ui.settingsName.textContent = '';
+  // The milling examples share a tool list; a lathe's tools are in its settings.
+  try {
+    const name = 'tools.csv';
+    toolList = own && JSON.parse(settings).machine?.type === 'Lathe' ? null : { name, ...parseToolList(await fetch(name).then((r) => r.text())) };
+  } catch {
+    toolList = null; // the page works without it
+  }
   // An example may ask for a view (the four-axis one shows the table).
   const view = ui.program.selectedOptions[0]?.dataset.view;
   if (view) ui.space.value = view;
@@ -1180,7 +1345,8 @@ ui.program.addEventListener('change', () => loadExample(ui.program.value));
 // Opening files, with the Open button or by dropping them on the page.
 // A program runs; a JSON file with "format": "ncpath" or an NDJSON file is
 // output shown as is; any other JSON file is settings, and the program runs
-// again with them. Text must be UTF-8, as the command line reads it: a file
+// again with them. A CSV file is a tool list, which only changes how tools
+// are drawn (tools.js reads it, in other encodings too). Other text must be UTF-8, as the command line reads it: a file
 // it would refuse is refused here too, not shown with its bytes replaced.
 // A UTF-8 byte order mark at the start (Notepad writes one) is removed, as
 // the command line removes it, and the status line says so.
@@ -1213,8 +1379,14 @@ function nameProgram(name) {
 }
 
 async function openFiles(list) {
-  const files = [...list];
-  if (!files.length) return;
+  const all = [...list];
+  if (!all.length) return;
+  const lists = all.filter((f) => /\.csv$/i.test(f.name));
+  const files = all.filter((f) => !lists.includes(f));
+  if (lists.length > 1) {
+    setStatus(`Open one tool list at a time (got ${lists.map((f) => f.name).join(', ')}).`, true);
+    return;
+  }
   const programs = files.filter((f) => !/\.(nd)?json$/i.test(f.name));
   if (programs.length > 1) {
     setStatus(`Open one program at a time (got ${programs.map((f) => f.name).join(', ')}).`, true);
@@ -1227,6 +1399,18 @@ async function openFiles(list) {
       read.push({ file, ...(await readText(file)) });
     } catch (err) {
       setStatus(`${file.name}: ${err.message}`, true);
+      return;
+    }
+  }
+  if (lists.length) {
+    try {
+      setToolList(await readToolList(lists[0]));
+    } catch (err) {
+      setStatus(`${lists[0].name}: ${err.message}`, true);
+      return;
+    }
+    if (!files.length) {
+      showStatus();
       return;
     }
   }
@@ -1295,6 +1479,14 @@ window.ncpathDemo = {
   tableError: () => tableError,
   seek,
   doc: () => doc,
+  // The tool drawn: its scale and the box of its parts, in its own units.
+  tool: () => ({
+    scale: tool.scale.x,
+    parts: tool.children.map((m) => new THREE.Box3().setFromObject(m.clone(), true)).map((b) => [b.min.toArray(), b.max.toArray()]),
+  }),
+  setPlaying,
+  playing: () => playing,
+  cursor: () => cursor,
   // Where a point of the scene is on the screen, in -1..1 (x right, y up).
   project: (p) => new THREE.Vector3(...p).project(camera).toArray(),
 };

@@ -53,6 +53,8 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 - `gcode.drilling.other_words`: the words a cycle block may have besides
   its own, until now fixed in the code.
 
+- Demo: tool lists of CAM systems (CSV) draw the program's milling tools and
+  holders at their real size, and a loop checkbox repeats the playback.
 - Demo: a machine selector (B/C trunnion, A/C trunnion, A table, lathe;
   `demo/machines.json`, each checked by `tests/demo.rs`), and the block of
   the pose marked in the G-code editor.

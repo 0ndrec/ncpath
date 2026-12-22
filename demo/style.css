@@ -177,6 +177,12 @@ dd { margin: 0; font-variant-numeric: tabular-nums; }
 .list .why { color: var(--warn); }
 .list .sev-Error { color: var(--bad); }
 .list .sev-Info { color: var(--dim); }
+.list li.still { cursor: default; }
+.list li.now { background: var(--mark); }
+.note { margin-top: 6px; margin-bottom: 8px; color: var(--dim); white-space: pre-wrap; }
+.note:empty { display: none; }
+#tools { margin-bottom: 8px; }
+details > button { margin-right: 0; margin-bottom: 8px; }
 .list .block { color: var(--dim); display: block; font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
 
 footer { margin-top: 16px; color: var(--dim); font-size: 12px; }
@@ -237,7 +243,7 @@ footer { margin-top: 16px; color: var(--dim); font-size: 12px; }
 #play { width: 34px; }
 
 body.dragging #view::after {
-  content: "Drop a program, settings or ncpath output";
+  content: "Drop a program, settings, a tool list or ncpath output";
   position: absolute;
   inset: 0;
   display: grid;

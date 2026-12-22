@@ -45,6 +45,19 @@ access the first time.
   the *Shaft* example. The choice puts its `machine` (and, for the lathe,
   the turning dialect) into the settings and runs again; the rest of the
   settings stay. Settings with another machine show as *from the settings*.
+- **loop** starts the playback again at the end.
+- Open a **tool list** of a CAM system (CSV): each milling tool of the
+  program is then drawn at its real size from its row (flat, ball, corner
+  radius, drill point or chamfer; neck, shank, length out of the holder), and
+  the HUD names it. The *Tools* panel lists the program's tools, says which
+  the list lacks (drawn plain) and what it does not give. Columns are found
+  by name, in any order: a tool number and a diameter are needed, the other
+  names known are in `tools.js` (`COLUMNS`). Commas, semicolons, tabs and
+  `|` separate; decimal commas, mm and inch, and Fusion's
+  `Name (tool_name)` headers are read. A `Holders` section after the tools
+  gives holder outlines. The list changes only the drawing: ncpath is not
+  given it, and nothing checks the holder for collisions. The milling
+  examples come with one (`tools.csv`).
 - Colour by motion kind, by mode (Plain, Tilted, Tcp), by **subprogram call**
   (the blocks of one called body share a colour, the main program is grey) or
   by **work shift**; switch between part coordinates, machine coordinates and
@@ -93,9 +106,10 @@ access the first time.
   `.tap`, `.mpf`…) runs; a `.json` file with `"format": "ncpath"` or an
   `.ndjson` file is output produced elsewhere and is shown as is; any other
   `.json` file is settings, and the program runs again with them. Open a
-  program and its settings together to run one for a lathe. The names show
+  program and its settings together to run one for a lathe. A `.csv` file is
+  a tool list; it stays for the next programs opened until **Remove**. The names show
   in the example list and the panel headers; picking an example goes back to
-  the example's own settings. Text must be UTF-8, as on the command line: a
+  the example's own settings. Programs and settings must be UTF-8, as on the command line: a
   file the command line would refuse is refused here too. A UTF-8 byte order
   mark at the start of a file (Notepad writes one) is removed, as on the
   command line, and the status line says so.
@@ -110,6 +124,9 @@ access the first time.
 | `index.html`, `style.css`, `main.js` | the page |
 | `wasi.js` | WASI preview1 host: arguments, stdin, stdout/stderr, read-only `/w` directory |
 | `test-wasi.mjs` | runs `wasi.js` in Node and checks its output equals the native binary's |
+| `tools.js` | reads tool lists (CSV) and works out a tool's outline |
+| `test-tools.mjs` | checks `tools.js` in Node: `node --test demo/test-tools.mjs` |
+| `tools.csv` | the tool list of the milling examples |
 | `programs/*.nc` | example programs |
 | `settings.json` | settings the examples run with |
 | `machines.json` | the machines offered: `id`, `label`, `short`, and the `machine` (and `dialect`) put into the settings; none: ncpath's default. `tests/demo.rs` runs ncpath with each |

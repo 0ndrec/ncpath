@@ -31,7 +31,7 @@
           <option value="four-axis" data-settings data-view="table">Four-axis: A table, indexed sides, a wrap</option>
           <option value="shaft" data-settings>Shaft: two-axis lathe, G71, G92 thread</option>
         </select>
-        <button id="open" title="Open a program, settings or ncpath output (Ctrl+O)">Open</button>
+        <button id="open" title="Open a program, settings, a tool list (CSV) or ncpath output (Ctrl+O)">Open</button>
         <button id="run" title="Run ncpath (Ctrl+Enter)">Run</button>
         <input id="file" type="file" multiple hidden>
       </div>
@@ -58,6 +58,15 @@
     </details>
 
     <details open>
+      <summary>Tools <span id="tools-name" class="count"></span></summary>
+      <ul id="tools" class="list"></ul>
+      <div id="tools-note" class="note"></div>
+      <button id="tools-open" title="Open a tool list written by a CAM system">Open a tool list (CSV)</button>
+      <button id="tools-remove" title="Draw every tool plain again" hidden>Remove</button>
+      <input id="tools-file" type="file" accept=".csv,text/csv" hidden>
+    </details>
+
+    <details open>
       <summary>Summary</summary>
       <dl id="summary"></dl>
     </details>
@@ -79,8 +88,9 @@
 
     <footer>
       <b>Open</b> or drop files anywhere: a program (any text file), settings
-      (<code>.json</code>) or ncpath output (<code>.json</code> / <code>.ndjson</code>).
-      Several at once: a program with its settings.
+      (<code>.json</code>), a tool list of a CAM system (<code>.csv</code>) or
+      ncpath output (<code>.json</code> / <code>.ndjson</code>).
+      Several at once: a program with its settings and tools.
     </footer>
   </aside>
 
@@ -93,6 +103,7 @@
     <div id="controls">
       <button id="play" title="Play / pause (Space)">&#9654;</button>
       <input id="scrub" type="range" min="0" max="0" value="0" title="Pose">
+      <label title="Start again at the end"><input id="loop" type="checkbox"> loop</label>
       <label title="Poses per second"><span class="wide">speed </span><input id="speed" type="range" min="1" max="400" value="60"></label>
       <select id="color" title="Colour by">
         <option value="kind" data-short="by kind">colour: kind</option>

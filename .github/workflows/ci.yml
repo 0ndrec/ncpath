@@ -48,6 +48,8 @@ jobs:
           cmp native.json wasi.json
           ~/.wasmtime/bin/wasmtime run target/wasm32-wasip1/release/ncpath.wasm - \
             < tests/data/sample.nc | cmp - native.json
+      - name: The demo reads tool lists (demo/tools.js)
+        run: node --test demo/test-tools.mjs
       - name: Browser WASI host (demo/wasi.js) gives the native output
         run: node demo/test-wasi.mjs target/wasm32-wasip1/release/ncpath.wasm demo/programs/mixed.nc demo/settings.json demo/data/mixed.json
       - uses: actions/upload-artifact@v4
