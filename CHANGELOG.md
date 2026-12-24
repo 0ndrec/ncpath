@@ -76,6 +76,13 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 ### Fixed
 
+- `modal.tool` is the tool loaded, not the one selected for the next change:
+  after `T1 M6` a block with `T2` gave tool 2 before `M6` loaded it, so a
+  program that selects the next tool right after each change had the wrong
+  tool in every segment, and the demo drew it. It now follows nclex 0.7.2's
+  `tool_loads`: `M6` (the dialect's `tool-change` codes) loads, and the `T`
+  word where a dialect has no such code, as on a lathe. The path was not
+  affected.
 - A dwell or data setting with a word whose value is not known (`G10 L2 P2
   X#1`) lost the position of that axis, as if it were a move.
 - The contour end of a lathe cycle is found by the dialect's block number,

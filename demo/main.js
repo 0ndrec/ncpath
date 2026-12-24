@@ -849,7 +849,7 @@ function renderTools() {
         : toolList && !isLathe ? '<span class="why">not in the tool list, drawn plain</span>' : '';
       return `<li data-line="${line}" data-tool="${n}" title="First used in line ${line + 1}"><span class="ln">T${n}</span>${text}</li>`;
     })
-    .join('') || '<li class="still">the program names no tool</li>';
+    .join('') || '<li class="still">the program loads no tool</li>';
   const notes = [];
   if (isLathe) notes.push('On a lathe the inserts are drawn from machine.tools in the settings, not from a tool list.');
   else if (!toolList) notes.push('No tool list: tools are drawn plain, not to size.');

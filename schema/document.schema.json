@@ -1650,7 +1650,7 @@
           "$ref": "#/$defs/Spindle"
         },
         "tool": {
-          "description": "Tool number (T).",
+          "description": "The tool in the spindle, or at the cutting position of a turret: the\n`T` of the last load. A code of the dialect's effect `tool-change`\n(`M6`) loads it; a `T` before that only selects the next tool. In a\ndialect without such a code (a lathe's) the `T` word itself loads.\n`null` before the first load, and where its number is not known.",
           "type": [
             "integer",
             "null"

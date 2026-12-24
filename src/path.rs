@@ -18,6 +18,7 @@ use crate::words::Words;
 use nclex::lex::TokenKind;
 use nclex::modal::{self, Distance, FeedMode, Motion, Plane, SpeedMode};
 use nclex::program::{Line, Program};
+use nclex::query::tool_loads;
 use nclex::state::{State, states};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -98,7 +99,11 @@ pub struct Modal {
     /// unknown to the program: blocks of different systems each lie in their
     /// own.
     pub wcs: String,
-    /// Tool number (T).
+    /// The tool in the spindle, or at the cutting position of a turret: the
+    /// `T` of the last load. A code of the dialect's effect `tool-change`
+    /// (`M6`) loads it; a `T` before that only selects the next tool. In a
+    /// dialect without such a code (a lathe's) the `T` word itself loads.
+    /// `null` before the first load, and where its number is not known.
     pub tool: Option<i64>,
     /// Length offset (H).
     pub length_offset: Option<i64>,
@@ -132,13 +137,19 @@ pub type Shift = [Option<f64>; 5];
 impl Modal {
     /// `Err` for a state this build cannot name: a newer nclex than the one
     /// in `Cargo.lock` reports it. Never guessed.
-    fn of(state: &State, wcs: &str, shift: Shift, offset: Shift) -> Result<Self, String> {
+    fn of(
+        state: &State,
+        tool: Option<i64>,
+        wcs: &str,
+        shift: Shift,
+        offset: Shift,
+    ) -> Result<Self, String> {
         Ok(Self {
             shift: shift.iter().any(|&s| s != Some(0.0)).then_some(shift),
             offset: offset.iter().any(|&s| s != Some(0.0)).then_some(offset),
             units: Units::of(state),
             wcs: wcs.to_string(),
-            tool: state.tool(),
+            tool,
             length_offset: state.length_offset(),
             speed: rpm(state),
             spindle: match state.spindle() {
@@ -766,6 +777,7 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             &g.work_offsets.aliases(),
         ),
         control,
+        tool: None,
         arc: ArcRules {
             centre: g.arc_centre,
             radius: g.arc_radius,
@@ -812,7 +824,12 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         },
         ..Toolpath::default()
     };
+    // Of the expanded lines, so in the order they run.
+    let mut loads = tool_loads(program.lines_in(0..walk_end)).peekable();
     for (walk, (line, state)) in states(program).enumerate().take(walk_end) {
+        while let Some(load) = loads.next_if(|load| load.line().index() <= walk) {
+            b.tool = load.tool();
+        }
         let w = if b.macros {
             Words::read(&line, &b.memory)
         } else {
@@ -894,6 +911,8 @@ struct Builder<'a> {
     /// The control's number of each axis, from 0: the axis of a work offset
     /// variable and of `G10`.
     control: [Option<u32>; 5],
+    /// The tool loaded, not the one selected for the next change.
+    tool: Option<i64>,
     arc: ArcRules,
     ax: Axes,
     /// The machine is a lathe: `gcode.turning` is read.
@@ -1529,7 +1548,13 @@ impl Builder<'_> {
             kind,
             mode,
             feed,
-            modal: match Modal::of(state, &self.t.wcs, self.t.own_shift(), self.t.offset) {
+            modal: match Modal::of(
+                state,
+                self.tool,
+                &self.t.wcs,
+                self.t.own_shift(),
+                self.t.offset,
+            ) {
                 Ok(m) => m,
                 Err(e) => return Outcome::Fail(e),
             },
@@ -1771,7 +1796,13 @@ impl Builder<'_> {
             frame: self.t.frame.unwrap_or(Frame::IDENTITY),
             vectors: None,
         };
-        let modal = match Modal::of(state, &self.t.wcs, self.t.own_shift(), self.t.offset) {
+        let modal = match Modal::of(
+            state,
+            self.tool,
+            &self.t.wcs,
+            self.t.own_shift(),
+            self.t.offset,
+        ) {
             Ok(m) => m,
             Err(e) => return Outcome::Fail(e),
         };
@@ -2409,6 +2440,73 @@ mod tests {
         assert_eq!(md.cutter_comp, CutterComp::Left);
         let segs = run("G54.1P3\nG0X0Y0Z0\nG1X1.F10\nM30\n");
         assert_eq!(segs[0].modal.wcs, "G54.1 P3");
+    }
+
+    /// The tool of each segment, by line.
+    fn tools(tp: &Toolpath) -> Vec<(usize, Option<i64>)> {
+        tp.segments.iter().map(|s| (s.line, s.modal.tool)).collect()
+    }
+
+    #[test]
+    fn a_tool_word_selects_and_m6_loads() {
+        // T2 right after the change and T3 in a cutting block only select
+        // the next tool; the tool that cuts is the one M6 loaded.
+        let src = "G21G90G17G0X0Y0Z5.\nT1\nM6\nT2\nG1X10.F100\nG1X20.T3\nG1X30.\nM6\n\
+                   T4\nG1X40.\nT5M6\nG1X50.\nM6T6\nG1X60.\nT#1M6\nG1X70.\nM30\n";
+        let mut s = Settings::default();
+        s.initial.position = [Some(0.0); 5];
+        let got = tools(&run_with(src, &s));
+        let t = Some;
+        assert_eq!(
+            got,
+            [
+                (0, None),
+                (4, t(1)),
+                (5, t(1)),
+                (6, t(1)),
+                (9, t(3)),
+                (11, t(5)),
+                (13, t(6)),
+                (15, None), // T#1: a tool, but which is not known
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tool_loaded_in_an_expanded_call_stays_loaded() {
+        // Loads count in the order the program runs, not in line order: O10
+        // stands after M30 and is called twice.
+        let src = "G21G90G17G0X0Y0Z5.\nT1M6\nT2\nG1X10.F100\nM98P10\nG1X20.\nT3\nM98P10\n\
+                   G1X40.\nM30\nO10\nG1Y5.\nM6\nG1Y0\nM99\n";
+        let mut s = Settings::default();
+        s.initial.position = [Some(0.0); 5];
+        let t = Some;
+        assert_eq!(
+            tools(&run_with(src, &s)),
+            [
+                (0, None),
+                (3, t(1)),
+                (11, t(1)),
+                (13, t(2)),
+                (5, t(2)),
+                (11, t(2)),
+                (13, t(3)),
+                (8, t(3)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_dialect_says_what_loads_a_tool() {
+        // M16 changes the tool on a Haas, not on a Fanuc. A lathe's dialect
+        // has no such code: `a_lathe_tool_word_gives_the_tool_and_its_offset`.
+        let src = "G21G90G17G0X0Y0Z5.\nT7M16\nT8\nG1X10.F100\nM30\n";
+        let mut s = Settings::default();
+        s.initial.position = [Some(0.0); 5];
+        s.dialect = DialectSource::Builtin("haas-mill".into());
+        assert_eq!(tools(&run_with(src, &s)), [(0, None), (3, Some(7))]);
+        s.dialect = DialectSource::Builtin("fanuc-mill".into());
+        assert_eq!(tools(&run_with(src, &s)), [(0, None), (3, None)]);
     }
 
     #[test]
