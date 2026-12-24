@@ -40,7 +40,7 @@ positive angle) and a point `centre` on the axis at zero angles.
   zero tilt, the tilt axis is perpendicular to Z, directions are non-zero and
   finite, letters differ, ranges have `min < max`.
 
-The [demo](../demo/README.md) has a *table motion* view that animates this
+The [demo](../demo/README.md) has a *machine in motion* view that animates this
 model: the cradle turns by the tilt angle, the table by the rotary angle, and
 the spindle only moves in X Y Z. It checks every pose against ncpath's
 `machine` coordinates, so it doubles as a visual test of the transform.

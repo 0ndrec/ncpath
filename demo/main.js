@@ -1,7 +1,9 @@
 // ncpath demo: runs ncpath.wasm in the browser and shows the tool path with three.js.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { runWasi, WASI_DIR } from './wasi.js';
+import { buildLathe, buildSpindle, buildTableMachine, dispose, latheExtent, turnAbout } from './models.js';
 import { decodeToolList, parseToolList, toolLabel, toolShape } from './tools.js';
 
 // Colours for a grey viewport (as in CAM systems: rapids red, cuts blue).
@@ -49,8 +51,12 @@ const ui = {
 // Transparent: the viewport's grey gradient is the page's (style.css).
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setClearColor(0x000000, 0);
-renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // more is not seen, only paid for
 ui.view.prepend(renderer.domElement);
+// A picture is drawn only when something in it changed.
+let dirty = true;
+const redraw = () => { dirty = true; };
+renderer.domElement.addEventListener('webglcontextrestored', redraw);
 
 const scene = new THREE.Scene();
 
@@ -64,11 +70,13 @@ let controls = makeControls();
 function makeControls() {
   const c = new OrbitControls(camera, renderer.domElement);
   c.enableDamping = true;
+  c.addEventListener('change', redraw);
   return c;
 }
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.6));
-const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+const hemisphere = new THREE.HemisphereLight(0xffffff, 0x7d8794, 1.6); // its sky is set with the camera's up
+scene.add(hemisphere);
+const sun = new THREE.DirectionalLight(0xffffff, 1.5);
 sun.position.set(1, -1, 2);
 scene.add(sun);
 
@@ -78,11 +86,13 @@ scene.add(world);
 const grid = new THREE.GridHelper(400, 40, 0x5b636e, 0x9ea6ae);
 grid.rotation.x = Math.PI / 2; // GridHelper lies in XZ; the machine table is XY
 scene.add(grid);
-scene.add(new THREE.AxesHelper(20));
+const triad = new THREE.AxesHelper(20);
+scene.add(triad);
 
 const tool = new THREE.Group(); // its +Y is the tool axis, the origin the tip
 scene.add(tool);
 const plainTool = makePlainTool();
+let nose = null; // the spindle over the tool, shown with a machine
 let toolKey; // what `tool` holds: an entry of the tool list, or null for the plain tool
 
 /** The tool drawn when no list says what it is: sized to the path, not real. */
@@ -100,24 +110,27 @@ function makePlainTool() {
   return g;
 }
 
+/** A millimetre in the document's units. */
+const perMm = () => (doc?.segments[0]?.modal?.units === 'Inch' ? 1 / 25.4 : 1);
+
 /**
  * Puts the tool of a list entry into `tool`, at its real size in the
- * document's units, or the plain tool for null.
+ * document's units, or the plain tool for null. On a machine the spindle's
+ * nose is over it.
  */
 function setTool(entry) {
-  const mm = doc?.segments[0]?.modal?.units === 'Inch' ? 1 / 25.4 : 1;
-  if (entry) tool.scale.setScalar(mm);
+  if (nose) nose.visible = !!model;
+  if (entry) tool.scale.setScalar(perMm());
   else tool.scale.setScalar((scale * TOOL_FRACTION) / TOOL_LENGTH);
   if (entry === toolKey) return;
   toolKey = entry;
   for (const m of tool.children) {
-    if (m === plainTool) continue;
-    m.geometry.dispose();
-    m.material.dispose();
+    if (m !== plainTool) dispose(m);
   }
   tool.clear();
   if (!entry) {
     tool.add(plainTool);
+    addNose(TOOL_LENGTH + 12, TOOL_RADIUS * 3);
     return;
   }
   const { cutter, body, holder } = toolShape(entry);
@@ -130,10 +143,19 @@ function setTool(entry) {
   if (body) tool.add(turn(body, 0xe5e7eb));
   // See-through, so that a real holder does not hide the path under it.
   tool.add(turn(holder, 0x475569, 0.4));
+  addNose(Math.max(...holder.map(([, z]) => z)), Math.max(...holder.map(([r]) => r)));
+}
+
+/** Puts the spindle's nose on a holder whose top is `at` over the tip. */
+function addNose(at, radius) {
+  nose = buildSpindle(at, radius);
+  nose.visible = !!model;
+  tool.add(nose);
 }
 
 // ---------------------------------------------------------------- lathe insert
 
+const INSERT_REACH = 45; // how far a lathe's holder is drawn, mm
 const insert = new THREE.Group(); // a lathe's tool, drawn at the programmed point
 scene.add(insert);
 let insertKey = null;
@@ -147,18 +169,20 @@ let insertKey = null;
  * Shapes are drawn in (u, v) = (Z, X) and turned into place.
  */
 function buildInsert(entry, toolDirection) {
+  dispose(insert);
   insert.clear();
+  const mm = perMm();
   const td = new THREE.Vector2(toolDirection[2], toolDirection[0]).normalize();
   const d = tipOffset(entry?.tip ?? 0);
   const r = entry?.nose_radius ?? 0;
   // The corner points to the tip side, or away from the holder.
   const b = d.lengthSq() > 0 ? d.clone().normalize() : td.clone().negate();
   const centre = d.clone().multiplyScalar(-r);
-  const L = 8; // edge length, mm
+  const L = 8 * mm; // edge length
   const shape = new THREE.Shape();
   const angle = entry ? entry.insert_angle : 80;
   if (angle == null) {
-    shape.absarc(centre.x, centre.y, Math.max(r, 0.5), 0, 2 * Math.PI, false);
+    shape.absarc(centre.x, centre.y, Math.max(r, 0.5 * mm), 0, 2 * Math.PI, false);
   } else {
     const half = THREE.MathUtils.degToRad(Math.min(angle, 179) / 2);
     const sharp = centre.clone().addScaledVector(b, r / Math.sin(half));
@@ -187,9 +211,9 @@ function buildInsert(entry, toolDirection) {
     shape.closePath();
   }
   const holder = new THREE.Shape();
-  const n = new THREE.Vector2(-td.y, td.x).multiplyScalar(5);
+  const n = new THREE.Vector2(-td.y, td.x).multiplyScalar(5 * mm);
   const from = b.clone().multiplyScalar(-L * 0.9);
-  const to = from.clone().addScaledVector(td, 45);
+  const to = from.clone().addScaledVector(td, INSERT_REACH * mm);
   holder.moveTo(from.x + n.x, from.y + n.y);
   holder.lineTo(to.x + n.x, to.y + n.y);
   holder.lineTo(to.x - n.x, to.y - n.y);
@@ -205,7 +229,7 @@ function buildInsert(entry, toolDirection) {
     m.position.y = y;
     return m;
   };
-  insert.add(flat(holder, 0x475569, -0.6, 0.45), flat(shape, entry ? 0xe5e7eb : 0xf59e0b, -0.3));
+  insert.add(flat(holder, 0x475569, -0.6 * mm, 0.45), flat(shape, entry ? 0xe5e7eb : 0xf59e0b, -0.3 * mm));
 }
 
 /**
@@ -227,6 +251,7 @@ function resize() {
   renderer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  redraw();
 }
 window.addEventListener('resize', resize);
 // The panel can change size without the window (mobile address bar, layout).
@@ -257,7 +282,7 @@ let cursor = 0; // pose index, fractional while playing
 let wasm = null; // compiled ncpath.wasm, or null when not available
 let scale = 100; // size of the path's bounding box
 let focus = null; // on a lathe: the box of the feed moves, both sides of the axis
-let table = null; // { machine, tilt, rotary } groups while the table moves
+let model = null; // the machine drawn around the path (models.js), or null
 let tableError = null; // largest gap between the table model and ncpath's machine coordinates
 
 // ---------------------------------------------------------------- building
@@ -272,253 +297,33 @@ function vec(arr, i) {
 /** Which coordinate array is drawn: the table view draws the part path on the moving table. */
 const coords = () => (ui.space.value === 'machine' ? 'machine' : 'tip');
 const tableView = () => ui.space.value === 'table';
-const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 const lerp = (a, b, f) => a + (b - a) * f;
 
-/** Rotation by `deg` about a table axis `{dir, centre}`, right-hand rule, as ncpath does it. */
-function aboutAxis(axis, deg) {
-  const c = v3(axis.centre);
-  return new THREE.Matrix4()
-    .makeTranslation(c.x, c.y, c.z)
-    .multiply(new THREE.Matrix4().makeRotationAxis(v3(axis.dir).normalize(), THREE.MathUtils.degToRad(deg)))
-    .multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z));
-}
-
-const steel = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, metalness: 0.5, roughness: 0.45, ...extra });
-
-/** A box spanning `size` along the basis (u, v, w), centred at `centre`. */
-function basisBox(size, centre, [u, v, w], material) {
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), material);
-  mesh.applyMatrix4(new THREE.Matrix4().makeBasis(u, v, w).setPosition(centre));
-  return mesh;
-}
-
-/** A cylinder of `radius` from point `a` to point `b`. */
-function rod(a, b, radius, material) {
-  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, a.distanceTo(b), 32), material);
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
-  mesh.position.copy(a).add(b).multiplyScalar(0.5);
-  return mesh;
-}
-
-/**
- * Builds a table-table machine from the document's settings: a static base
- * with the tilt bearings, a cradle that turns about the tilt axis, and on it
- * the rotary table that turns about the rotary axis. The part path is drawn on
- * the rotary table, so machine = Tilt(t) * Rotary(r) * part, exactly the
- * transform ncpath uses. Returns the group the part content goes into.
- */
-function buildTable(machine) {
-  const tiltC = v3(machine.tilt.centre);
-  const rotDir = v3(machine.rotary.dir).normalize();
-  const rotC = v3(machine.rotary.centre);
-
-  // Table radius from the feed moves around the rotary axis; stock below Z0.
-  let reach = 0;
-  let zMin = 0;
-  const stockBox = new THREE.Box3();
-  for (const s of doc.segments) {
-    for (let i = 0; i < s.tip.length / 3; i++) {
-      const p = vec(s.tip, i);
-      if (s.kind === 'Rapid') continue;
-      const d = p.clone().sub(rotC);
-      reach = Math.max(reach, d.sub(rotDir.clone().multiplyScalar(d.dot(rotDir))).length());
-      zMin = Math.min(zMin, p.z);
-      stockBox.expandByPoint(p);
-    }
-  }
-  const R = Math.max(reach * 1.15, scale * 0.15, 20);
-  const stockHeight = R * 0.25;
-  const tableTop = zMin - stockHeight;
-  const disc = R * 0.08;
-
-  const u = v3(machine.tilt.dir).normalize();
-  const w = new THREE.Vector3(0, 0, 1);
-  const v = w.clone().cross(u);
-  const basis = [u, v, w];
-  // Where the tilt axis crosses the table centre line, and how high it is.
-  const across = tiltC.clone().sub(rotC).dot(v);
-  const at = (du, dv, z) => rotC.clone().setZ(0).addScaledVector(u, du).addScaledVector(v, dv).setZ(z);
-
-  const base = new THREE.Group();
-  const tilt = new THREE.Group();
-  const rotary = new THREE.Group();
-  tilt.matrixAutoUpdate = false;
-  rotary.matrixAutoUpdate = false;
-
-  // Cradle: a slab under the table and two cheeks reaching the tilt axis.
-  const slabTop = tableTop - disc;
-  const slabBottom = slabTop - R * 0.16;
-  const cheekTop = Math.max(tableTop, tiltC.z) + R * 0.3;
-  const half = R * 1.25;
-  // Translucent, so the part and the tool stay visible through it.
-  const cradleMat = steel(0x3b4a5e, { transparent: true, opacity: 0.45, depthWrite: false });
-  tilt.add(basisBox([half * 2 + R * 0.24, R * 1.5, slabTop - slabBottom], at(0, across, (slabTop + slabBottom) / 2), basis, cradleMat));
-  for (const sign of [-1, 1]) {
-    const du = sign * (half + R * 0.06);
-    tilt.add(basisBox([R * 0.12, R * 1.5, cheekTop - slabBottom], at(du, across, (cheekTop + slabBottom) / 2), basis, cradleMat));
-  }
-  // Trunnion shafts along the tilt axis, and the static bearings around them.
-  const axisPoint = (du) => tiltC.clone().addScaledVector(u, du - tiltC.clone().sub(rotC).dot(u));
-  const bearingMat = steel(0x1f2937);
-  const swing = Math.hypot(half + R * 0.12, R * 0.75, tiltC.z - slabBottom);
-  const floor = tiltC.z - swing - R * 0.1;
-  for (const sign of [-1, 1]) {
-    const inner = axisPoint(sign * (half + R * 0.12));
-    const outer = axisPoint(sign * (half + R * 0.42));
-    tilt.add(rod(inner, outer, R * 0.09, steel(0x94a3b8)));
-    base.add(rod(axisPoint(sign * (half + R * 0.22)), outer, R * 0.2, bearingMat));
-    const foot = outer.clone().add(axisPoint(sign * (half + R * 0.22))).multiplyScalar(0.5);
-    base.add(basisBox([R * 0.2, R * 0.4, foot.z - floor], foot.clone().setZ((foot.z + floor) / 2), basis, bearingMat));
-  }
-  base.add(basisBox([half * 2 + R * 1.2, R * 1.8, R * 0.08], at(0, across, floor - R * 0.04), basis, steel(0x1e293b)));
-
-  // Rotary table: a disc with slots and a rim marker, so the rotation shows.
-  const tableMat = steel(0x64748b);
-  const discMesh = new THREE.Mesh(new THREE.CylinderGeometry(R, R, disc, 64), tableMat);
-  discMesh.rotation.x = Math.PI / 2;
-  discMesh.position.copy(rotC).setZ(tableTop - disc / 2);
-  rotary.add(discMesh);
-  const slotMat = new THREE.MeshStandardMaterial({ color: 0x1e293b });
-  for (let k = 0; k < 3; k++) {
-    const slot = new THREE.Mesh(new THREE.BoxGeometry(R * 1.9, R * 0.04, disc * 0.2), slotMat);
-    slot.rotation.z = (k * Math.PI) / 3;
-    slot.position.copy(rotC).setZ(tableTop + disc * 0.05);
-    rotary.add(slot);
-  }
-  const marker = new THREE.Mesh(new THREE.BoxGeometry(R * 0.12, R * 0.06, disc * 1.05), steel(0xf59e0b));
-  marker.position.copy(rotC).setX(rotC.x + R * 0.94).setZ(tableTop - disc / 2);
-  rotary.add(marker);
-
-  // Stock: a translucent block under the cut.
-  if (!stockBox.isEmpty()) {
-    const size = stockBox.getSize(new THREE.Vector3());
-    const pad = Math.max(size.x, size.y) * 0.08 + 2;
-    const top = Math.max(0, stockBox.max.z);
-    const geom = new THREE.BoxGeometry(size.x + pad * 2, size.y + pad * 2, top - tableTop);
-    const stock = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: 0xf1f3f5, transparent: true, opacity: 0.22, depthWrite: false }));
-    stock.position.set((stockBox.min.x + stockBox.max.x) / 2, (stockBox.min.y + stockBox.max.y) / 2, (top + tableTop) / 2);
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geom), new THREE.LineBasicMaterial({ color: 0x3d4550, transparent: true, opacity: 0.35 }));
-    edges.position.copy(stock.position);
-    rotary.add(stock, edges);
-  }
-
-  tilt.add(rotary);
-  world.add(base, tilt);
-  table = { machine, tilt, rotary, floor, view: v.clone().multiplyScalar(0.9).addScaledVector(u, 0.35).setZ(0.55) };
-  return rotary;
-}
-
-/**
- * The feed moves around the tilt axis, as distances along it and from it,
- * and whether they surround it: no half-plane through the axis holds them
- * all, as on a bar turned by a fourth axis.
- */
-function aroundTilt(machine) {
-  const c = v3(machine.tilt.centre);
-  const u = v3(machine.tilt.dir).normalize();
-  const e1 = Math.abs(u.z) < 0.9 ? new THREE.Vector3(0, 0, 1).cross(u).normalize() : new THREE.Vector3(1, 0, 0).cross(u).normalize();
-  const e2 = u.clone().cross(e1);
-  let along = [Infinity, -Infinity];
-  let reach = 0;
-  const angles = [];
-  for (const s of doc.segments) {
-    if (s.kind === 'Rapid') continue;
-    for (let i = 0; i < s.tip.length / 3; i++) {
-      const d = vec(s.tip, i).sub(c);
-      const t = d.dot(u);
-      along = [Math.min(along[0], t), Math.max(along[1], t)];
-      const x = d.dot(e1);
-      const y = d.dot(e2);
-      reach = Math.max(reach, Math.hypot(x, y));
-      if (Math.hypot(x, y) > 1e-6) angles.push(Math.atan2(y, x));
-    }
-  }
-  angles.sort((a, b) => a - b);
-  let gap = angles.length ? angles[0] + 2 * Math.PI - angles[angles.length - 1] : 2 * Math.PI;
-  for (let i = 1; i < angles.length; i++) gap = Math.max(gap, angles[i] - angles[i - 1]);
-  return { c, u, along, reach, surrounds: angles.length > 0 && gap < Math.PI };
-}
-
-/**
- * Builds a fourth axis for a part cut all around the tilt axis: a headstock
- * with a chuck, the bar, and a tailstock, the chuck and the bar turning about
- * the tilt axis. The transform is the same as for the table: machine =
- * Tilt(t) * Rotary(r) * part.
- */
-function buildIndexer(machine, { c, u, along, reach }) {
-  const R = Math.max(reach * 1.05, 5);
-  const pad = Math.max(R * 0.3, 3);
-  const [t0, t1] = [along[0] - pad, along[1] + pad];
-  const p = (t) => c.clone().addScaledVector(u, t);
-  const w = new THREE.Vector3(0, 0, 1);
-  const v = Math.abs(u.z) < 0.9 ? w.clone().cross(u).normalize() : new THREE.Vector3(0, 1, 0);
-  const basis = [u, v, u.clone().cross(v)];
-
-  const base = new THREE.Group();
-  const tilt = new THREE.Group();
-  const rotary = new THREE.Group();
-  tilt.matrixAutoUpdate = false;
-  rotary.matrixAutoUpdate = false;
-
-  const bodyMat = steel(0x3b4a5e);
-  const floor = c.z - R * 2.2;
-  // Headstock and its chuck: three jaws on a disc, so the turn shows.
-  const chuckT = t0 - R * 0.35;
-  const headT = chuckT - R * 0.9;
-  const headH = c.z - floor + R * 1.1;
-  base.add(basisBox([R * 1.2, R * 2.6, headH], p(headT).setZ(floor + headH / 2), basis, bodyMat));
-  tilt.add(rod(p(headT + R * 0.6), p(chuckT), R * 1.4, steel(0x64748b)));
-  for (let k = 0; k < 3; k++) {
-    const a = (k * 2 * Math.PI) / 3;
-    const dir = v.clone().multiplyScalar(Math.cos(a)).addScaledVector(basis[2], Math.sin(a));
-    const jaw = basisBox([R * 0.5, R * 0.28, R * 0.28], p(chuckT + R * 0.25).addScaledVector(dir, R * 1.05), basis, steel(k === 0 ? 0xf59e0b : 0x94a3b8));
-    tilt.add(jaw);
-  }
-  // Tailstock with its centre on the axis.
-  const tailT = t1 + R * 1.2;
-  const tailH = c.z - floor + R * 0.7;
-  base.add(basisBox([R * 0.9, R * 1.8, tailH], p(tailT).setZ(floor + tailH / 2), basis, bodyMat));
-  base.add(rod(p(tailT - R * 0.45), p(t1 + R * 0.05), R * 0.25, steel(0x94a3b8)));
-  base.add(basisBox([tailT - headT + R * 2.4, R * 3, R * 0.08], p((headT + tailT) / 2).setZ(floor - R * 0.04), basis, steel(0x1e293b)));
-
-  // The bar: translucent, with a stripe along it so the turn shows.
-  const bar = rod(p(chuckT), p(t1), R, new THREE.MeshStandardMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.35, depthWrite: false }));
-  const stripe = basisBox([t1 - chuckT, R * 0.06, R * 0.06], p((chuckT + t1) / 2).addScaledVector(v, R * 1.0), basis, steel(0xf59e0b));
-  rotary.add(bar, stripe);
-
-  tilt.add(rotary);
-  world.add(base, tilt);
-  table = { machine, tilt, rotary, floor, view: v.clone().multiplyScalar(0.9).addScaledVector(u, 0.2).setZ(0.45) };
-  return rotary;
-}
-
-/** The table, or a fourth axis for a part cut all around the tilt axis. */
-function buildMachine(machine) {
-  const around = aroundTilt(machine);
-  return around.surrounds ? buildIndexer(machine, around) : buildTable(machine);
-}
-
 /** Largest distance between Tilt * Rotary * tip and ncpath's machine coordinates, over all poses. */
-function checkTable() {
-  const { machine } = table;
+function checkTable({ machine }) {
+  const tilt = turnAbout(machine.tilt);
+  const rotary = turnAbout(machine.rotary);
+  const [t, r, p] = [new THREE.Matrix4(), new THREE.Matrix4(), new THREE.Vector3()];
   let worst = 0;
   for (const s of doc.segments) {
     for (let i = 0; i < s.tip.length / 3; i++) {
-      const m = aboutAxis(machine.tilt, s.rotary[i * 2]).multiply(aboutAxis(machine.rotary, s.rotary[i * 2 + 1]));
-      worst = Math.max(worst, vec(s.tip, i).applyMatrix4(m).distanceTo(vec(s.machine, i)));
+      tilt(s.rotary[i * 2], t);
+      rotary(s.rotary[i * 2 + 1], r);
+      p.fromArray(s.tip, i * 3).applyMatrix4(r).applyMatrix4(t);
+      worst = Math.max(worst, Math.hypot(p.x - s.machine[i * 3], p.y - s.machine[i * 3 + 1], p.z - s.machine[i * 3 + 2]));
     }
   }
   return worst;
 }
 
 function buildScene() {
+  dispose(world);
   world.clear();
+  redraw();
   poses = [];
   pairsBefore = [];
-  table = null;
+  model = null;
   tableError = null;
-  grid.position.z = 0;
   if (!doc) return;
   const space = coords();
   const palette = currentPalette();
@@ -546,14 +351,21 @@ function buildScene() {
   scale = sized.isEmpty() ? 100 : sized.getSize(new THREE.Vector3()).length() || 100;
   const axisLength = scale * AXIS_FRACTION;
 
-  const parent = tableView() ? buildMachine(doc.settings.machine) : world;
-  if (table) {
-    grid.position.z = table.floor;
-    tableError = checkTable();
+  if (tableView()) {
+    model = lathe()
+      ? buildLathe(doc.segments, lathe().tool_direction ?? [1, 0, 0], INSERT_REACH * perMm())
+      : buildTableMachine(doc.settings.machine, doc.segments, scale);
   }
-  // A lathe's path lies in the XZ plane: the grid lies there too, behind it.
+  if (model) world.add(model.root);
+  if (model?.turn) tableError = checkTable(doc.settings);
+  if (model?.focus) focus = model.focus;
+  const parent = model?.part ?? world;
+  // The grid is the floor under a table, and lies behind a lathe's path, in
+  // its XZ plane. A lathe with its machine has a bed instead.
+  for (const o of [grid, triad]) o.scale.setScalar(perMm()); // squares of 10 mm
+  grid.visible = !(model && lathe());
   grid.rotation.x = lathe() ? 0 : Math.PI / 2;
-  grid.position.y = lathe() ? -scale * 0.01 : 0;
+  grid.position.set(0, lathe() ? -scale * 0.01 : 0, model?.turn ? model.floor : 0);
 
   const positions = [];
   const colors = [];
@@ -596,7 +408,10 @@ function buildScene() {
     geometry,
     new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.3 }),
   );
-  const played = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true }));
+  // The same points, but with a draw range of its own.
+  const past = new THREE.BufferGeometry();
+  for (const name of ['position', 'color']) past.setAttribute(name, geometry.getAttribute(name));
+  const played = new THREE.LineSegments(past, new THREE.LineBasicMaterial({ vertexColors: true }));
   parent.add(full, played);
   paths = { full, played };
   if (lathe()) parent.add(latheParts(positions));
@@ -615,6 +430,7 @@ function buildScene() {
   frames.name = 'frames';
   frames.visible = ui.frames.checked && space === 'tip';
   const seen = new Set();
+  const [tripods, planes] = [[], []];
   for (const s of doc.segments) {
     if (!s.frame) continue;
     const key = JSON.stringify(s.frame);
@@ -628,13 +444,15 @@ function buildScene() {
       0, 0, 0, 1,
     );
     const helper = new THREE.AxesHelper(scale * 0.12);
-    helper.applyMatrix4(m);
-    const plane = new THREE.Mesh(
-      new THREE.PlaneGeometry(scale * 0.25, scale * 0.25),
-      new THREE.MeshBasicMaterial({ color: 0x087a3a, transparent: true, opacity: 0.12, side: THREE.DoubleSide }),
+    helper.material.dispose();
+    tripods.push(helper.geometry.applyMatrix4(m));
+    planes.push(new THREE.PlaneGeometry(scale * 0.25, scale * 0.25).applyMatrix4(m));
+  }
+  if (planes.length) {
+    frames.add(
+      new THREE.LineSegments(mergeGeometries(tripods), new THREE.LineBasicMaterial({ vertexColors: true })),
+      new THREE.Mesh(mergeGeometries(planes), new THREE.MeshBasicMaterial({ color: 0x087a3a, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide })),
     );
-    plane.applyMatrix4(m);
-    frames.add(helper, plane);
   }
   parent.add(frames);
 
@@ -649,17 +467,6 @@ function buildScene() {
  */
 function latheParts(positions) {
   const g = new THREE.Group();
-  let zMin = Infinity;
-  let zMax = -Infinity;
-  let rMax = 0;
-  for (const s of doc.segments) {
-    if (s.kind === 'Rapid') continue;
-    for (let i = 0; i < s.tip.length; i += 3) {
-      rMax = Math.max(rMax, Math.abs(s.tip[i]));
-      zMin = Math.min(zMin, s.tip[i + 2]);
-      zMax = Math.max(zMax, s.tip[i + 2]);
-    }
-  }
   const box = new THREE.Box3();
   for (let i = 0; i < positions.length; i += 3) box.expandByPoint(new THREE.Vector3(positions[i], positions[i + 1], positions[i + 2]));
   const centre = new THREE.BufferGeometry().setFromPoints([
@@ -671,7 +478,9 @@ function latheParts(positions) {
   const mirrored = new THREE.BufferGeometry();
   mirrored.setAttribute('position', new THREE.Float32BufferAttribute(positions.map((v, i) => (i % 3 === 0 ? -v : v)), 3));
   g.add(line, new THREE.LineSegments(mirrored, new THREE.LineBasicMaterial({ color: 0x2f3740, transparent: true, opacity: 0.35 })));
-  if (rMax > 0 && zMax > zMin) {
+  const cut = latheExtent(doc.segments);
+  if (cut) {
+    const { r: rMax, zMin, zMax } = cut;
     const stock = new THREE.Mesh(
       new THREE.CylinderGeometry(rMax, rMax, zMax - zMin, 48, 1, true),
       new THREE.MeshStandardMaterial({ color: 0xf1f3f5, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide }),
@@ -686,7 +495,7 @@ function latheParts(positions) {
 function fitCamera() {
   if (!paths) return;
   world.updateMatrixWorld(true);
-  const box = focus ?? new THREE.Box3().setFromObject(table ? world : paths.full);
+  const box = focus ?? new THREE.Box3().setFromObject(model ? model.root : paths.full);
   if (box.isEmpty()) return;
   const centre = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3()).length() || 100;
@@ -699,15 +508,17 @@ function fitCamera() {
     controls = makeControls();
   }
   controls.target.copy(centre);
-  const dir = table
-    ? table.view.clone().normalize()
+  const dir = model
+    ? model.view.clone().normalize()
     : lathe() ? new THREE.Vector3(0.2, 1, 0.1) : new THREE.Vector3(0.6, -0.9, 0.7);
   // A frame narrower than tall (a phone) needs more distance to fit across.
   const across = Math.max(1, 1 / camera.aspect);
-  camera.position.copy(centre).add(dir.multiplyScalar(size * (table ? 1.1 : lathe() ? 1.9 : 1) * across));
+  camera.position.copy(centre).add(dir.multiplyScalar(size * (model ? 1.15 : lathe() ? 1.9 : 1) * across));
   camera.near = size / 1000;
   camera.far = size * 100;
   camera.updateProjectionMatrix();
+  hemisphere.position.copy(up); // the sky is where up is
+  redraw();
 }
 
 /** Colours by value of the current `colour` choice. */
@@ -932,6 +743,7 @@ function seek(k) {
 }
 
 function update() {
+  redraw();
   if (!doc || !poses.length) {
     tool.visible = false;
     insert.visible = false;
@@ -950,10 +762,9 @@ function update() {
   const r = s.rotary;
   let tip = vec(pts, i).lerp(vec(pts, next), f);
   let axis = vec(s.axis, i).lerp(vec(s.axis, next), f).normalize();
-  if (table) {
+  if (model?.turn) {
     // The table turns the part; the spindle only moves in X Y Z and stays vertical.
-    table.tilt.matrix.copy(aboutAxis(table.machine.tilt, lerp(r[i * 2], r[next * 2], f)));
-    table.rotary.matrix.copy(aboutAxis(table.machine.rotary, lerp(r[i * 2 + 1], r[next * 2 + 1], f)));
+    model.turn(lerp(r[i * 2], r[next * 2], f), lerp(r[i * 2 + 1], r[next * 2 + 1], f));
     tip = vec(s.machine, i).lerp(vec(s.machine, next), f);
     axis = new THREE.Vector3(0, 0, 1);
   }
@@ -961,12 +772,13 @@ function update() {
   const offset = s.modal?.length_offset;
   const entry = l?.tools?.find((t) => t.offset === offset);
   if (l) {
-    const key = JSON.stringify([entry ?? null, l.tool_direction]);
+    const key = JSON.stringify([entry ?? null, l.tool_direction, perMm()]);
     if (key !== insertKey) {
       insertKey = key;
       buildInsert(entry, l.tool_direction ?? [1, 0, 0]);
     }
     insert.position.copy(tip);
+    model?.move(tip, s.modal?.tool);
   }
   insert.visible = !!l;
   tool.visible = !l;
@@ -988,7 +800,7 @@ function update() {
     lathe() ? '' : `${letters[0]}${fmt(r[i * 2], 2)} ${letters[1]}${fmt(r[i * 2 + 1], 2)}`,
     lathe()
       ? `tip X${lathe().diameter === false ? '' : '⌀'}${fmt(tip.x * (lathe().diameter === false ? 1 : 2), 2)} Z${fmt(tip.z, 2)}`
-      : `${table ? 'machine' : 'tip'} ${tip.toArray().map((v) => fmt(v, 2)).join(' ')}`,
+      : `${model?.turn ? 'machine' : 'tip'} ${tip.toArray().map((v) => fmt(v, 2)).join(' ')}`,
     s.modal?.tool != null ? `T${s.modal.tool}${listed ? ` ${toolLabel(listed)}` : toolList && !l ? ' (not in the tool list)' : ''}` : '',
     l && offset != null
       ? `offset ${offset}${entry ? ` r${fmt(entry.nose_radius, 2)} tip ${entry.tip}` : offset ? ' (not in machine.tools)' : ''}`
@@ -1046,8 +858,11 @@ function frame(now) {
     }
     update();
   }
-  controls.update();
-  renderer.render(scene, camera);
+  controls.update(); // says when it moved the camera
+  if (dirty) {
+    dirty = false;
+    renderer.render(scene, camera);
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -1076,10 +891,12 @@ for (const el of [ui.color, ui.space]) {
 ui.axes.addEventListener('change', () => {
   const o = world.getObjectByName('axes');
   if (o) o.visible = ui.axes.checked;
+  redraw();
 });
 ui.frames.addEventListener('change', () => {
   const o = world.getObjectByName('frames');
   if (o) o.visible = ui.frames.checked && coords() === 'tip';
+  redraw();
 });
 window.addEventListener('keydown', (e) => {
   if (e.key === 'o' && (e.ctrlKey || e.metaKey)) {
@@ -1118,7 +935,7 @@ function show(document, note, source = null) {
   docSource = source;
   marked = undefined; // draw the band again: the text may have changed
   const tableOption = ui.space.querySelector('option[value=table]');
-  tableOption.disabled = doc.settings?.machine?.type !== 'TableTable';
+  tableOption.disabled = !['TableTable', 'Lathe'].includes(doc.settings?.machine?.type);
   if (tableOption.disabled && tableView()) ui.space.value = 'tip';
   setPlaying(false);
   buildScene();
@@ -1170,7 +987,7 @@ function mentions(letter) {
  */
 function stillNote() {
   const used = doc?.summary?.tilt_used;
-  if (!table || !used || used[0] !== used[1] || doc.summary.rotary_travel > 0) return '';
+  if (!model?.turn || !used || used[0] !== used[1] || doc.summary.rotary_travel > 0) return '';
   const { tilt, rotary } = doc.settings.machine;
   const named = [tilt.letter, rotary.letter].filter(mentions);
   if (!named.length) return '';
@@ -1236,7 +1053,7 @@ async function chooseMachine(id) {
   else if (settings.dialect?.builtin === 'fanuc-turn') delete settings.dialect;
   ui.settings.value = JSON.stringify(settings, null, 2);
   ui.settingsName.textContent = `(machine: ${m.short})`;
-  if (m.machine?.type === 'TableTable') ui.space.value = 'table';
+  if (m.machine) ui.space.value = 'table';
   await run();
   syncMachine();
 }
@@ -1488,6 +1305,8 @@ window.ncpathDemo = {
   setPlaying,
   playing: () => playing,
   cursor: () => cursor,
+  // What the last picture cost, and what the graphics card holds.
+  cost: () => ({ frames: renderer.info.render.frame, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, ...renderer.info.memory }),
   // Where a point of the scene is on the screen, in -1..1 (x right, y up).
   project: (p) => new THREE.Vector3(...p).project(camera).toArray(),
 };

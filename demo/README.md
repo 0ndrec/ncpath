@@ -61,31 +61,39 @@ access the first time.
 - Colour by motion kind, by mode (Plain, Tilted, Tcp), by **subprogram call**
   (the blocks of one called body share a colour, the main program is grey) or
   by **work shift**; switch between part coordinates, machine coordinates and
-  **table motion**.
-- A **lathe** is shown from the front, Z to
-  the right and X up, with the spindle centreline, the profile mirrored
+  **machine in motion**.
+- **Machine in motion** draws the machine of the settings around the path
+  (`models.js`). The shapes are illustrative and sized to the program, not
+  the real machine; where the axes lie and how they turn are the settings'.
+  - *Trunnion*: two towers with the bearings, the cradle on the tilt axis and
+    the round table on it, with a fixture, the stock and the path. The towers
+    are as high as the cradle needs to swing through `tilt_range`.
+  - *Fourth axis*: a headstock and a tailstock on a machine table. A part cut
+    all around the tilt axis (no half-plane through the axis holds the feed
+    moves) is a bar in a three-jaw chuck; another is on a plate between two
+    discs. Drawn when the program never turns the rotary axis and either the
+    part is cut all around or `tilt_range` is a full turn.
+  - *Lathe*: headstock, chuck with the bar, bed, and a turret that carries
+    the tool in X and Z, with the station of the tool number in use. The
+    chuck does not spin.
+
+  Amber marks show the turn: on the cradle and its tower, the edge of the
+  table, the first jaw. The spindle stays vertical and moves only in X Y Z,
+  so you see how the axes carry the part under the tool. The scene uses the
+  same transform as ncpath (machine = Tilt(t) · Rotary(r) · part); on load
+  the page checks every pose against ncpath's `machine` coordinates and shows
+  the largest gap in the status line, with a warning if it is larger than
+  rounding.
+- In the other views a **lathe** is shown from the front, Z to the right and
+  X up. In all of them it has the spindle centreline, the profile mirrored
   across it and the stock; the HUD gives X as a diameter. The insert of each
   tool is drawn from `machine.tools`: its corner points the way the tip
   number says, with the nose radius at the programmed point; an offset the
   table lacks is drawn as a plain amber corner.
-- **Table motion** builds the table-table machine from the `machine` settings:
-  a static base with the tilt bearings, a cradle turning about the tilt axis
-  and the rotary table on it, with the stock and the path on the table. During
-  playback the cradle and the table turn by the pose angles while the spindle
-  stays vertical and moves only in X Y Z, so you see how B/C carry the part
-  under the tool. The scene uses the same transform as ncpath
-  (machine = Tilt(t) · Rotary(r) · part); on load the page checks every pose
-  against ncpath's `machine` coordinates and shows the largest gap in the
-  status line, with a warning if it is larger than rounding. The view is
-  offered only for `TableTable` machines; the base, cradle and stock are
-  illustrative shapes sized to the program, not the real machine. A part cut
-  all around the tilt axis (no half-plane through the axis holds the feed
-  moves) cannot sit on a table: it is drawn on a fourth axis instead, a
-  headstock with a chuck, the bar and a tailstock, with the same transform.
 - A program that turns A on a machine without it (the default settings are
   a B/C table) has those blocks skipped as `ForeignAxis`; the page then
   offers **Use an A table**, which picks the A table machine and runs again
-  in the table view. If the program names A or C but the table never turns,
+  with the machine in motion. If the program names A or C but the table never turns,
   the status line says so: an angle set in a work offset is applied only
   where ncpath knows its value (from `initial.work_offsets`, `G10`, or `#`
   variables it can work out).
@@ -115,7 +123,7 @@ cycles, repeated work is in subprograms.
 
 | example | what to look at |
 |---|---|
-| **Impeller** (`impeller.nc`) | five axes together under `G43.4`: seven channels roughed in three layers with a ball mill, then the hub finished between the blades. In the table view B and C carry the part under the tool in every block; the findings name the blocks near the pole and the turn back of C |
+| **Impeller** (`impeller.nc`) | five axes together under `G43.4`: seven channels roughed in three layers with a ball mill, then the hub finished between the blades. With the machine in motion B and C carry the part under the tool in every block; the findings name the blocks near the pole and the turn back of C |
 | **Hydraulic block** (`manifold.nc`) | 3+2: a `G68.2` plane and `G53.1` for four 45° faces and four sides, with the ports milled and drilled in the plane by subprograms, down to a gallery in the middle. Skipped blocks list each `G53.1` with its angles, and the first move after it: where the tool is in the new plane is unknown until then |
 | **Bearing housing** (`housing.nc`) | three axes, seven tools: facing, helical boring, arcs, `G41` contours, `G81`, `G83` and `G73` drawn as their moves. `G84` tapping is not built and is listed as skipped |
 | **Link plates** (`fixture.nc`) | four vises: `G55`-`G57` set from `G54` by macro variables, each tool visits all four through `M98`, slots placed by `G52`, passes repeated with `L` in `G91`. Opens coloured by subprogram call; try *by shift* |
@@ -133,6 +141,7 @@ its change. Your own programs opened on the page run with the same settings.
 | file | what it is |
 |---|---|
 | `index.html`, `style.css`, `main.js` | the page |
+| `models.js` | the machines drawn around the path: trunnion, fourth axis, lathe |
 | `wasi.js` | WASI preview1 host: arguments, stdin, stdout/stderr, read-only `/w` directory |
 | `test-wasi.mjs` | runs `wasi.js` in Node and checks its output equals the native binary's |
 | `tools.js` | reads tool lists (CSV) and works out a tool's outline |

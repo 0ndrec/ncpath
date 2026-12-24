@@ -29,7 +29,7 @@
           <option value="housing" data-view="tip">Bearing housing: 3 axes, drilling cycles</option>
           <option value="fixture" data-view="tip" data-color="call">Link plates: 4 vises, G54-G57, M98, G52, macros</option>
           <option value="camshaft" data-settings data-view="table">Camshaft: 4 axes, A indexed and turning</option>
-          <option value="shaft" data-settings data-view="tip">Spindle: two-axis lathe, thread, parting off</option>
+          <option value="shaft" data-settings data-view="table">Spindle: two-axis lathe, thread, parting off</option>
         </select>
         <button id="open" title="Open a program, settings, a tool list (CSV) or ncpath output (Ctrl+O)">Open</button>
         <button id="run" title="Run ncpath (Ctrl+Enter)">Run</button>
@@ -114,7 +114,7 @@
       <select id="space" title="Coordinates">
         <option value="tip" data-short="part">part coordinates</option>
         <option value="machine" data-short="machine">machine coordinates</option>
-        <option value="table" data-short="table">table motion (machine)</option>
+        <option value="table" data-short="motion">machine in motion</option>
       </select>
       <label title="Tool axis"><input id="axes" type="checkbox" checked> <span class="wide">tool </span>axis</label>
       <label><input id="frames" type="checkbox" checked> planes</label>

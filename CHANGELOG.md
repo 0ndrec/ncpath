@@ -55,6 +55,11 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 - Demo: tool lists of CAM systems (CSV) draw the program's milling tools and
   holders at their real size, and a loop checkbox repeats the playback.
+- Demo: a machine drawn for each type (`demo/models.js`): a trunnion with
+  towers as high as its tilt range needs, a fourth axis with a chuck or a
+  plate, and, new, a lathe with a chuck and a turret; the spindle's nose is
+  over the tool. The view is now called *machine in motion*. The page draws
+  only when something changes and frees the scene it replaces.
 - Demo: a machine selector (B/C trunnion, A/C trunnion, A table, lathe;
   `demo/machines.json`, each checked by `tests/demo.rs`), and the block of
   the pose marked in the G-code editor.
