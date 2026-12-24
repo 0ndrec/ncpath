@@ -105,7 +105,7 @@ jobs:
           ./target/release/ncpath tests/data/sample.nc > native.json
           ~/.wasmtime/bin/wasmtime run target/wasm32-wasip1/release/ncpath.wasm - < tests/data/sample.nc > wasi.json
           cmp native.json wasi.json
-          node demo/test-wasi.mjs target/wasm32-wasip1/release/ncpath.wasm demo/programs/mixed.nc demo/settings.json demo/data/mixed.json
+          node demo/test-wasi.mjs target/wasm32-wasip1/release/ncpath.wasm demo/programs/manifold.nc demo/settings.json demo/data/manifold.json
       - name: Package
         run: |
           version=${{ needs.check.outputs.version }}

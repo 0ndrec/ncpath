@@ -1,5 +1,7 @@
 {
   "initial": { "position": [0, 0, 100, 0, 0] },
+  "gcode": { "drilling": { "expand": true, "peck_clearance": 1, "peck_retract": 0.5 } },
+  "diagnostics": { "ignore": ["tool-not-changed"] },
   "machine": {
     "type": "TableTable",
     "tilt": { "letter": "A", "dir": [-1, 0, 0], "centre": [0, 0, 0] },

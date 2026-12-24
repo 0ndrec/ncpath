@@ -5,6 +5,8 @@ set -e
 mkdir -p fuzz/corpus/program fuzz/corpus/settings
 for p in tests/data/sample.nc tests/reference/drilling.nc demo/programs/*.nc; do
   name=$(basename "$p" .nc)
+  # Too long to mutate well; sample.nc has TCP moves.
+  [ "$name" = impeller ] && continue
   case "$name" in shaft) machines="4 5" ;; *) machines="0 1 2 3" ;; esac
   for m in $machines; do
     for dogleg in 0 1; do

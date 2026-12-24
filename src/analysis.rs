@@ -437,12 +437,12 @@ fn analyze_segments(segments: &[Segment], settings: &Settings) -> Analysis {
             .map(|w| (w[1].rotary[1] - w[0].rotary[1]).abs())
             .sum::<f64>();
         for k in 0..2 {
-            if stats.rotary_speed[k] > a.max_rotary_speed[k].0 {
+            if faster(stats.rotary_speed[k], a.max_rotary_speed[k].0) {
                 a.max_rotary_speed[k] = (stats.rotary_speed[k], s.line);
             }
         }
         for k in 0..3 {
-            if stats.linear_speed[k] > a.max_linear_speed[k].0 {
+            if faster(stats.linear_speed[k], a.max_linear_speed[k].0) {
                 a.max_linear_speed[k] = (stats.linear_speed[k], s.line);
             }
         }
@@ -503,10 +503,23 @@ fn dither(segments: &[Segment], ch: &Checks, names: [char; 2], eps: f64) -> Vec<
     out
 }
 
+/// Whether `v` is over the greatest speed so far by more than a rounding
+/// error: of blocks equally fast the first is named, on every platform.
+fn faster(v: f64, max: f64) -> bool {
+    v > max * (1.0 + 1e-12)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::run;
+
+    #[test]
+    fn a_rounding_error_is_not_faster() {
+        assert!(!faster(700.000_000_000_000_1, 700.0));
+        assert!(!faster(700.0, 700.0) && !faster(0.0, 0.0));
+        assert!(faster(700.001, 700.0) && faster(1e-3, 0.0));
+    }
 
     #[test]
     fn tools_missing_from_a_lathe_table_are_found_once() {

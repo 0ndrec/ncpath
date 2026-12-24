@@ -37,11 +37,6 @@ fn segments(doc: &Value) -> &Vec<Value> {
     doc["segments"].as_array().unwrap()
 }
 
-/// Poses of a segment: its tips, three numbers each.
-fn poses(segment: &Value) -> usize {
-    segment["tip"].as_array().unwrap().len() / 3
-}
-
 /// Each example, its program and the check of what it changes.
 type Check = fn(&Value, &Value);
 const EXAMPLES: &[(&str, &str, Check)] = &[
@@ -56,26 +51,22 @@ const EXAMPLES: &[(&str, &str, Check)] = &[
     ),
     (
         "dogleg-rapid.json",
-        "tests/data/sample.nc",
+        "tests/reference/mill-arcs.nc",
         |with, without| {
-            let rapid_poses = |d: &Value| -> Vec<(u64, usize)> {
-                segments(d)
-                    .iter()
-                    .filter(|s| s["kind"] == "Rapid")
-                    .map(|s| (s["line"].as_u64().unwrap(), poses(s)))
-                    .collect()
+            // Line 11 in an editor: from X0 Y0 to X30 Y5, Y arrives first.
+            let tip = |d: &Value| -> Vec<f64> {
+                let s = segments(d).iter().find(|s| s["line"] == 10).unwrap();
+                assert_eq!(s["kind"], "Rapid");
+                let tip = s["tip"].as_array().unwrap();
+                tip.iter().map(|v| v.as_f64().unwrap()).collect()
             };
-            let (w, wo) = (rapid_poses(with), rapid_poses(without));
-            // Lines 22 and 25 in an editor: a corner each.
-            for line in [21, 24] {
-                let p = |v: &[(u64, usize)]| v.iter().find(|r| r.0 == line).unwrap().1;
-                assert_eq!((p(&wo), p(&w)), (2, 3), "line {line}");
-            }
+            assert_eq!(tip(without), [0.0, 0.0, 5.0, 30.0, 5.0, 5.0]);
+            assert_eq!(tip(with), [0.0, 0.0, 5.0, 5.0, 5.0, 5.0, 30.0, 5.0, 5.0]);
         },
     ),
     (
         "speed-and-travel-checks.json",
-        "demo/programs/five-axis-ring.nc",
+        "demo/programs/impeller.nc",
         |with, without| {
             assert_eq!(count(without, "findings", "kind", "Speed"), 0);
             assert!(count(with, "findings", "kind", "Speed") > 0);

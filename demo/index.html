@@ -24,12 +24,12 @@
     <section>
       <div class="row">
         <select id="program" title="Example program">
-          <option value="mixed">Mixed: 3 axes, 3+2, 5-axis TCP</option>
-          <option value="helix-pocket">Helix pocket: 3 axes, arcs, cycle</option>
-          <option value="five-axis-ring">Five-axis ring: G43.4 TCP</option>
-          <option value="fixture">Fixture: G52, M98 subprograms, G92</option>
-          <option value="four-axis" data-settings data-view="table">Four-axis: A table, indexed sides, a wrap</option>
-          <option value="shaft" data-settings>Shaft: two-axis lathe, G71, G92 thread</option>
+          <option value="impeller" data-view="table">Impeller: 5 axes together, G43.4 TCP</option>
+          <option value="manifold" data-view="table">Hydraulic block: 3+2, G68.2 planes</option>
+          <option value="housing" data-view="tip">Bearing housing: 3 axes, drilling cycles</option>
+          <option value="fixture" data-view="tip" data-color="call">Link plates: 4 vises, G54-G57, M98, G52, macros</option>
+          <option value="camshaft" data-settings data-view="table">Camshaft: 4 axes, A indexed and turning</option>
+          <option value="shaft" data-settings data-view="tip">Spindle: two-axis lathe, thread, parting off</option>
         </select>
         <button id="open" title="Open a program, settings, a tool list (CSV) or ncpath output (Ctrl+O)">Open</button>
         <button id="run" title="Run ncpath (Ctrl+Enter)">Run</button>

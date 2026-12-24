@@ -984,7 +984,7 @@ function update() {
   ui.hudLine.textContent = `N${s.line + 1}  ${s.block}${s.calls ? `   (${inCalls(s.calls)})` : ''}`;
   ui.hudState.textContent = [
     `${s.kind} / ${s.mode}`,
-    s.feed != null ? `F${fmt(s.feed, 0)}` : 'rapid',
+    s.feed != null ? `F${fmt(s.feed, 0)}` : s.kind === 'Rapid' ? 'rapid' : 'F unknown',
     lathe() ? '' : `${letters[0]}${fmt(r[i * 2], 2)} ${letters[1]}${fmt(r[i * 2 + 1], 2)}`,
     lathe()
       ? `tip X${lathe().diameter === false ? '' : '⌀'}${fmt(tip.x * (lathe().diameter === false ? 1 : 2), 2)} Z${fmt(tip.z, 2)}`
@@ -1145,7 +1145,7 @@ function foreignAxes() {
 
 /**
  * A program that moves A on a machine without it (the default settings are
- * a B/C table) gets an offer to run it on the A table of the four-axis
+ * a B/C table) gets an offer to run it on the A table of the camshaft
  * example, so that the table motion shows.
  */
 function showHint() {
@@ -1328,9 +1328,10 @@ async function loadExample(name) {
   } catch {
     toolList = null; // the page works without it
   }
-  // An example may ask for a view (the four-axis one shows the table).
-  const view = ui.program.selectedOptions[0]?.dataset.view;
+  // An example asks for the view and the colours that show it best.
+  const { view, color } = ui.program.selectedOptions[0]?.dataset ?? {};
   if (view) ui.space.value = view;
+  ui.color.value = color ?? 'kind';
   if (wasm) {
     await run();
   } else {

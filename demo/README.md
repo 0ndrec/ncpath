@@ -41,8 +41,8 @@ access the first time.
   The block of the pose is marked in the G-code editor and scrolled into
   view, as long as the editor holds the program that was run.
 - Pick the **machine** (`machines.json`): the ncpath default B/C trunnion,
-  an A/C trunnion, the A table of the *Four-axis* example or the lathe of
-  the *Shaft* example. The choice puts its `machine` (and, for the lathe,
+  an A/C trunnion, the A table of the *Camshaft* example or the lathe of
+  the *Spindle* example. The choice puts its `machine` (and, for the lathe,
   the turning dialect) into the settings and runs again; the rest of the
   settings stay. Settings with another machine show as *from the settings*.
 - **loop** starts the playback again at the end.
@@ -57,23 +57,17 @@ access the first time.
   `Name (tool_name)` headers are read. A `Holders` section after the tools
   gives holder outlines. The list changes only the drawing: ncpath is not
   given it, and nothing checks the holder for collisions. The milling
-  examples come with one (`tools.csv`).
+  examples share one (`tools.csv`).
 - Colour by motion kind, by mode (Plain, Tilted, Tcp), by **subprogram call**
   (the blocks of one called body share a colour, the main program is grey) or
   by **work shift**; switch between part coordinates, machine coordinates and
   **table motion**.
-- The *Shaft* example runs on a two-axis lathe with its own settings
-  (`programs/shaft.settings.json`): facing, a `G71` roughing cycle whose
-  contour is skipped with it, a finishing contour with both arc directions, a
-  groove and a `G92` threading cycle. A lathe is shown from the front, Z to
+- A **lathe** is shown from the front, Z to
   the right and X up, with the spindle centreline, the profile mirrored
   across it and the stock; the HUD gives X as a diameter. The insert of each
   tool is drawn from `machine.tools`: its corner points the way the tip
   number says, with the nose radius at the programmed point; an offset the
   table lacks is drawn as a plain amber corner.
-- The *Fixture* example cuts four parts placed by `G52`, each by `M98 P100`,
-  which calls `M98 P200 L3` for three slots stepped in `G91`, and a circle
-  around a `G92` origin.
 - **Table motion** builds the table-table machine from the `machine` settings:
   a static base with the tilt bearings, a cradle turning about the tilt axis
   and the rotary table on it, with the stock and the path on the table. During
@@ -88,10 +82,6 @@ access the first time.
   all around the tilt axis (no half-plane through the axis holds the feed
   moves) cannot sit on a table: it is drawn on a fourth axis instead, a
   headstock with a chuck, the bar and a tailstock, with the same transform.
-- The *Four-axis* example runs on a machine with an A table along X and no
-  C words (`programs/four-axis.settings.json`): four flats cut with the table
-  indexed by `G0 A..`, then a groove wrapped once around the bar with X and A
-  moving together. It opens in the table motion view.
 - A program that turns A on a machine without it (the default settings are
   a B/C table) has those blocks skipped as `ForeignAxis`; the page then
   offers **Use an A table**, which picks the A table machine and runs again
@@ -117,6 +107,27 @@ access the first time.
   cuts blue, arcs purple. On a phone the viewport is on top with its controls
   under it and the panel below (beside it when the phone is held sideways).
 
+## The examples
+
+Parts made up for the demo, programmed the way a shop does: the next tool is
+selected right after each change (`T2` after `T1 M6`), holes are drilled with
+cycles, repeated work is in subprograms.
+
+| example | what to look at |
+|---|---|
+| **Impeller** (`impeller.nc`) | five axes together under `G43.4`: seven channels roughed in three layers with a ball mill, then the hub finished between the blades. In the table view B and C carry the part under the tool in every block; the findings name the blocks near the pole and the turn back of C |
+| **Hydraulic block** (`manifold.nc`) | 3+2: a `G68.2` plane and `G53.1` for four 45° faces and four sides, with the ports milled and drilled in the plane by subprograms, down to a gallery in the middle. Skipped blocks list each `G53.1` with its angles, and the first move after it: where the tool is in the new plane is unknown until then |
+| **Bearing housing** (`housing.nc`) | three axes, seven tools: facing, helical boring, arcs, `G41` contours, `G81`, `G83` and `G73` drawn as their moves. `G84` tapping is not built and is listed as skipped |
+| **Link plates** (`fixture.nc`) | four vises: `G55`-`G57` set from `G54` by macro variables, each tool visits all four through `M98`, slots placed by `G52`, passes repeated with `L` in `G91`. Opens coloured by subprogram call; try *by shift* |
+| **Camshaft** (`camshaft.nc`) | an A table along X (`programs/camshaft.settings.json`): a hexagon and cross holes with A indexed, two plate cams with Z and A moving together and a barrel cam groove with X and A |
+| **Spindle** (`shaft.nc`) | a two-axis lathe (`programs/shaft.settings.json`): roughing passes, a finishing contour with `G42`, grooves, parting off. The `G92` thread is not built and is listed as skipped |
+
+The settings they run with (`settings.json`) draw drilling cycles, which
+ncpath leaves off by default, with a clearance of 1 mm between pecks (0.5 mm
+for `G73`): on a control these are parameters. They also leave out
+`tool-not-changed`, a note that nclex gives for every tool selected ahead of
+its change. Your own programs opened on the page run with the same settings.
+
 ## Files
 
 | file | what it is |
@@ -127,8 +138,9 @@ access the first time.
 | `tools.js` | reads tool lists (CSV) and works out a tool's outline |
 | `test-tools.mjs` | checks `tools.js` in Node: `node --test demo/test-tools.mjs` |
 | `tools.csv` | the tool list of the milling examples |
-| `programs/*.nc` | example programs |
+| `programs/*.nc` | example programs, written by `make-programs.mjs` |
+| `make-programs.mjs` | works out the examples' paths and writes them: `node demo/make-programs.mjs`, then `build.sh` for `data/` |
 | `settings.json` | settings the examples run with |
 | `machines.json` | the machines offered: `id`, `label`, `short`, and the `machine` (and `dialect`) put into the settings; none: ncpath's default. `tests/demo.rs` runs ncpath with each |
-| `programs/<name>.settings.json` | settings of an example that needs its own (the lathe); the build scripts and `tests/demo.rs` use them |
+| `programs/<name>.settings.json` | settings of an example that needs its own (the camshaft, the lathe); the build scripts and `tests/demo.rs` use them |
 | `data/*.json` | pre-built output; `tests/demo.rs` fails when it is stale |

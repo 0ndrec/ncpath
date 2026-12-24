@@ -13,9 +13,11 @@ pub(crate) fn dogleg(from: Joints, to: Joints, rates: Joints) -> (Vec<Joints>, f
     if total.is_nan() || total <= 0.0 {
         return (vec![from, to], 0.0);
     }
-    let mut stops: Vec<f64> = times.into_iter().filter(|&t| t > 0.0).collect();
+    // An axis that moves by a rounding error only does not make a corner.
+    let same = total * 1e-12;
+    let mut stops: Vec<f64> = times.into_iter().filter(|&t| t > same).collect();
     stops.sort_by(f64::total_cmp);
-    stops.dedup_by(|a, b| (*a - *b).abs() <= total * 1e-12);
+    stops.dedup_by(|a, b| (*a - *b).abs() <= same);
 
     let at = |t: f64| -> Joints {
         std::array::from_fn(|k| {
@@ -77,6 +79,16 @@ mod tests {
                 assert!((w[1][k] - w[0][k]) * to[k] >= 0.0);
             }
         }
+    }
+
+    #[test]
+    fn a_rounding_error_is_not_a_leg() {
+        // A move along a tilted plane's Z is one of the machine's Z alone,
+        // give or take a rounding error of the rotation along X.
+        let to = [50.0 + 1e-14, 0.0, 2.0, 0.0, 0.0];
+        let (n, t) = dogleg([50.0, 0.0, 0.0, 0.0, 0.0], to, [1000.0; 5]);
+        assert_eq!(n, vec![[50.0, 0.0, 0.0, 0.0, 0.0], to]);
+        assert!((t - 0.002).abs() < 1e-15);
     }
 
     #[test]

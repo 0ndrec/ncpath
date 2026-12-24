@@ -58,8 +58,12 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 - Demo: a machine selector (B/C trunnion, A/C trunnion, A table, lathe;
   `demo/machines.json`, each checked by `tests/demo.rs`), and the block of
   the pose marked in the G-code editor.
-- Demo: a four-axis example (an A table, indexed sides and a wrap), a
-  fourth axis drawn with a chuck and a tailstock for a part cut all around
+- Demo: new example programs, whole parts programmed as a shop does: an
+  impeller (five axes), a hydraulic block (3+2), a bearing housing, link
+  plates in four vises, a camshaft (four axes) and a spindle (lathe), with a
+  tool list for them and drilling cycles drawn. `demo/make-programs.mjs`
+  writes them. They replace the short ones.
+- Demo: a fourth axis drawn with a chuck and a tailstock for a part cut all around
   the tilt axis, and an offer to run a program that turns A on the A table
   when the settings' machine has no A.
 
@@ -76,6 +80,11 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 ### Fixed
 
+- A dogleg rapid (`rapid.type` `Dogleg`) in a tilted plane could get an extra
+  pose at its start, from a rounding error along an axis that does not move,
+  and not the same on every platform.
+- `summary.max_linear_speed` and `max_rotary_speed` name the first of the
+  blocks that are equally fast; a rounding error could pick another one.
 - `modal.tool` is the tool loaded, not the one selected for the next change:
   after `T1 M6` a block with `T2` gave tool 2 before `M6` loaded it, so a
   program that selects the next tool right after each change had the wrong

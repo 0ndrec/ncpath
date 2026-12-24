@@ -14,18 +14,18 @@ const only = (text) => {
 
 test('the list of the examples: every tool, and holders from their outlines', () => {
   const { tools, warnings } = parseToolList(readFileSync(new URL('tools.csv', import.meta.url), 'utf8'));
-  assert.deepEqual([...tools.keys()], [1, 2, 3, 4, 5]);
+  assert.deepEqual([...tools.keys()], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   assert.deepEqual(warnings, []);
-  assert.equal(toolLabel(tools.get(3)), 'MILL 6 R1 (ø6 R1)');
-  assert.equal(toolLabel(tools.get(5)), 'BALL 4 (ø4 R2)');
-  const { holder, stickout, assumed } = toolShape(tools.get(1));
-  assert.equal(stickout, 32);
+  assert.equal(toolLabel(tools.get(1)), 'FACE MILL 50 (ø50 R0.8)');
+  assert.equal(toolLabel(tools.get(5)), 'BALL 6 (ø6 R3)');
+  const { holder, stickout, assumed } = toolShape(tools.get(4));
+  assert.equal(stickout, 30);
   assert.deepEqual(assumed, []);
   // The arc ends where the next line starts, and x counts from the holder's face.
-  near(holder[0][1], 32);
+  near(holder[0][1], 30);
   near(Math.max(...holder.map(([r]) => r)), 21);
-  near(Math.max(...holder.map(([, z]) => z)), 66);
-  assert.deepEqual(toolShape(tools.get(2)).assumed, ['holder']);
+  near(Math.max(...holder.map(([, z]) => z)), 64);
+  for (const t of tools.values()) assert.deepEqual(toolShape(t).assumed, []);
 });
 
 test('columns are found by name, in any order, with other names and separators', () => {

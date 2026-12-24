@@ -51,7 +51,7 @@ fn demo_data_is_fresh() {
 /// Each machine the demo offers (`demo/machines.json`) is accepted by ncpath
 /// the way the page puts it into the settings: its `machine` (and `dialect`)
 /// over `demo/settings.json`, one without `machine` being the default. The
-/// A table and the lathe are those of the four-axis and shaft examples.
+/// A table and the lathe are those of the camshaft and shaft examples.
 #[test]
 fn demo_machines_are_accepted() {
     use serde_json::Value;
@@ -62,7 +62,7 @@ fn demo_machines_are_accepted() {
     let machines = machines.as_array().unwrap();
     assert!(machines.len() >= 2);
     let example = |id: &str| match id {
-        "a-table" => Some("four-axis"),
+        "a-table" => Some("camshaft"),
         "lathe" => Some("shaft"),
         _ => None,
     };
@@ -80,7 +80,7 @@ fn demo_machines_are_accepted() {
         }
         let path = dir.join(format!("{id}.json"));
         std::fs::write(&path, settings.to_string()).unwrap();
-        let program = example(id).unwrap_or("mixed");
+        let program = example(id).unwrap_or("manifold");
         if let Some(name) = example(id) {
             let own = read(&format!("demo/programs/{name}.settings.json"));
             assert_eq!(

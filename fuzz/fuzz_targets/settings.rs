@@ -9,7 +9,7 @@ mod common;
 
 const PROGRAMS: [&str; 4] = [
     include_str!("../../tests/data/sample.nc"),
-    include_str!("../../demo/programs/mixed.nc"),
+    include_str!("../../demo/programs/manifold.nc"),
     include_str!("../../demo/programs/fixture.nc"),
     include_str!("../../demo/programs/shaft.nc"),
 ];

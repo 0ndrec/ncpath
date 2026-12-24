@@ -44,8 +44,8 @@ so the files and this page cannot drift apart. The full list of fields is in
 | file | program to run it on | what it changes |
 |---|---|---|
 | [`known-start.json`](known-start.json) | `tests/data/sample.nc` | the machine position before the first line |
-| [`dogleg-rapid.json`](dogleg-rapid.json) | `tests/data/sample.nc` | `G0` moves each axis at its own rate |
-| [`speed-and-travel-checks.json`](speed-and-travel-checks.json) | `demo/programs/five-axis-ring.nc` | speed limits and where the part is on the machine |
+| [`dogleg-rapid.json`](dogleg-rapid.json) | `tests/reference/mill-arcs.nc` | `G0` moves each axis at its own rate |
+| [`speed-and-travel-checks.json`](speed-and-travel-checks.json) | `demo/programs/impeller.nc` | speed limits and where the part is on the machine |
 | [`fine-arcs.json`](fine-arcs.json) | `tests/data/sample.nc` | how closely arcs and rotary moves are followed |
 | [`haas-trunnion.json`](haas-trunnion.json) | [`haas-trunnion.nc`](haas-trunnion.nc) | another machine and control: A/C trunnion, Haas `G234` |
 | [`shop-m-codes.json`](shop-m-codes.json) | [`shop-m-codes.nc`](shop-m-codes.nc) | the control's own M codes, through a dialect file |
@@ -72,11 +72,11 @@ leaves one axis unknown. On `sample.nc` one move fewer is skipped.
 The default draws `G0` as a straight line, like `G1`. `Dogleg` moves each
 machine axis at its own rapid rate, `[X, Y, Z, tilt, rotary]` in units and
 degrees per minute, until it arrives, as Fanuc's non-linear positioning does.
-A rapid that moves axes by different amounts then has a corner, and in
-`sample.nc` the rapids at lines 22 and 25 get a third pose. The rates here
-are an example: take them from the machine's documentation. `"tcp": true`
-uses the dogleg under `G43.4` too; many controls move `G0` in a straight line
-there.
+A rapid that moves axes by different amounts then has a corner: in
+`mill-arcs.nc` the rapid at line 11, from X0 Y0 to X30 Y5, goes through
+X5 Y5. The rates here are an example: take them from the machine's
+documentation. `"tcp": true` uses the dogleg under `G43.4` too; many controls
+move `G0` in a straight line there.
 
 ### `speed-and-travel-checks.json`
 
@@ -86,7 +86,7 @@ only the machine has:
 - `max_rotary_speed`, `[tilt, rotary]` degrees per minute, and
   `max_linear_speed`, units per minute: each block faster than that is a
   `Speed` finding. The limits here are low on purpose: on
-  `five-axis-ring.nc` the C axis goes over 1000 degrees per minute;
+  `impeller.nc` the C axis goes over 1000 degrees per minute;
 - `work_offset`, where `G54` zero is in machine coordinates, and
   `tool_length`: with them, moves past `machine.travel` are `TravelLimit`
   findings.
