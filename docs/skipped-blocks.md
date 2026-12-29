@@ -77,11 +77,11 @@ modes those are is the setting `gcode.unread_g_code`, all of these by default:
 | `Units` | `G20`, `G21` | as `Distance` |
 | `WorkSystem` | `G54` ... `G59`, `G54.1 P` | moves are skipped |
 | `Shifts` | `G92.1 X0` ..., for each axis | absolute moves of the axes that the block with the `G` word names are skipped as `UnknownShift` |
-| `Tcp` | `G43.4`, `G43.5`, `G49` | moves are skipped |
+| `Tcp` | `G43.4`, `G43.5`, `G49` | moves are skipped; not on a lathe, which has no TCP |
 | `Transforms` | the cancelling code of each: `G69`, `G50`, `G50.1`, `G13.1`, `G67` | moves are skipped |
 | `CycleReturn` | `G98`, `G99` | cycles are skipped |
 | `FeedMode` | `G94`, `G95` | moves are built, `feed` is `null` |
-| `SpeedMode` | `G96`, `G97`, then a new `S` | moves are built, `modal.speed` is `null` |
+| `SpeedMode` | `G96`, `G97`, then a new `S` | moves are built, `modal.speed` is `null`; a block with `S` too may have given the limit of `G96` (`G50 S`), which is unknown until given again |
 | `CutterComp` | `G40`, `G41`, `G42` | moves are built, `modal.cutter_comp` is `null` |
 
 `ModeNotKnown` lists in `modes` what is still missing. An `M` word that is not

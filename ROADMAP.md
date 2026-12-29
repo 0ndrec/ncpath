@@ -56,7 +56,8 @@ Known gaps, each shown in the output rather than guessed:
   a work offset that is not known (the block lies in its own system's
   coordinates: `modal.offset` is `null` there).
 - **Unknown under constant surface speed** (`G96`) on a lathe: the
-  revolutions, and so `feed` and `time`.
+  revolutions, `feed` and `time` where no limit is given (neither `G50 S` nor
+  `machine.max_spindle_speed`), and under `G52 X`.
 - **Machines and time:** one milling machine type (table-table); time ignores
   acceleration.
 - **Validation:** against synthetic programs and a few private ones, not yet
@@ -161,10 +162,13 @@ that is not yet tested against a control or a simulator stays skipped.
     moves compared one by one;
   - tapping (`G84`, `G74`) and boring with a shift (`G76`, `G87`): need the
     control's parameters for the shift and the spindle; later.
-- **Lathe speeds:**
-  - under `G96`, the revolutions from the diameter at each pose, capped by the
-    `G50 S` limit, so that `feed` and `time` are known rather than `null`;
-  - `modal.speed` gives those revolutions.
+- **Lathe speeds:** **done**
+  - under `G96`, the revolutions from the diameter, capped by the lower of
+    `G50 S` and `machine.max_spindle_speed`, so that `feed` and `time` are
+    known rather than `null`; time is the integral along the block;
+  - `modal.speed` gives those revolutions, `speeds` and `feeds` their values
+    at each pose where they change;
+  - open: checked by hand-worked numbers only, not against a control.
 - **Turning cycles** (FANUC G code system A; on a lathe `G74` and `G76` are
   not the milling cycles of the same numbers):
   - first, where the tool returns after a cycle, from a documented source:

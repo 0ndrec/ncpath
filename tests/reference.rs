@@ -233,6 +233,39 @@ fn check(name: &str) -> Vec<String> {
             }
         }
 
+        // The revolutions: one value, or one for each pose.
+        if seg["modal"]["surface_speed"].is_null() != w.get("surface_speed").is_none() {
+            fail(at("surface_speed"));
+        }
+        if let Some(want) = w.get("surface_speed") {
+            for field in ["speed", "limit"] {
+                let got = &seg["modal"]["surface_speed"][field];
+                if got.as_f64() != want[field].as_f64() {
+                    fail(at(&format!("surface_speed.{field} {got}")));
+                }
+            }
+            let speed = (&seg["modal"]["speed"], w.get("speed"));
+            for (got, want) in [
+                speed,
+                (&seg["speeds"], w.get("speeds")),
+                (&seg["feeds"], w.get("feeds")),
+            ] {
+                let list = |v: &Value| match v {
+                    Value::Array(a) => a.iter().map(num).collect(),
+                    Value::Null => Vec::new(),
+                    v => vec![num(v)],
+                };
+                let (got, want) = (list(got), want.map_or_else(Vec::new, list));
+                if got.len() != want.len()
+                    || got.iter().zip(&want).any(|(a, b)| (a - b).abs() > EPS)
+                {
+                    fail(at(&format!(
+                        "revolutions or feeds {got:?}, expected {want:?}"
+                    )));
+                }
+            }
+        }
+
         // The arc's geometry.
         if let Some(arc) = w.get("arc") {
             let plane = axes(arc["plane"].as_str().unwrap());

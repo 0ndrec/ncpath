@@ -225,7 +225,21 @@ the end of scaling. The defaults follow FANUC's G code system A, as nclex's
 | `contour_cycles` | `G71 G72 G73` | cycles that cut a contour given by sequence numbers (`G71 P100 Q200`): the blocks from the cycle to the one numbered `Q` are the cycle's data and are skipped with it as `CannedCycle`, since the control runs on after the last of them. If no block with that number follows, only the cycle block is skipped |
 | `contour_end` | `"Q"` | the word with the sequence number of the contour's last block |
 | `threading` | `G32 G34` | threading, modal: each block skipped as `Threading` until another motion code; the tool ends where the block says |
-| `preset` | `["G50"]` | preset, as `shifts.preset` (`G92` on a mill): `G50 X200. Z100.` gives the tool that position; `G50 S2500`, a speed limit, shifts nothing |
+| `preset` | `["G50"]` | preset, as `shifts.preset` (`G92` on a mill): `G50 X200. Z100.` gives the tool that position; `G50 S2500`, a speed limit, shifts nothing, and `G50` alone cancels the scaling of `transforms` |
+| `surface_speed` | see below | how `S` is read under constant surface speed (`G96`) |
+
+`gcode.turning.surface_speed`; what comes of it is in
+[Constant surface speed](#constant-surface-speed):
+
+| field | default | meaning |
+|---|---|---|
+| `mm` | `1000` | path units per minute in one unit of `S` in a millimetre program: `S` in metres per minute |
+| `inch` | `12` | the same in an inch program: `S` in feet per minute |
+| `axis_word` | `"P"` | the word of the `G96` block that says which axis gives the diameter (`G96 S200 P1`); `null`: there is none, and it is X |
+| `axis_values` | `[0, 1]` | the values of `axis_word` that mean X; with another the revolutions are unknown |
+
+The codes themselves (`G96`, `G97`, the limit `G50 S`) are those of the
+dialect with the effects `speed-surface`, `speed-rpm` and `speed-limit`.
 
 ### `gcode.drilling`
 
@@ -402,7 +416,7 @@ A two-axis lathe needs a turning dialect, such as `fanuc-turn`:
   "dialect": { "builtin": "fanuc-turn" },
   "machine": {
     "type": "Lathe", "diameter": true, "tool_direction": [1, 0, 0], "travel": null,
-    "tool_offset_digits": null,
+    "max_spindle_speed": null, "tool_offset_digits": null,
     "tools": [ { "offset": 3, "tip": 3, "nose_radius": 0.4, "insert_angle": 55 } ]
   }
 }
@@ -413,6 +427,7 @@ A two-axis lathe needs a turning dialect, such as `fanuc-turn`:
 | `diameter` | `true` | X words and their incremental address `U` give the diameter (diameter programming); `I` and `R` are radii either way. False: X is a radius |
 | `tool_direction` | `[1, 0, 0]` | unit vector from the tool tip towards the holder, given as the tool axis of every pose |
 | `travel` | `null` | `[[x_min, x_max], [z_min, z_max]]`, X as a radius; `null` is not checked |
+| `max_spindle_speed` | `null` | the most revolutions per minute the spindle turns at under constant surface speed, whatever the program allows; `null`: only the program's `G50 S` counts |
 | `tool_offset_digits` | `null` | how many of the lowest digits of a `T` word are the offset number, as FANUC parameter 5002#0 sets it: `T0303` is tool 3 with offset 3 (`modal.tool` 3, `modal.length_offset` 3). `null`: the dialect's, and 2 if it has none; `0`: the whole word is the tool number |
 | `tools` | `[]` | the tools by offset number, as the control's offset table gives them; empty is not checked. Each: `offset`; `tip`, the imaginary tool tip number (below); `nose_radius`; `insert_angle`, the included angle of the cutting corner in degrees (80, 55, 35 rhombic, 60 triangle, 90 square), `null` for round or unknown, for drawing only |
 
@@ -434,11 +449,40 @@ distance mode; a block with both `X` and `U` is skipped as
 a diameter. Y and C (and their addresses `V`, `H`) are axes of the dialect a
 two-axis lathe does not have: their moves are skipped as `ForeignAxis`, so
 milling with live tools is not drawn. The feed per revolution (`G99`) becomes
-units per minute through S under `G97`; under constant surface speed (`G96`)
-the revolutions, and so `feed` and `time`, are unknown. Where X is a
+units per minute through S under `G97`, and through the diameter under `G96`
+(below). Where X is a
 diameter, nclex's checks `arc-r-too-small` and `arc-radius-mismatch` are not
 run: they measure the chord with X as a radius. ncpath's own radius check
 (`ArcRadiusTooSmall`) reads X right.
+
+### Constant surface speed
+
+Under `G96 S200` the spindle turns at `1000 * 200 / (pi * D)` revolutions per
+minute, or `12 * S / (pi * D)` in an inch program, and at no more than the
+limit. `D` is the diameter of the programmed point in the program's
+coordinates, so `G50 X` moves it. In a block along Z the revolutions stay the
+same; in a facing cut, a taper or an arc they change with X, and under feed
+per revolution the feed changes with them. The time is the exact integral
+over each straight step (an arc is its chords).
+
+The limit is the lower of the program's (`G50 S3000`) and
+`max_spindle_speed`. The revolutions, a feed per revolution and the time are
+`null`, not guessed, where
+
+- neither limit is given: nothing says where the revolutions stop towards the
+  centre. Give `max_spindle_speed` for programs without `G50 S`;
+- `S` or the program's limit is not known: a value not read, `G50 S0`, `G96`
+  again without a new `S`, an `S` given in other units;
+- `G96` names another axis (`axis_word`);
+- `G52` shifts X: whether the control takes the diameter with it is not
+  assumed;
+- the tool cuts beyond the centre (X below 0) by more than the radius where
+  the limit holds. Facing a little past the centre is known: the spindle is
+  at the limit there.
+
+For a rapid the revolutions are not stated: controls differ in whether they
+follow X there or change once for the end of the block. The rules were taken
+from the usual description of `G96` and are not yet checked against a control.
 
 ## `checks`
 

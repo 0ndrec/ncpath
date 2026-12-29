@@ -182,6 +182,8 @@ pub struct Analysis {
     pub rapid_length: f64,
     /// Total time of cutting blocks, minutes.
     pub cutting_time: f64,
+    /// Cutting blocks without a time, as their feed is unknown.
+    pub untimed: usize,
     /// Tilt range the program uses, degrees.
     pub tilt_used: (f64, f64),
     /// Total table rotation, degrees.
@@ -246,6 +248,7 @@ fn analyze_segments(segments: &[Segment], settings: &Settings) -> Analysis {
         cutting_length: 0.0,
         rapid_length: 0.0,
         cutting_time: 0.0,
+        untimed: 0,
         tilt_used: (f64::INFINITY, f64::NEG_INFINITY),
         rotary_travel: 0.0,
         max_rotary_speed: [(0.0, 0); 2],
@@ -285,8 +288,17 @@ fn analyze_segments(segments: &[Segment], settings: &Settings) -> Analysis {
             _ => x.2,
         };
         let total: f64 = steps.iter().map(weight).sum();
+        // Where the feed changes along the block, the minutes of each step.
+        let varying: Option<Vec<f64>> = s.surface.and_then(|v| {
+            let per_rev = v.per_rev.filter(|&f| f > 0.0)?;
+            let steps = s.poses.windows(2);
+            steps
+                .map(|w| v.law.minutes(w[0].tip, w[1].tip, per_rev))
+                .collect()
+        });
         let time = match (s.kind, s.feed) {
             (Kind::Rapid, _) => None,
+            (_, Some(_)) if varying.is_some() => varying.as_ref().map(|v| v.iter().sum()),
             (_, Some(f)) if f > 0.0 && total > 0.0 => Some(total / f),
             _ => None,
         };
@@ -299,8 +311,15 @@ fn analyze_segments(segments: &[Segment], settings: &Settings) -> Analysis {
         };
         if let Some(t) = time {
             for (w, x) in s.poses.windows(2).zip(&steps) {
-                let dt = t * weight(x) / total;
-                if dt <= 0.0 {
+                let dt = match s.surface.zip(varying.as_ref()) {
+                    // The shortest time per length: the highest speed.
+                    Some((v, _)) => {
+                        let peak = v.law.peak(w[0].tip[0], w[1].tip[0]).unwrap_or(0.0);
+                        weight(x) / (peak * v.per_rev.unwrap_or(0.0))
+                    }
+                    None => t * weight(x) / total,
+                };
+                if dt.is_nan() || dt <= 0.0 {
                     continue;
                 }
                 for k in 0..2 {
@@ -429,6 +448,7 @@ fn analyze_segments(segments: &[Segment], settings: &Settings) -> Analysis {
             a.rapid_length += length;
         } else {
             a.cutting_length += length;
+            a.untimed += usize::from(time.is_none());
         }
         a.cutting_time += time.unwrap_or(0.0);
         a.rotary_travel += s

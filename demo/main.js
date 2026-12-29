@@ -600,7 +600,8 @@ function renderPanels() {
     ['poses', s.poses],
     ['cutting length', fmt(s.cutting_length)],
     ['rapid length', fmt(s.rapid_length)],
-    ['cutting time', `${fmt(s.cutting_time, 3)} min`],
+    // Older documents (before format 5) do not count the blocks left out.
+    ['cutting time', `${fmt(s.cutting_time, 3)} min${s.untimed ? `, without ${s.untimed} blocks of unknown feed` : ''}`],
     ...(lathe()
       ? [['machine', `lathe, X as ${lathe().diameter === false ? 'a radius' : 'a diameter'}`]]
       : [
@@ -815,6 +816,12 @@ function seek(k) {
   update();
 }
 
+/** A value that changes along a block: at both ends of the step shown. */
+function along(name, values, i, next) {
+  const [a, b] = [fmt(values[i], 0), fmt(values[next], 0)];
+  return a === b ? `${name}${a}` : `${name}${a}..${b}`;
+}
+
 function update() {
   redraw();
   if (!doc || !poses.length) {
@@ -869,7 +876,8 @@ function update() {
   ui.hudLine.textContent = `N${s.line + 1}  ${s.block}${s.calls ? `   (${inCalls(s.calls)})` : ''}`;
   ui.hudState.textContent = [
     `${s.kind} / ${s.mode}`,
-    s.feed != null ? `F${fmt(s.feed, 0)}` : s.kind === 'Rapid' ? 'rapid' : 'F unknown',
+    s.feeds ? along('F', s.feeds, i, next) : s.feed != null ? `F${fmt(s.feed, 0)}` : s.kind === 'Rapid' ? 'rapid' : 'F unknown',
+    !l || s.kind === 'Rapid' ? '' : s.speeds ? `${along('', s.speeds, i, next)} rpm` : s.modal?.speed != null ? `${fmt(s.modal.speed, 0)} rpm` : 'rpm unknown',
     lathe() ? '' : `${letters[0]}${fmt(r[i * 2], 2)} ${letters[1]}${fmt(r[i * 2 + 1], 2)}`,
     lathe()
       ? `tip X${lathe().diameter === false ? '' : '⌀'}${fmt(tip.x * (lathe().diameter === false ? 1 : 2), 2)} Z${fmt(tip.z, 2)}`

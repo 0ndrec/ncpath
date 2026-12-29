@@ -16,6 +16,7 @@ use crate::rapid::{Joints, dogleg};
 use crate::settings::{Rapid, Settings};
 use crate::states::ModalStates;
 use crate::subprogram::{NotExpanded, Role, expand};
+use crate::surface::SurfaceLaw;
 use crate::words::Words;
 use nclex::lex::TokenKind;
 use nclex::modal::{self, Distance, FeedMode, Motion, Plane, SpeedMode};
@@ -90,6 +91,20 @@ pub enum CutterComp {
     Right,
 }
 
+/// Constant surface speed: the spindle turns at `speed` by the
+/// circumference at the tool, and at no more than `limit`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SurfaceSpeed {
+    /// `S` as programmed: metres per minute, or feet per minute in an inch
+    /// program (`gcode.turning.surface_speed`); `null` when unknown.
+    pub speed: Option<f64>,
+    /// The most revolutions per minute: the program's limit (`G50 S3000`) or
+    /// the machine's (`machine.max_spindle_speed`), the lower. `null` when
+    /// neither is given or the program's is unknown: then the revolutions, a
+    /// feed per revolution and the time are unknown.
+    pub limit: Option<f64>,
+}
+
 /// Machine modal state in the block: what a simulator needs besides the
 /// geometry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -109,10 +124,15 @@ pub struct Modal {
     pub tool: Option<i64>,
     /// Length offset (H).
     pub length_offset: Option<i64>,
-    /// Spindle speed (S), in revolutions per minute. `None` when unknown, and
-    /// under constant surface speed (G96), where S is a surface speed and the
-    /// revolutions change with the tool position.
+    /// Spindle speed in revolutions per minute: `S`, or under constant surface
+    /// speed (`G96`) on a lathe what it makes at the block's diameter.
+    /// `null` when unknown, and where it changes along the block (`speeds`);
+    /// in a rapid under `G96` too, as controls differ in when they change it
+    /// there; and under `G96` on a milling machine.
     pub speed: Option<f64>,
+    /// Constant surface speed (`G96`) on a lathe; left out without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_speed: Option<SurfaceSpeed>,
     /// `null` after an `M` word whose value is not known, until the program
     /// starts or stops the spindle.
     pub spindle: Option<Spindle>,
@@ -159,6 +179,7 @@ impl Modal {
             tool,
             length_offset: state.length_offset(),
             speed: rpm(state),
+            surface_speed: None,
             spindle: match state.spindle() {
                 modal::Spindle::Clockwise => Some(Spindle::Cw),
                 modal::Spindle::CounterClockwise => Some(Spindle::Ccw),
@@ -215,12 +236,29 @@ pub struct Segment {
     /// The drilling cycle (`G83`) the move is part of; `None` for a block
     /// of its own.
     pub cycle: Option<String>,
+    /// How the revolutions change along the block; `None` when they do not,
+    /// or are unknown.
+    pub surface: Option<Varying>,
+}
+
+/// Revolutions that change along a block, and the feed per revolution if the
+/// feed follows them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Varying {
+    pub law: SurfaceLaw,
+    pub per_rev: Option<f64>,
 }
 
 impl Segment {
     /// Tool tip points.
     pub fn tips(&self) -> impl Iterator<Item = V3> + '_ {
         self.poses.iter().map(|p| p.tip)
+    }
+
+    /// The length of the tip's path.
+    fn length(&self) -> f64 {
+        let steps = self.poses.windows(2);
+        steps.map(|w| dist(w[0].tip, w[1].tip)).sum()
     }
 }
 
@@ -557,11 +595,28 @@ struct Tracker {
     feed_unsure: bool,
     /// `S` was last given while what it is was not known (`G96`, `G97`).
     speed_unsure: bool,
+    /// The program's limit of the revolutions under `G96`.
+    limit: ProgramLimit,
+    /// The units the surface speed was last given in.
+    surface_units: Option<Units>,
+    /// The last `G96` names an axis for the diameter that is not X, or not
+    /// known.
+    surface_axis_other: bool,
     /// The tool axis vector was last given by a word not read.
     vector_lost: bool,
     /// An `M` word not read may have changed the spindle, the coolant.
     spindle_unknown: bool,
     coolant_unknown: bool,
+}
+
+/// The limit of the revolutions a program gives (`G50 S3000`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ProgramLimit {
+    /// None so far.
+    NotGiven,
+    Is(f64),
+    /// Given by a value not known, or perhaps given.
+    NotKnown,
 }
 
 /// A level of a drilling cycle (`R`, `Z`) as given.
@@ -938,6 +993,8 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         mode_codes,
         spindle_codes: effects(|e| matches!(e, modal::Effect::Spindle(_))),
         coolant_codes: effects(|e| matches!(e, modal::Effect::Coolant(_))),
+        limit_codes: effects(|e| matches!(e, modal::Effect::SpeedLimit)),
+        surface_codes: effects(|e| matches!(e, modal::Effect::SpeedMode(SpeedMode::Surface))),
         new_system: None,
         feed_letter: program.dialect().address(nclex::dialect::WordRole::Feed),
         speed_letter: program.dialect().address(nclex::dialect::WordRole::Speed),
@@ -965,6 +1022,9 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             maybe: Vec::new(),
             feed_unsure: false,
             speed_unsure: false,
+            limit: ProgramLimit::NotGiven,
+            surface_units: None,
+            surface_axis_other: false,
             vector_lost: false,
             spindle_unknown: false,
             coolant_unknown: false,
@@ -1125,6 +1185,10 @@ struct Builder<'a> {
     /// The codes that start or stop the spindle, and the coolant.
     spindle_codes: Vec<Code>,
     coolant_codes: Vec<Code>,
+    /// The codes with the limit of the revolutions, and those of constant
+    /// surface speed.
+    limit_codes: Vec<Code>,
+    surface_codes: Vec<Code>,
     /// The code and axes of a preset of this block that began a system of
     /// its own.
     new_system: Option<(String, Vec<char>)>,
@@ -1339,13 +1403,15 @@ impl Builder<'_> {
                 }
                 ModeGroup::Transforms => {
                     self.t.maybe = (0..self.g.transforms.len()).map(Active::Rule).collect();
-                    if !self.g.tilted_plane.set.is_empty() {
+                    if !self.lathe && !self.g.tilted_plane.set.is_empty() {
                         self.t.maybe.push(Active::TiltedOther);
                     }
                     if !self.t.maybe.is_empty() {
                         self.t.unknown.insert(mode);
                     }
                 }
+                // A lathe has no TCP, so no such word turns it on.
+                ModeGroup::Tcp if self.lathe => {}
                 _ if self.mode_codes.iter().any(|(m, _)| *m == mode) => {
                     self.t.unknown.insert(mode);
                     if mode == ModeGroup::Tcp {
@@ -1589,6 +1655,128 @@ impl Builder<'_> {
         Ok(m)
     }
 
+    /// Reads what sets the revolutions: `S` as a speed or as a limit, and the
+    /// axis of the surface speed.
+    fn spindle_speed(&mut self, state: &State, w: &Words, units: Units) {
+        let Some(s) = self.speed_letter else {
+            return;
+        };
+        if w.any(&self.limit_codes).is_some() {
+            // `S` is the limit, not the speed.
+            if w.may_have(s) {
+                self.t.limit = ProgramLimit::NotKnown;
+            } else if let Some(v) = w.get(s) {
+                self.t.limit = ProgramLimit::Is(v);
+            }
+        } else {
+            if w.get(s).is_some() {
+                self.t.speed_unsure = !self.t.knows(ModeGroup::SpeedMode);
+                if state.speed_mode() == SpeedMode::Surface {
+                    self.t.surface_units = self.t.knows(ModeGroup::Units).then_some(units);
+                }
+            }
+            if w.unread().contains(&'G') && (w.get(s).is_some() || w.may_have(s)) {
+                // The code not read may be the limit's.
+                self.t.limit = ProgramLimit::NotKnown;
+            }
+        }
+        if w.any(&self.surface_codes).is_some() {
+            let rule = &self.g.turning.surface_speed;
+            self.t.surface_axis_other = rule.axis_word.is_some_and(|a| {
+                w.may_have(a) || w.get(a).is_some_and(|v| !rule.axis_values.contains(&v))
+            });
+        }
+    }
+
+    /// Constant surface speed on a lathe, if it is on: what the output says
+    /// of it, and the law of the revolutions where it is known.
+    fn surface_speed(
+        &self,
+        state: &State,
+        units: Units,
+    ) -> Option<(SurfaceSpeed, Option<SurfaceLaw>)> {
+        if !self.lathe
+            || state.speed_mode() != SpeedMode::Surface
+            || !self.t.knows(ModeGroup::SpeedMode)
+        {
+            return None;
+        }
+        // Given in other units: not converted.
+        let speed = (!self.t.speed_unsure && self.t.surface_units == Some(units))
+            .then(|| state.speed())
+            .flatten()
+            .map(|s| s.to_f64());
+        let machine = self
+            .settings
+            .machine
+            .lathe()
+            .and_then(|l| l.max_spindle_speed);
+        let limit = match self.t.limit {
+            ProgramLimit::NotGiven => machine,
+            // What `G50 S0` does is not assumed.
+            ProgramLimit::Is(v) if v > 0.0 => Some(machine.map_or(v, |m| m.min(v))),
+            ProgramLimit::Is(_) | ProgramLimit::NotKnown => None,
+        };
+        let rule = &self.g.turning.surface_speed;
+        let per_unit = match units {
+            Units::Mm => rule.mm,
+            Units::Inch => rule.inch,
+        };
+        // Whether the control takes the diameter with a local shift (`G52`)
+        // or without it is not assumed.
+        let zero = self.t.preset[0].filter(|_| self.t.local[0] == Some(0.0));
+        let law = match (speed, limit, zero) {
+            (Some(s), Some(limit), Some(zero)) if s > 0.0 && !self.t.surface_axis_other => {
+                Some(SurfaceLaw {
+                    reach: s * per_unit / (2.0 * std::f64::consts::PI),
+                    limit,
+                    zero,
+                })
+            }
+            _ => None,
+        };
+        Some((SurfaceSpeed { speed, limit }, law))
+    }
+
+    /// The revolutions and the feed of a cutting block under constant surface
+    /// speed, put into the segment; nothing without it.
+    fn turn_at_surface_speed(&self, s: &mut Segment, state: &State, units: Units) {
+        let Some((said, law)) = self.surface_speed(state, units) else {
+            return;
+        };
+        s.modal.surface_speed = Some(said);
+        s.modal.speed = None;
+        let per_rev = self.feed_per_revolution(state, units);
+        if s.kind == Kind::Rapid {
+            return;
+        }
+        let speeds: Option<Vec<f64>> =
+            law.and_then(|l| s.poses.iter().map(|p| l.rpm(p.tip[0])).collect());
+        let Some((law, speeds)) = law.zip(speeds) else {
+            return;
+        };
+        let (lo, hi) = speeds.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &n| {
+            (lo.min(n), hi.max(n))
+        });
+        if hi - lo <= 1e-9 * hi {
+            s.modal.speed = Some(hi);
+            if let Some(f) = per_rev {
+                s.feed = Some(f * hi);
+            }
+            return;
+        }
+        s.surface = Some(Varying { law, per_rev });
+        if let Some(f) = per_rev {
+            s.feed = if f > 0.0 {
+                let steps = s.poses.windows(2);
+                let minutes: Option<f64> = steps.map(|w| law.minutes(w[0].tip, w[1].tip, f)).sum();
+                minutes.map(|t| s.length() / t)
+            } else {
+                Some(0.0)
+            };
+        }
+    }
+
     fn block(
         &mut self,
         line: &Line<'_>,
@@ -1604,9 +1792,7 @@ impl Builder<'_> {
             self.t.feed_units = Some(units);
             self.t.feed_unsure = !self.t.knows(ModeGroup::Units);
         }
-        if self.speed_letter.is_some_and(|s| w.get(s).is_some()) {
-            self.t.speed_unsure = !self.t.knows(ModeGroup::SpeedMode);
-        }
+        self.spindle_speed(state, w, units);
         if !self.lathe {
             self.cycle_data(state, w);
         }
@@ -1983,7 +2169,7 @@ impl Builder<'_> {
         if !moved {
             return Outcome::Nothing;
         }
-        Outcome::Segment(Box::new(Segment {
+        let mut segment = Box::new(Segment {
             line: line.index(),
             kind,
             mode,
@@ -1996,7 +2182,10 @@ impl Builder<'_> {
             poses,
             calls: Vec::new(),
             cycle: None,
-        }))
+            surface: None,
+        });
+        self.turn_at_surface_speed(&mut segment, state, units);
+        Outcome::Segment(segment)
     }
 
     /// Keeps the return level and where a drilling cycle began: modal, read
@@ -2264,6 +2453,7 @@ impl Builder<'_> {
                 poses,
                 calls: Vec::new(),
                 cycle: Some(code.clone()),
+                surface: None,
             });
         }
         if let Some(last) = segments.last().and_then(|s| s.poses.last()) {
@@ -2321,23 +2511,37 @@ impl Builder<'_> {
         }
     }
 
+    /// The feed word where it and its mode are known.
+    fn feed_word(&self, state: &State, units: Units) -> Option<f64> {
+        // Given in other units: not converted.
+        if self.t.feed_unsure
+            || self.t.feed_units.is_some_and(|f| f != units)
+            || !self.t.knows(ModeGroup::FeedMode)
+        {
+            return None;
+        }
+        state.feed().map(|f| f.to_f64())
+    }
+
+    /// The feed word as a feed per revolution; `None` in another mode and
+    /// when unknown.
+    fn feed_per_revolution(&self, state: &State, units: Units) -> Option<f64> {
+        self.feed_word(state, units)
+            .filter(|_| state.feed_mode() == FeedMode::PerRevolution)
+    }
+
     /// The feed of a move in units per minute; `None` for a rapid and when
-    /// unknown.
+    /// unknown, as it is per revolution under constant surface speed (see
+    /// `turn_at_surface_speed`).
     fn feed(&self, state: &State, units: Units, rapid: bool) -> Option<f64> {
         if rapid {
             return None;
         }
-        // Given in other units: not converted.
-        if self.t.feed_unsure || self.t.feed_units.is_some_and(|f| f != units) {
-            return None;
-        }
-        if !self.t.knows(ModeGroup::FeedMode) {
-            return None;
-        }
+        let feed = self.feed_word(state, units)?;
         let rpm = |state| rpm(state).filter(|_| !self.t.speed_unsure);
         match state.feed_mode() {
-            FeedMode::PerMinute => state.feed().map(|f| f.to_f64()),
-            FeedMode::PerRevolution => state.feed().zip(rpm(state)).map(|(f, s)| f.to_f64() * s),
+            FeedMode::PerMinute => Some(feed),
+            FeedMode::PerRevolution => rpm(state).map(|s| feed * s),
             // Inverse time or another mode this build does not know.
             _ => None,
         }
@@ -2548,7 +2752,14 @@ impl Builder<'_> {
             }
             return true;
         }
-        if let Some(code) = w.any(preset_codes) {
+        // `G50` alone on a lathe is neither a preset nor a limit: it is left to
+        // the transforms, where it cancels the scaling.
+        let alone = self.lathe
+            && named.iter().all(Option::is_none)
+            && self
+                .speed_letter
+                .is_none_or(|s| w.get(s).is_none() && !w.may_have(s));
+        if let Some(code) = w.any(preset_codes).filter(|_| !alone) {
             // The tool, where it is, gets the position given, and the local
             // shift of the axis is cancelled; the axes not named keep theirs.
             // Without axis words (G92 S, a speed limit) nothing is shifted.
@@ -3574,10 +3785,196 @@ mod tests {
             [(1, foreign('C')), (2, foreign('C')), (3, foreign('Y'))]
         );
         assert_eq!(xz(&tp), [(0, [10.0, 2.0]), (4, [15.0, 2.0])]);
-        // Constant surface speed: the revolutions, and so the feed, unknown.
+        // Constant surface speed without a limit: nothing says where the
+        // revolutions stop near the centre.
         let tp = lathe("G0X20.Z2.\nG96S150M3\nG1Z0F0.1\nM30\n");
         assert_eq!(tp.segments[1].feed, None);
         assert_eq!(tp.segments[1].modal.speed, None);
+        assert_eq!(
+            tp.segments[1].modal.surface_speed,
+            Some(SurfaceSpeed {
+                speed: Some(150.0),
+                limit: None
+            })
+        );
+    }
+
+    /// The revolutions of the last block of a lathe program: one value, one
+    /// at each end, or unknown.
+    fn ends_rpm(tp: &Toolpath) -> Vec<f64> {
+        let s = tp.segments.last().unwrap();
+        match s.surface {
+            Some(v) => [s.poses[0], s.poses[s.poses.len() - 1]]
+                .iter()
+                .map(|p| v.law.rpm(p.tip[0]).unwrap().round())
+                .collect(),
+            None => s.modal.speed.into_iter().map(f64::round).collect(),
+        }
+    }
+
+    #[test]
+    fn the_surface_speed_needs_every_value_it_is_worked_out_from() {
+        // At D100: 100000 / (pi 100) = 318 rpm; at D50, 637.
+        const KNOWN: &str = "G50S2000\nG96S100M3\nG0X100.Z0\n";
+        let last = |src: &str| {
+            let tp = lathe(&format!("{src}G1Z-5.F0.1\nM30\n"));
+            let line = tp.segments.last().map(|s| s.line);
+            assert_eq!(line, Some(src.lines().count()), "{src}");
+            ends_rpm(&tp)
+        };
+        assert_eq!(last(KNOWN), [318.0]);
+        let tp = lathe(&format!("{KNOWN}G1X50.F0.1\nM30\n"));
+        assert_eq!(ends_rpm(&tp), [318.0, 637.0]);
+        for (block, rpm) in [
+            // Where the control has its X0.
+            ("G50X200.", Some(159.0)),
+            // With G52 the diameter it takes is not assumed.
+            ("G52X10.", None),
+            ("G52X10.\nG52X0", Some(318.0)),
+            // Not S, but the limit.
+            ("G50S300", Some(300.0)),
+            ("G50S#500", None),
+            ("G50S0", None),
+            ("G#500S200", None),
+            ("S#500", None),
+            ("S200", Some(637.0)),
+            // The mode again without S.
+            ("G97S500\nG96", None),
+            ("G96S100P1", Some(318.0)),
+            ("G96S100P2", None),
+            ("G96S100P#500", None),
+            ("G96S100P2\nG96S100", Some(318.0)),
+            // Of the limit under G97 nothing.
+            ("G50S300\nG97S500", Some(500.0)),
+            // The limit stays from one G96 to the next.
+            ("G97S500\nG96S1000", Some(2000.0)),
+        ] {
+            // After a word not read the modes are given again.
+            let again = if block.starts_with("G#") {
+                "\nG0G18G21G99G97S500\nG69\nG50\nG50.1X0\nG13.1\nG67\nG96S100\nG54\nG0X100.Z0"
+            } else {
+                ""
+            };
+            let got = last(&format!("{KNOWN}{block}{again}\n"));
+            assert_eq!(got, rpm.into_iter().collect::<Vec<_>>(), "{block}");
+        }
+        // `S` given in the other units, and `S` that may have been one of
+        // `G97`: `G96` again, a mode already on for all that is read, does
+        // not make it a surface speed.
+        let first = "G50S2000\nG20G96S100M3\nG21\nG0X100.Z0\n";
+        assert!(last(first).is_empty());
+        assert_eq!(last(&format!("{first}G96S100\n")), [318.0]);
+        let again = "G0G18G21G99G54\nG69\nG50\nG50.1X0\nG13.1\nG67\nG50S2000\nG0X100.Z0\n";
+        let unsure = format!("{KNOWN}G#500\nG21S200\nG96\n{again}");
+        assert!(last(&unsure).is_empty());
+        assert_eq!(last(&format!("{unsure}S200\n")), [637.0]);
+        // Turning on the far side of the centre is not assumed; facing a
+        // little past it is at the limit all the same.
+        let far = lathe("G50S2000\nG96S100M3\nG0X-100.Z0\nG1Z-5.F0.1\nM30\n");
+        assert!(ends_rpm(&far).is_empty());
+        let past = lathe(&format!("{KNOWN}G1X-1.6F0.1\nM30\n"));
+        assert_eq!(ends_rpm(&past), [318.0, 2000.0]);
+    }
+
+    #[test]
+    fn the_surface_speed_is_read_by_the_settings() {
+        const SRC: &str = "G96S100M3\nG0X100.Z0\nG1Z-5.F0.1\nM30\n";
+        let with = |src: &str, limit: Option<f64>, f: &dyn Fn(&mut Settings)| {
+            ends_rpm(&lathe_with(src, |s| {
+                s.machine = Machine::Lathe(crate::kinematics::Lathe {
+                    max_spindle_speed: limit,
+                    ..Default::default()
+                });
+                f(s);
+            }))
+        };
+        // The machine's limit alone, and the lower of the two.
+        assert_eq!(with(SRC, Some(2000.0), &|_| {}), [318.0]);
+        assert_eq!(with(SRC, Some(200.0), &|_| {}), [200.0]);
+        let both = format!("G50S250\n{SRC}");
+        assert_eq!(with(&both, Some(2000.0), &|_| {}), [250.0]);
+        assert_eq!(with(&both, Some(200.0), &|_| {}), [200.0]);
+        // The program's not known: neither is assumed.
+        assert!(with(&format!("G50S#1\n{SRC}"), Some(200.0), &|_| {}).is_empty());
+        // Feet per minute in an inch program: 12 * 300 / (pi 4) = 286.
+        let inch = "G20G96S300M3\nG0X4.Z0\nG1Z-.5F.01\nM30\n";
+        assert_eq!(with(inch, Some(2000.0), &|_| {}), [286.0]);
+        // Another control's units, axis word and axis.
+        let other = |s: &mut Settings| {
+            s.gcode.turning.surface_speed = crate::gcode::SurfaceSpeedRule {
+                mm: 2000.0,
+                inch: 1.0,
+                axis_word: Some('E'),
+                axis_values: vec![7.0],
+            };
+        };
+        let axis = |w: &str| SRC.replace("M3", &format!("{w}M3"));
+        assert_eq!(with(&axis("E7"), Some(2000.0), &other), [637.0]);
+        assert!(with(&axis("E1"), Some(2000.0), &other).is_empty());
+        assert_eq!(with(&axis("P2"), Some(2000.0), &other), [637.0]);
+        assert_eq!(
+            with(&inch.replace("S300", "S3600"), Some(2000.0), &other),
+            [286.0]
+        );
+        // X as a radius: D200.
+        let radius = lathe_with(SRC, |s| {
+            s.machine = Machine::Lathe(crate::kinematics::Lathe {
+                max_spindle_speed: Some(2000.0),
+                diameter: false,
+                ..Default::default()
+            });
+        });
+        assert_eq!(ends_rpm(&radius), [159.0]);
+        let mut s = Settings::default();
+        s.gcode.turning.surface_speed.mm = 0.0;
+        assert!(s.validate().unwrap_err().contains("surface_speed.mm"));
+    }
+
+    #[test]
+    fn an_arc_under_surface_speed_takes_the_integral_along_it() {
+        // G3 R5 from r20 to r25, r = 20 + 5 sin t: the integral of
+        // 2 pi r ds / (V f) is 2 pi 5 (20 pi/2 + 5) / (V f).
+        let src = "G50S5000\nG96S100M3\nG0X40.Z0\nG3X50.Z-5.R5.F0.2\nM30\n";
+        let tp = lathe_with(src, |s| s.tol = 1e-5);
+        let a = crate::analysis::analyze(&tp, &Settings::default());
+        let pi = std::f64::consts::PI;
+        let want = 2.0 * pi * 5.0 * (10.0 * pi + 5.0) / (100_000.0 * 0.2);
+        let time = a.stats[1].time.unwrap();
+        assert!((time - want).abs() < 1e-5 * want, "{time} {want}");
+        assert_eq!(a.untimed, 0);
+        // The highest speed is at the start, the smallest radius: 0.2 mm at
+        // 100000 / (pi 40) rpm, almost all of it along Z or X.
+        let top = 0.2 * 100_000.0 / (pi * 40.0);
+        let peak = a.stats[1].linear_speed[0].max(a.stats[1].linear_speed[2]);
+        assert!(peak <= top && peak > 0.98 * top, "{peak} {top}");
+        let tp = lathe(&src.replace("G50S5000", ""));
+        assert_eq!(
+            crate::analysis::analyze(&tp, &Settings::default()).untimed,
+            1
+        );
+    }
+
+    #[test]
+    fn a_limit_does_not_make_a_speed_known() {
+        // After `G#1`, `G97` gives the mode again but not the speed.
+        let again = "G0G18G21G99G97G54\nG69\nG50\nG50.1X0\nG13.1\nG67\n";
+        let src = format!(
+            "G0X100.Z0S500M3\nG#1\n{again}G50S3000\nG0X100.Z0\nG1Z-5.F0.1\nG1Z-6.S400\nM30\n"
+        );
+        let tp = lathe(&src);
+        let speeds: Vec<_> = tp
+            .segments
+            .iter()
+            .map(|s| (s.line, s.modal.speed, s.feed))
+            .collect();
+        assert_eq!(
+            speeds,
+            [
+                (0, Some(500.0), None),
+                (10, None, None),
+                (11, Some(400.0), Some(40.0))
+            ]
+        );
     }
 
     // Drilling cycles, with output worked out by hand from FANUC's

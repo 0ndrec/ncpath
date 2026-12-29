@@ -22,6 +22,12 @@ pub struct Lathe {
     pub tool_direction: V3,
     /// X (radius) and Z travel; `null` means not checked.
     pub travel: Option<[(f64, f64); 2]>,
+    /// The most revolutions per minute the spindle turns at under constant
+    /// surface speed (`G96`), whatever the program allows; `null`: not
+    /// given, and only the program's own limit (`G50 S3000`) counts. With
+    /// neither, the revolutions under `G96` are unknown: near the centre
+    /// nothing says where they stop.
+    pub max_spindle_speed: Option<f64>,
     /// How many of the lowest digits of a `T` word are the offset number
     /// (FANUC parameter 5002#0: 2, or 1), as `T0303` is tool 3 with offset
     /// 3. `null`: the dialect's, and 2 if it has none; 0: the whole word is
@@ -61,6 +67,7 @@ impl Default for Lathe {
             diameter: true,
             tool_direction: [1.0, 0.0, 0.0],
             travel: None,
+            max_spindle_speed: None,
             tool_offset_digits: None,
             tools: Vec::new(),
         }
@@ -106,6 +113,13 @@ impl Kinematics for Lathe {
         let d = self.tool_direction;
         if !d.iter().all(|v| v.is_finite()) || dot(d, d) < 1e-12 {
             return Err("tool_direction: must be a non-zero vector".into());
+        }
+        if let Some(n) = self.max_spindle_speed
+            && !(n.is_finite() && n > 0.0)
+        {
+            return Err(format!(
+                "max_spindle_speed: expected a finite number greater than zero, got {n}"
+            ));
         }
         if let Some(n @ 4..) = self.tool_offset_digits {
             return Err(format!("tool_offset_digits: {n}, must be 0 to 3"));
@@ -156,6 +170,11 @@ mod tests {
             ..Lathe::default()
         };
         assert!(bad.validate().unwrap_err().contains("travel Z"));
+        let bad = Lathe {
+            max_spindle_speed: Some(0.0),
+            ..Lathe::default()
+        };
+        assert!(bad.validate().unwrap_err().contains("max_spindle_speed"));
         let tool = |offset, tip| LatheTool {
             offset,
             tip,

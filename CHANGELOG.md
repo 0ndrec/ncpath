@@ -19,9 +19,21 @@ Output format version 5: consumers that match exhaustively must be updated.
 - `StatementNotRead`, a new reason in `skipped`: a block with words in a macro
   statement (`IF [#1 EQ 1] THEN G0 X5.`, `#1=5 G0 X5.`), or a syntax in it that
   ncpath does not read.
+- Lathe under constant surface speed (`G96`): the revolutions are worked out
+  from the diameter, up to the lower of the program's limit (`G50 S`) and the
+  new setting `machine.max_spindle_speed`, so `modal.speed`, a `feed` per
+  revolution and `time` are known. Where they change along a block, `speeds`
+  and `feeds`, new in a segment, give them at each pose, `feed` is the mean and
+  `time` the integral. Without a limit they stay `null`. See
+  docs/settings.md, *Constant surface speed*.
+- `modal.surface_speed`: `S` and the limit of the revolutions under `G96` on a
+  lathe.
+- `summary.untimed`: how many cutting blocks `cutting_time` leaves out because
+  their feed is unknown.
+- `gcode.turning.surface_speed`: the units of `S` and the axis word of `G96`.
 - Demo: *Summary* says from which line on the order of the lines is not
-  followed.
-
+  followed, and how many blocks the cutting time leaves out; the state line
+  shows the revolutions of a lathe.
 - Demo: the state of the calculation under **Run**: what the page is doing, for
   how long, how much is done where that is known, and **Stop**.
 
@@ -36,6 +48,9 @@ Output format version 5: consumers that match exhaustively must be updated.
   dropped without a report, and the blocks after them were drawn as if the
   axes, modes and feed had not changed. Now what they may change is unknown,
   unless the condition is known to be false.
+- On a lathe no block was built after a `G` word that is not read, whatever
+  codes followed: ncpath waited for TCP to be cancelled, which a lathe does not
+  have, and did not take `G50` alone as the end of scaling.
 - After two assignments in one block (`#1=1 #2=2`) `#2` kept its old value.
 - A block with an assignment and, after a comment, a word with that variable
   read the value before the assignment; it is `ValueNotRead` now.

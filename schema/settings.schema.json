@@ -294,6 +294,15 @@
           "preset": [
             "G50"
           ],
+          "surface_speed": {
+            "axis_values": [
+              0.0,
+              1.0
+            ],
+            "axis_word": "P",
+            "inch": 12.0,
+            "mm": 1000.0
+          },
           "threading": [
             "G32",
             "G34"
@@ -1146,6 +1155,15 @@
             "preset": [
               "G50"
             ],
+            "surface_speed": {
+              "axis_values": [
+                0.0,
+                1.0
+              ],
+              "axis_word": "P",
+              "inch": 12.0,
+              "mm": 1000.0
+            },
             "threading": [
               "G32",
               "G34"
@@ -1440,6 +1458,15 @@
               "description": "X words (and their incremental address, `U`) give the diameter, as\nusual on a lathe (FANUC: diameter programming). Arc centres (`I`)\nand radii (`R`) are radii either way. False: X gives the radius.",
               "type": "boolean",
               "default": true
+            },
+            "max_spindle_speed": {
+              "description": "The most revolutions per minute the spindle turns at under constant\nsurface speed (`G96`), whatever the program allows; `null`: not\ngiven, and only the program's own limit (`G50 S3000`) counts. With\nneither, the revolutions under `G96` are unknown: near the centre\nnothing says where they stop.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
             },
             "tool_direction": {
               "description": "Unit vector from the tool tip towards the tool holder, in part\ncoordinates: what the output gives as the tool axis.",
@@ -1955,6 +1982,47 @@
       },
       "additionalProperties": false
     },
+    "SurfaceSpeedRule": {
+      "description": "How a lathe's control reads the surface speed `S` of `G96`. The codes that\nturn it on and off, and the one that gives the limit (`G50 S3000`), are\nthose of the dialect with the effects `speed-surface`, `speed-rpm` and\n`speed-limit`.",
+      "type": "object",
+      "properties": {
+        "axis_values": {
+          "description": "The values of `axis_word` that mean X. With another value the\nrevolutions are unknown.",
+          "type": "array",
+          "default": [
+            0.0,
+            1.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "axis_word": {
+          "description": "The word that says which axis gives the diameter (`G96 S200 P1`);\n`null`: there is none, and it is X.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "P",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "inch": {
+          "description": "The same in an inch program: 12 for feet per minute.",
+          "type": "number",
+          "format": "double",
+          "default": 12.0
+        },
+        "mm": {
+          "description": "Path units per minute in one unit of `S` in a millimetre program:\n1000 for metres per minute.",
+          "type": "number",
+          "format": "double",
+          "default": 1000.0
+        }
+      },
+      "additionalProperties": false
+    },
     "TcpCodes": {
       "description": "Tool centre point control (TCP).",
       "type": "object",
@@ -2202,6 +2270,19 @@
           ],
           "items": {
             "$ref": "#/$defs/Code"
+          }
+        },
+        "surface_speed": {
+          "description": "Constant surface speed (`G96`).",
+          "$ref": "#/$defs/SurfaceSpeedRule",
+          "default": {
+            "axis_values": [
+              0.0,
+              1.0
+            ],
+            "axis_word": "P",
+            "inch": 12.0,
+            "mm": 1000.0
           }
         },
         "threading": {

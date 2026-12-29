@@ -1,0 +1,208 @@
+{
+  "about": "A two-axis lathe under constant surface speed (G96 S100, metres per minute) with a limit of 2000 rpm (G50 S2000): the revolutions are 100000/(pi D), at most 2000, and the feed F0.2 per revolution follows them. Every number is worked out by hand.",
+  "settings": "lathe.settings.json",
+  "chord_tol": 0.0001,
+  "segments": [
+    {
+      "line": 7,
+      "kind": "Linear",
+      "end": [
+        50,
+        0,
+        -30
+      ],
+      "length": 30,
+      "feed": 63.66197723675814,
+      "speed": 318.3098861837907,
+      "surface_speed": {
+        "speed": 100,
+        "limit": 2000
+      },
+      "why": "D100: 100000/(pi 100) = 318.309886 rpm, times 0.2"
+    },
+    {
+      "line": 8,
+      "kind": "Linear",
+      "end": [
+        25,
+        0,
+        -30
+      ],
+      "length": 25,
+      "feed": 84.88263631567752,
+      "speeds": [
+        318.3098861837907,
+        636.6197723675814
+      ],
+      "feeds": [
+        63.66197723675814,
+        127.32395447351628
+      ],
+      "surface_speed": {
+        "speed": 100,
+        "limit": 2000
+      },
+      "why": "the time is the integral of 2 pi r dr/(V f): pi (50^2 - 25^2)/(100000*0.2) = 0.294524311 min; the feed is the mean, 25/time"
+    },
+    {
+      "line": 9,
+      "kind": "Rapid",
+      "end": [
+        50,
+        0,
+        -30
+      ],
+      "length": 25,
+      "surface_speed": {
+        "speed": 100,
+        "limit": 2000
+      },
+      "why": "the revolutions of a rapid are not stated"
+    },
+    {
+      "line": 10,
+      "kind": "Rapid",
+      "end": [
+        50,
+        0,
+        0
+      ],
+      "length": 30,
+      "surface_speed": {
+        "speed": 100,
+        "limit": 2000
+      }
+    },
+    {
+      "line": 11,
+      "kind": "Linear",
+      "end": [
+        0,
+        0,
+        0
+      ],
+      "length": 50,
+      "feed": 124.17847690771809,
+      "speeds": [
+        318.3098861837907,
+        2000
+      ],
+      "feeds": [
+        63.66197723675814,
+        400
+      ],
+      "surface_speed": {
+        "speed": 100,
+        "limit": 2000
+      },
+      "why": "2000 rpm are reached at c = 100000/(2 pi 2000) = 7.957747 mm: pi (50^2 - c^2)/(100000*0.2) to there, c/(0.2*2000) from there"
+    },
+    {
+      "line": 12,
+      "kind": "Rapid",
+      "end": [
+        0,
+        0,
+        2
+      ],
+      "length": 2,
+      "surface_speed": {
+        "speed": 100,
+        "limit": 2000
+      }
+    },
+    {
+      "line": 13,
+      "kind": "Rapid",
+      "end": [
+        5,
+        0,
+        2
+      ],
+      "length": 5,
+      "surface_speed": {
+        "speed": 100,
+        "limit": 2000
+      }
+    },
+    {
+      "line": 14,
+      "kind": "Linear",
+      "end": [
+        5,
+        0,
+        -3
+      ],
+      "length": 5,
+      "feed": 400,
+      "speed": 2000,
+      "surface_speed": {
+        "speed": 100,
+        "limit": 2000
+      },
+      "why": "a radius of 5 is inside 7.957747: the limit holds"
+    },
+    {
+      "line": 15,
+      "kind": "Linear",
+      "end": [
+        50,
+        0,
+        -3
+      ],
+      "length": 45,
+      "feed": 100,
+      "speeds": [
+        2000,
+        318.3098861837907
+      ],
+      "surface_speed": {
+        "speed": 100,
+        "limit": 2000
+      },
+      "why": "G98: the feed is per minute, the revolutions still change"
+    },
+    {
+      "line": 17,
+      "kind": "Linear",
+      "end": [
+        55,
+        0,
+        -3
+      ],
+      "length": 5,
+      "feed": 100,
+      "speed": 500,
+      "why": "G97"
+    }
+  ],
+  "skipped": [
+    {
+      "line": 6,
+      "reason": "UnknownPosition",
+      "why": "the first move"
+    }
+  ],
+  "summary": {
+    "cutting_length": 160,
+    "rapid_length": 62,
+    "cutting_time": 1.6809094749544797,
+    "bounds": {
+      "min": [
+        0,
+        0,
+        -30
+      ],
+      "max": [
+        55,
+        0,
+        2
+      ]
+    },
+    "program_end": {
+      "line": 18,
+      "code": "M30",
+      "blocks_after": 0
+    }
+  }
+}

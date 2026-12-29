@@ -1295,6 +1295,15 @@
             "preset": [
               "G50"
             ],
+            "surface_speed": {
+              "axis_values": [
+                0.0,
+                1.0
+              ],
+              "axis_word": "P",
+              "inch": 12.0,
+              "mm": 1000.0
+            },
             "threading": [
               "G32",
               "G34"
@@ -1610,6 +1619,15 @@
               "type": "boolean",
               "default": true
             },
+            "max_spindle_speed": {
+              "description": "The most revolutions per minute the spindle turns at under constant\nsurface speed (`G96`), whatever the program allows; `null`: not\ngiven, and only the program's own limit (`G50 S3000`) counts. With\nneither, the revolutions under `G96` are unknown: near the centre\nnothing says where they stop.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double",
+              "default": null
+            },
             "tool_direction": {
               "description": "Unit vector from the tool tip towards the tool holder, in part\ncoordinates: what the output gives as the tool axis.",
               "type": "array",
@@ -1744,7 +1762,7 @@
           "minItems": 5
         },
         "speed": {
-          "description": "Spindle speed (S), in revolutions per minute. `None` when unknown, and\nunder constant surface speed (G96), where S is a surface speed and the\nrevolutions change with the tool position.",
+          "description": "Spindle speed in revolutions per minute: `S`, or under constant surface\nspeed (`G96`) on a lathe what it makes at the block's diameter.\n`null` when unknown, and where it changes along the block (`speeds`);\nin a rapid under `G96` too, as controls differ in when they change it\nthere; and under `G96` on a milling machine.",
           "type": [
             "number",
             "null"
@@ -1756,6 +1774,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Spindle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "surface_speed": {
+          "description": "Constant surface speed (`G96`) on a lathe; left out without it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SurfaceSpeed"
             },
             {
               "type": "null"
@@ -2278,12 +2307,23 @@
           ]
         },
         "feed": {
-          "description": "Units per minute; `null` for G0 and an unknown feed.",
+          "description": "Units per minute; `null` for G0 and an unknown feed. Where the feed\nchanges along the block (`feeds`), the mean: length by time.",
           "type": [
             "number",
             "null"
           ],
           "format": "double"
+        },
+        "feeds": {
+          "description": "The feed at each pose, units per minute, where it changes along the\nblock: feed per revolution with `speeds`. Left out otherwise.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
         },
         "frame": {
           "description": "Tilted plane G68.2/G68.4; `null` outside it.",
@@ -2348,6 +2388,17 @@
           },
           "maxItems": 2,
           "minItems": 2
+        },
+        "speeds": {
+          "description": "The spindle speed at each pose, revolutions per minute, where it\nchanges along the block (a lathe under `G96`, X changing); left out\nwhere it does not or is unknown. Between two poses it follows the\ndiameter: `modal.surface_speed`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
         },
         "time": {
           "description": "Minutes; `null` for G0 and an unknown feed.",
@@ -2674,6 +2725,15 @@
               "preset": [
                 "G50"
               ],
+              "surface_speed": {
+                "axis_values": [
+                  0.0,
+                  1.0
+                ],
+                "axis_word": "P",
+                "inch": 12.0,
+                "mm": 1000.0
+              },
               "threading": [
                 "G32",
                 "G34"
@@ -3623,6 +3683,12 @@
           },
           "maxItems": 2,
           "minItems": 2
+        },
+        "untimed": {
+          "description": "Cutting blocks whose time is unknown (`time` is `null`): not counted\nin `cutting_time`, which is then too short.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
         }
       },
       "required": [
@@ -3633,6 +3699,7 @@
         "cutting_length",
         "rapid_length",
         "cutting_time",
+        "untimed",
         "tilt_used",
         "rotary_travel",
         "max_rotary_speed",
@@ -3640,6 +3707,69 @@
         "diagnostics",
         "subprograms"
       ]
+    },
+    "SurfaceSpeed": {
+      "description": "Constant surface speed: the spindle turns at `speed` by the\ncircumference at the tool, and at no more than `limit`.",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "description": "The most revolutions per minute: the program's limit (`G50 S3000`) or\nthe machine's (`machine.max_spindle_speed`), the lower. `null` when\nneither is given or the program's is unknown: then the revolutions, a\nfeed per revolution and the time are unknown.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "speed": {
+          "description": "`S` as programmed: metres per minute, or feet per minute in an inch\nprogram (`gcode.turning.surface_speed`); `null` when unknown.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      }
+    },
+    "SurfaceSpeedRule": {
+      "description": "How a lathe's control reads the surface speed `S` of `G96`. The codes that\nturn it on and off, and the one that gives the limit (`G50 S3000`), are\nthose of the dialect with the effects `speed-surface`, `speed-rpm` and\n`speed-limit`.",
+      "type": "object",
+      "properties": {
+        "axis_values": {
+          "description": "The values of `axis_word` that mean X. With another value the\nrevolutions are unknown.",
+          "type": "array",
+          "default": [
+            0.0,
+            1.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "axis_word": {
+          "description": "The word that says which axis gives the diameter (`G96 S200 P1`);\n`null`: there is none, and it is X.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": "P",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "inch": {
+          "description": "The same in an inch program: 12 for feet per minute.",
+          "type": "number",
+          "format": "double",
+          "default": 12.0
+        },
+        "mm": {
+          "description": "Path units per minute in one unit of `S` in a millimetre program:\n1000 for metres per minute.",
+          "type": "number",
+          "format": "double",
+          "default": 1000.0
+        }
+      },
+      "additionalProperties": false
     },
     "TcpCodes": {
       "description": "Tool centre point control (TCP).",
@@ -3888,6 +4018,19 @@
           ],
           "items": {
             "$ref": "#/$defs/Code"
+          }
+        },
+        "surface_speed": {
+          "description": "Constant surface speed (`G96`).",
+          "$ref": "#/$defs/SurfaceSpeedRule",
+          "default": {
+            "axis_values": [
+              0.0,
+              1.0
+            ],
+            "axis_word": "P",
+            "inch": 12.0,
+            "mm": 1000.0
           }
         },
         "threading": {

@@ -114,6 +114,9 @@ pub struct Summary {
     pub rapid_length: f64,
     /// Minutes, without acceleration and deceleration, excluding G0.
     pub cutting_time: f64,
+    /// Cutting blocks whose time is unknown (`time` is `null`): not counted
+    /// in `cutting_time`, which is then too short.
+    pub untimed: usize,
     /// Tilt range [min, max], degrees.
     pub tilt_used: [f64; 2],
     /// Total table rotation, degrees.
@@ -200,8 +203,19 @@ pub struct SegmentOut {
     pub cycle: Option<String>,
     pub kind: Kind,
     pub mode: Mode,
-    /// Units per minute; `null` for G0 and an unknown feed.
+    /// Units per minute; `null` for G0 and an unknown feed. Where the feed
+    /// changes along the block (`feeds`), the mean: length by time.
     pub feed: Option<f64>,
+    /// The spindle speed at each pose, revolutions per minute, where it
+    /// changes along the block (a lathe under `G96`, X changing); left out
+    /// where it does not or is unknown. Between two poses it follows the
+    /// diameter: `modal.surface_speed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speeds: Option<Vec<f64>>,
+    /// The feed at each pose, units per minute, where it changes along the
+    /// block: feed per revolution with `speeds`. Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feeds: Option<Vec<f64>>,
     pub modal: Modal,
     /// Tilted plane G68.2/G68.4; `null` outside it.
     pub frame: Option<Frame>,
@@ -283,6 +297,7 @@ impl Parts<'_> {
                 cutting_length: self.r(a.cutting_length),
                 rapid_length: self.r(a.rapid_length),
                 cutting_time: self.r(a.cutting_time),
+                untimed: a.untimed,
                 tilt_used: [self.r(a.tilt_used.0), self.r(a.tilt_used.1)],
                 rotary_travel: self.r(a.rotary_travel),
                 max_rotary_speed: a.max_rotary_speed.map(peak),
@@ -341,6 +356,13 @@ impl Parts<'_> {
                 let flat = |get: fn(&Pose) -> V3| -> Vec<f64> {
                     s.poses.iter().flat_map(get).map(|v| self.r(v)).collect()
                 };
+                let speeds: Option<Vec<f64>> = s
+                    .surface
+                    .and_then(|v| s.poses.iter().map(|p| v.law.rpm(p.tip[0])).collect());
+                let feeds = s.surface.and_then(|v| v.per_rev).zip(speeds.as_ref());
+                let feeds = feeds.map(|(f, n)| n.iter().map(|n| self.r(n * f)).collect());
+                let under_surface = s.modal.surface_speed.is_some();
+                let computed = |v: f64| if under_surface { self.r(v) } else { v };
                 SegmentOut {
                     line: s.line,
                     block: self.block(s.line),
@@ -348,8 +370,11 @@ impl Parts<'_> {
                     cycle: s.cycle.clone(),
                     kind: s.kind,
                     mode: s.mode,
-                    feed: s.feed,
+                    feed: s.feed.map(computed),
+                    speeds: speeds.map(|n| n.into_iter().map(|n| self.r(n)).collect()),
+                    feeds,
                     modal: Modal {
+                        speed: s.modal.speed.map(computed),
                         shift: s.modal.shift.map(|v| v.map(|x| x.map(|x| self.r(x)))),
                         ..s.modal.clone()
                     },

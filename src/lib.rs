@@ -38,6 +38,7 @@ mod rapid;
 pub mod settings;
 mod states;
 mod subprogram;
+mod surface;
 mod words;
 
 use analysis::analyze;

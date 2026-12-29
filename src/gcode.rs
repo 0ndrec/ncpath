@@ -385,6 +385,39 @@ pub struct TurningCodes {
     /// Preset (`G50 X100. Z50.`), as `shifts.preset`: the tool, where it is,
     /// gets the position given. `G50 S2000`, a speed limit, shifts nothing.
     pub preset: Vec<Code>,
+    /// Constant surface speed (`G96`).
+    pub surface_speed: SurfaceSpeedRule,
+}
+
+/// How a lathe's control reads the surface speed `S` of `G96`. The codes that
+/// turn it on and off, and the one that gives the limit (`G50 S3000`), are
+/// those of the dialect with the effects `speed-surface`, `speed-rpm` and
+/// `speed-limit`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurfaceSpeedRule {
+    /// Path units per minute in one unit of `S` in a millimetre program:
+    /// 1000 for metres per minute.
+    pub mm: f64,
+    /// The same in an inch program: 12 for feet per minute.
+    pub inch: f64,
+    /// The word that says which axis gives the diameter (`G96 S200 P1`);
+    /// `null`: there is none, and it is X.
+    pub axis_word: Option<char>,
+    /// The values of `axis_word` that mean X. With another value the
+    /// revolutions are unknown.
+    pub axis_values: Vec<f64>,
+}
+
+impl Default for SurfaceSpeedRule {
+    fn default() -> Self {
+        Self {
+            mm: 1000.0,
+            inch: 12.0,
+            axis_word: Some('P'),
+            axis_values: vec![0.0, 1.0],
+        }
+    }
 }
 
 impl Default for TurningCodes {
@@ -398,6 +431,7 @@ impl Default for TurningCodes {
             contour_end: 'Q',
             threading: codes(&[g(32.0), g(34.0)]),
             preset: codes(&[g(50.0)]),
+            surface_speed: SurfaceSpeedRule::default(),
         }
     }
 }
@@ -1038,6 +1072,18 @@ impl GCode {
         if let Some(d) = &self.work_offsets.data {
             letter("work_offsets.data.type_word", d.type_word)?;
             letter("work_offsets.data.system_word", d.system_word)?;
+        }
+        let surface = &self.turning.surface_speed;
+        for (name, v) in [("mm", surface.mm), ("inch", surface.inch)] {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(format!(
+                    "turning.surface_speed.{name}: expected a finite number greater than zero, \
+                     got {v}"
+                ));
+            }
+        }
+        if let Some(c) = surface.axis_word {
+            letter("turning.surface_speed.axis_word", c)?;
         }
         let sp = &self.subprograms;
         for (name, c) in [

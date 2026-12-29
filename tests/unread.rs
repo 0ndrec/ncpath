@@ -145,7 +145,19 @@ const AGAIN: &[&str] = &[
     "G1 X9. F100.",
     "G2 I3.",
 ];
-const AGAIN_LATHE: &[&str] = &["G97 G99 G21 G54", "G0 X10. Z20.", "G1 X9. F0.1", "Z8."];
+const AGAIN_LATHE: &[&str] = &[
+    "G97 G99 G21 G54",
+    "G69",
+    "G50",
+    "G50.1 X0",
+    "G13.1",
+    "G67",
+    "G0 X10. Z20.",
+    "G1 X9. F0.1",
+    "G96 S100",
+    "X30. Z8.",
+    "Z7.",
+];
 
 /// How a value is hidden: a variable the program never writes, a name the
 /// dialect does not give, or text after it that is no word.
@@ -233,6 +245,23 @@ fn difference(hidden: &SegmentOut, truth: &SegmentOut, placed: bool) -> Option<S
             h.length_offset.is_none() || h.length_offset == t.length_offset,
         ),
         ("speed", h.speed.is_none() || h.speed == t.speed),
+        (
+            "speeds",
+            hidden.speeds.is_none() || hidden.speeds == truth.speeds,
+        ),
+        (
+            "feeds",
+            hidden.feeds.is_none() || hidden.feeds == truth.feeds,
+        ),
+        (
+            "surface speed",
+            h.surface_speed.is_none_or(|h| {
+                t.surface_speed.is_some_and(|t| {
+                    (h.speed.is_none() || h.speed == t.speed)
+                        && (h.limit.is_none() || h.limit == t.limit)
+                })
+            }),
+        ),
         ("spindle", h.spindle.is_none() || h.spindle == t.spindle),
         ("coolant", h.coolant.is_none() || h.coolant == t.coolant),
         (
