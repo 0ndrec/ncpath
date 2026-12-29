@@ -12,6 +12,7 @@ const COLUMNS = {
   type: ['tooltype', 'cuttertype', 'type', 'toolusertype'],
   name: ['tooldescription', 'description', 'toolcomment', 'comment', 'toolname', 'name'],
   corner: ['toolcornerradius', 'cornerradius', 'cornerrad', 'radius'],
+  profile: ['toolprofileradius', 'profileradius'],
   tipAngle: ['tooltipangle', 'tipangle', 'pointangle', 'angle'],
   tipDiameter: ['tooltipdiameter', 'tipdiameter'],
   chamfer: ['chamferlength'],
@@ -28,8 +29,12 @@ const COLUMNS = {
   lengthUnit: ['unitslength'],
 };
 const LENGTHS = ['cutting', 'shoulder', 'stickout', 'total', 'chamfer'];
-const DIAMETERS = ['diameter', 'corner', 'tipDiameter', 'shoulderDiameter', 'shank'];
+const DIAMETERS = ['diameter', 'corner', 'profile', 'tipDiameter', 'shoulderDiameter', 'shank'];
 const ANGLES = ['tipAngle', 'shoulderAngle', 'taper'];
+// The tool types whose cutter is drawn as it is, by the words lists name them
+// with, and the words of forms that are not: those are named in `assumed`.
+const DRAWN = /\b(end|face|flat|square|shell|ball|bull|corner|drill|ream(er|ing)?|tap(ping)?\b|bor(e|ing)|chamfer)/i;
+const NOT_DRAWN = /barrel|lens|form|dove|slot|lolli|undercut|thread|cent(er|re)|step|counter|engrav/i;
 const HEADER_WITHIN = 50; // rows searched for the header: a title may come first
 const UNIT_MM = { mm: 1, in: 25.4 };
 
@@ -295,18 +300,48 @@ export function parseToolList(text) {
 }
 
 /**
+ * The end of a lens cutter: an arc of the profile radius about the tool's
+ * axis, then the corner radius, tangent to it and to the side. Null where the
+ * two radii do not fit the diameter.
+ */
+function lensEnd(R, profile, corner) {
+  if (!(profile >= R && corner < R)) return null;
+  // The corner's centre, on a circle inside the profile's.
+  const x = R - corner;
+  const y = profile - Math.sqrt((profile - corner) ** 2 - x * x);
+  const meet = Math.asin(x / (profile - corner)); // where the arcs meet, from the axis
+  const points = [[0, 0]];
+  for (let k = 1; k <= 12; k++) {
+    const a = (k * meet) / 12;
+    points.push([profile * Math.sin(a), profile * (1 - Math.cos(a))]);
+  }
+  for (let k = 1; corner > 0 && k <= 12; k++) {
+    const a = meet + (k * (Math.PI / 2 - meet)) / 12;
+    points.push([x + corner * Math.sin(a), y - corner * Math.cos(a)]);
+  }
+  return points;
+}
+
+const isLens = (t) => /lens/i.test(t.type) && t.profile > 0;
+
+/**
  * The outline of a tool in mm, `[radius, height above the tip]` from the
  * axis out and back: `cutter` (what cuts), `body` (neck and shank, null if
  * the cutter reaches the holder) and `holder`; `assumed` names what is drawn
- * plain: what the list does not say, and a taper.
+ * plain: what the list does not say, a taper, and a form (barrel, dovetail,
+ * thread mill ...) that is not drawn as it is.
  */
 export function toolShape(t) {
   const assumed = [];
   const R = t.diameter / 2;
-  const cutter = [[0, 0]];
+  const lens = isLens(t) ? lensEnd(R, t.profile, t.corner ?? 0) : null;
+  const cutter = lens ?? [[0, 0]];
+  if (!lens && (t.profile > 0 || !DRAWN.test(t.type) || NOT_DRAWN.test(t.type))) assumed.push('form');
   const corner = /ball/i.test(t.type) ? R : Math.min(t.corner ?? 0, R);
   const point = /drill/i.test(t.type) && t.tipAngle > 0 && t.tipAngle < 180;
-  if (corner > 0) {
+  if (lens) {
+    // Its end is complete.
+  } else if (corner > 0) {
     if (corner < R) cutter.push([R - corner, 0]);
     for (let k = 1; k <= 12; k++) {
       const a = (k * Math.PI) / 24;
@@ -367,11 +402,11 @@ export function toolShape(t) {
   return { cutter, body, holder, stickout, assumed };
 }
 
-/** `BALL 6 (ø6 R3)`: the entry's name and its size in mm. */
+/** `BALL 6 (ø6 R3)`: the entry's name and its size in mm; a lens has its profile radius too. */
 export function toolLabel(t) {
   const n = (v) => String(Number(v.toFixed(3)));
   const corner = /ball/i.test(t.type) ? t.diameter / 2 : t.corner;
-  const size = `ø${n(t.diameter)}${corner > 0 ? ` R${n(corner)}` : ''}`;
+  const size = `ø${n(t.diameter)}${corner > 0 ? ` R${n(corner)}` : ''}${isLens(t) ? ` lens R${n(t.profile)}` : ''}`;
   return `${t.name || t.type || 'tool'} (${size})`;
 }
 

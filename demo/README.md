@@ -49,9 +49,11 @@ access the first time.
 - **loop** starts the playback again at the end.
 - Open a **tool list** of a CAM system (CSV): each milling tool of the
   program is then drawn at its real size from its row (flat, ball, corner
-  radius, drill point or chamfer; neck, shank, length out of the holder), and
-  the HUD names it. The *Tools* panel lists the program's tools, says which
-  the list lacks (drawn plain) and what it does not give. Columns are found
+  radius, lens by its profile radius, drill point or chamfer; neck, shank,
+  length out of the holder), and the HUD names it. The *Tools* panel lists the program's tools, says which
+  the list lacks (drawn plain) and what it does not give; *form* there means a
+  cutter not drawn as it is (barrel, dovetail, thread mill, or a type `tools.js`
+  does not know), but plain at its diameter. Columns are found
   by name, in any order: a tool number and a diameter are needed, the other
   names known are in `tools.js` (`COLUMNS`). Commas, semicolons, tabs and
   `|` separate; decimal commas, mm and inch, and Fusion's

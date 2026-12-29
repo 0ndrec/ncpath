@@ -4,6 +4,15 @@ All notable changes, including every change of the output and settings
 formats. ncpath is at an experimental stage: until 1.0, minor versions may
 change the formats (see [docs/output-format.md](docs/output-format.md)).
 
+## Unreleased
+
+### Fixed
+
+- Demo: a lens cutter of a tool list is drawn with the arc of its profile
+  radius and its corner radius, not with a flat end. A cutter whose form is not
+  drawn as it is (barrel, dovetail, thread mill, an unknown type) is named in
+  the *Tools* panel (`drawn plain: form`); it was drawn plain without a word.
+
 ## 0.4.0 (2026-12-29)
 
 Output format version 4: consumers that match exhaustively must be updated.

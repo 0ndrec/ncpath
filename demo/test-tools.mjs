@@ -77,6 +77,47 @@ test('tips: flat, ball, corner radius, drill point, chamfer', () => {
   assert.deepEqual(tip('10,40,20,REAMER,0,0,2,4').slice(0, 3), [[0, 0], [2, 0], [5, 2]]);
 });
 
+test('a lens: the profile arc about the axis, then the corner, tangent to both', () => {
+  const lens = (cells) => only(`Tool,Units,Diameter,Length,CuttingLength,ToolType,Radius,ProfileRadius\n1,mm,${cells}\n`).t;
+  // Diameter 12, corner 2, profile 30. The corner's centre is at 4 from the
+  // axis and 28 from the profile's centre (0, 30): sqrt(28^2 - 4^2) under it.
+  const t = lens('12,40,10,LENS MILL,2,30');
+  const { cutter, assumed } = toolShape(t);
+  const y = 30 - Math.sqrt(768);
+  const end = cutter.slice(0, -2);
+  const meet = 30 * (4 / 28); // the radius where the arcs meet
+  for (const [r, z] of end) {
+    if (r <= meet + 1e-9) near(Math.hypot(r, z - 30), 30);
+    if (r >= meet - 1e-9) near(Math.hypot(r - 4, z - y), 2);
+  }
+  assert.equal(end.length, 25);
+  assert.deepEqual(end[0], [0, 0]);
+  near(end.at(-1)[0], 6);
+  near(end.at(-1)[1], y);
+  assert.deepEqual(cutter.slice(-2), [[6, 10], [0, 10]]);
+  assert.deepEqual(assumed, ['holder']);
+  assert.equal(toolLabel({ ...t, name: 'L' }), 'L (ø12 R2 lens R30)');
+  // Without a corner radius the arc runs to the side.
+  near(toolShape(lens('12,40,10,LENS MILL,0,30')).cutter[12][0], 6);
+  // Radii that do not fit, or none given: plain, and said.
+  for (const bad of ['12,40,10,LENS MILL,2,5', '12,40,10,LENS MILL,6,30', '12,40,10,LENS MILL,2,0']) {
+    assert.deepEqual(toolShape(lens(bad)).assumed, ['form', 'holder']);
+  }
+  // In inches, all of it.
+  near(only('Tool,Units,Diameter,ToolType,Radius,ProfileRadius\n1,inch,0.5,LENS,0.1,1\n').t.profile, 25.4);
+});
+
+test('a form that is not drawn as it is, is named', () => {
+  const assumed = (type, profile = 0) => toolShape(only(`Tool,Units,Diameter,Length,CuttingLength,ToolType,ProfileRadius\n1,mm,10,40,20,${type},${profile}\n`).t).assumed;
+  for (const type of ['END MILL', 'flat end mill', 'BALL NOSE MILL', 'FACE MILL', 'DRILL', 'SPOT DRILL', 'TAP', 'REAMER', 'BORE']) {
+    assert.deepEqual(assumed(type), ['holder'], type);
+  }
+  for (const type of ['BARREL', 'DOVETAIL MILL', 'SLOT MILL', 'LOLLIPOP MILL', 'THREAD MILL', 'CENTER DRILL', 'TAPER MILL', '17', '']) {
+    assert.deepEqual(assumed(type), ['form', 'holder'], type);
+  }
+  assert.deepEqual(assumed('END MILL', 50), ['form', 'holder']);
+});
+
 test('neck and shank: a cone by its angle, a step, and never past the holder', () => {
   const body = (cells) => toolShape(only(`Tool,Units,Diameter,ShankDiameter,ShoulderDiameter,CuttingLength,ShoulderLength,ShoulderAngle,Length\n1,mm,${cells}\n`).t).body;
   assert.deepEqual(body('2,6,2,4,20,90,30'), [[0, 4], [1, 4], [1, 20], [3, 20], [3, 30], [0, 30]]);
