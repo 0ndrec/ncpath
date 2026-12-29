@@ -128,6 +128,12 @@ pub struct GCode {
     /// `null` follows them under the built-in dialects `fanuc-mill`,
     /// `fanuc-turn` and `haas-mill`.
     pub macros: Option<bool>,
+    /// The control's own macro variables, as ranges `[first, last]`, with
+    /// `null` for the last of a range that has no end. A write
+    /// to one sets something on the control (a tool offset, a parameter, an
+    /// alarm), so it is reported as `SystemVariable`, unless ncpath follows
+    /// it (`work_offsets.variables`). The others only hold values.
+    pub system_variables: Vec<(u32, Option<u32>)>,
     /// Moves in machine coordinates and through a reference point.
     pub machine_coordinates: Vec<Code>,
     /// Probing move.
@@ -646,6 +652,27 @@ impl WorkOffsetCodes {
         }
     }
 
+    /// The axis, from 0 in the control's order, whose offset variable `n`
+    /// holds, in any system or the external offset; `None` for another
+    /// variable. `n` is not an older number.
+    pub(crate) fn axis_of(&self, n: u32) -> Option<u32> {
+        let v = self.variables.as_ref()?;
+        // Of `systems` systems from the variable `first` on.
+        let within = |first: u32, systems: u64| {
+            let i = n.checked_sub(first)?;
+            (u64::from(i) < systems * u64::from(v.stride)).then(|| i % v.stride)
+        };
+        v.external
+            .and_then(|e| within(e, 1))
+            .or_else(|| within(v.first, self.codes.len() as u64))
+            .or_else(|| {
+                v.extended
+                    .iter()
+                    .filter(|_| !self.extended.is_empty())
+                    .find_map(|r| within(r.first, u64::from(r.numbers[1] - r.numbers[0]) + 1))
+            })
+    }
+
     /// The older numbers of the offset variables and the numbers they stand
     /// for.
     pub(crate) fn aliases(&self) -> Vec<(u32, u32)> {
@@ -732,6 +759,8 @@ impl Default for GCode {
             dwell: codes(&[g(4.0)]),
             data_setting: codes(&[g(10.0), g(11.0)]),
             macros: None,
+            // FANUC: #1000 and up.
+            system_variables: vec![(1000, None)],
             machine_coordinates: codes(&[g(27.0), g(28.0), g(29.0), g(30.0), g(53.0)]),
             probe: codes(&[g(31.0)]),
             transforms: vec![
@@ -940,6 +969,11 @@ impl GCode {
                     "work_offsets.variables.older.axis_stride: must be more than the systems"
                         .into(),
                 );
+            }
+        }
+        for r in &self.system_variables {
+            if r.1.is_some_and(|last| last < r.0) {
+                return Err(format!("system_variables: {r:?} must be in order"));
             }
         }
         if let Some(d) = &self.work_offsets.data {

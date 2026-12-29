@@ -50,9 +50,20 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   macros are read are settings (`work_offsets.variables`, `axes`, `data`,
   `gcode.macros`), FANUC's by default. A hand-worked reference program
   (`tests/reference/mill-offsets.nc`) checks every move.
+- `M98` bodies with assignments (`#1=…`, `IF … THEN #1=…`) are expanded where
+  macros are followed, and the assignments run at each repetition. A body with
+  a jump or a loop is still `MacroStatements`. A hand-worked reference program
+  (`tests/reference/mill-calls.nc`) checks it.
+- `SystemVariable`, a new reason in `skipped`: a block that writes variables
+  of the control (`#2001=…`, `#3000=1`) other than the work offsets ncpath
+  follows, with their numbers. Which are the control's is the setting
+  `gcode.system_variables`, `[[1000, null]]` by default. No position is lost.
+- The output's `settings.gcode.macros` says whether macros were followed, not
+  `null`.
 - `gcode.drilling.other_words`: the words a cycle block may have besides
   its own, until now fixed in the code.
 
+- Demo: the work offset in the HUD, and colours by work system.
 - Demo: tool lists of CAM systems (CSV) draw the program's milling tools and
   holders at their real size, and a loop checkbox repeats the playback.
 - Demo: a machine drawn for each type (`demo/models.js`): a trunnion with
@@ -85,6 +96,10 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 ### Fixed
 
+- `F`, `S`, `T`, `H`, `M` and `G` words with a macro value (`F#101`) set the
+  feed, the speed, the tool and the modes. The feed and the speed stayed as
+  they were, without a report, so feeds and cutting times could be wrong. A
+  value not known makes the feed and the speed unknown.
 - A dogleg rapid (`rapid.type` `Dogleg`) in a tilted plane could get an extra
   pose at its start, from a rounding error along an axis that does not move,
   and not the same on every platform.

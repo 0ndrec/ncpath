@@ -139,12 +139,15 @@ fn run(a: &Args, out: &mut dyn Write) -> Result<(), Error> {
         out.write_all(b"\n")?;
         return Ok(());
     }
-    let settings = load_settings(a.settings.as_deref())?;
+    let mut settings = load_settings(a.settings.as_deref())?;
     if a.print_settings {
         serde_json::to_writer_pretty(&mut *out, &settings)?;
         out.write_all(b"\n")?;
         return Ok(());
     }
+
+    // The document says what was done, not that it was left to the dialect.
+    settings.gcode.macros = Some(settings.follows_macros());
 
     let src = match a.input.as_deref() {
         Some("-") | None => {

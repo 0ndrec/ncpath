@@ -53,7 +53,7 @@ the others between programs. Which variables hold the work offsets is
 
 | statement | what ncpath does |
 |---|---|
-| `#n=expr`, `#[expr]=expr` | writes the variable; a write to `#0` is ignored, and a variable number not known makes every variable unknown |
+| `#n=expr`, `#[expr]=expr` | writes the variable; a write to `#0` is ignored, and a variable number not known, a variable written by its name (`#_OFSX=…`) or a syntax ncpath does not read makes every variable unknown |
 | `IF [cond] THEN #n=expr` | writes it when the condition is true; when the condition is not known, `#n` becomes unknown |
 | `IF [cond] GOTO n` | nothing when the condition is false; otherwise every variable becomes unknown |
 | `GOTO`, `WHILE`, `DO`, `END` | every variable becomes unknown |
@@ -64,11 +64,34 @@ and `NE`, and is 0 under the others.
 
 ncpath walks the lines in order and does not follow jumps or loops: the
 lines after a `GOTO` are still built as they come. What changes is that no
-variable is known after it.
+variable is known after it. A block with a block-skip mark (`/`) is built, and
+its statements are run.
+
+### System variables
+
+Some variables are the control's own: a write to one sets a tool offset or a
+parameter, or raises an alarm (`#3000=1`). ncpath does not model what it does
+there, so it reports the block as `SystemVariable` with the numbers written
+([skipped blocks](skipped-blocks.md)); under `IF … THEN` with a condition not
+known, those it may write. The value is kept for the program, and positions
+stay known. Not reported are the work offsets ncpath follows, and a write to a
+variable whose number is not known.
+
+Which variables are the control's is the setting
+[`gcode.system_variables`](settings.md#gcode): `#1000` and up by default, as
+on a FANUC control. A Haas has common variables at `#10000`-`#10999`:
+[`haas-trunnion.json`](../examples/settings/haas-trunnion.json) leaves them
+out.
+
+### Subprograms
 
 A call that is not expanded (`G65`, `G66`, an `M98` that cannot be
 followed) may write any variable, so every variable is unknown after it.
-Expanded `M98` calls are walked in place, with the caller's variables.
+
+An expanded `M98` call is walked in place, with the caller's variables, and
+its assignments run at each repetition. A body with a jump or a loop, or a
+statement ncpath does not read, is not expanded (`MacroStatements`), as it may
+not run from its first line to its last.
 
 ## Words
 
@@ -77,12 +100,18 @@ with `#1` at 7.5 is `G0 X7.5`. The control rounds such a value to its least
 input increment; ncpath uses it as computed, a difference below half that
 increment.
 
+The same holds for the modal words: `G#1`, `M#2`, `F#101`, `S[#1*2]`, `T#3`,
+`H#3`.
+
 A word whose value is vacant is left out, as on the control: `G0 X#1 Y5.`
 with `#1` vacant moves Y only.
 
 A word whose value is unknown, or `G54`'s offset plus a number, is not read:
 the block is skipped as `ValueNotRead` (see
-[skipped blocks](skipped-blocks.md)).
+[skipped blocks](skipped-blocks.md)). A feed, a speed, a tool or a length
+offset not read is unknown until the next one. A `G` code not read loses every
+position, and ncpath cannot tell which mode it set: the blocks after it are
+read in the modes from before it.
 
 ## Work offsets
 
@@ -93,7 +122,7 @@ difference, the rotary part turning the table: see
 
 ## Not yet
 
-- writes to other system variables are kept as variables, not acted on;
+- writes to other system variables are reported, not acted on;
 - `#14001`-`#14960` are not read as the same variables as `#7001`-`#7960`;
-- `G65` and `G66` bodies are not run; an `M98` body with macro statements is
-  not expanded (`MacroStatements`).
+- `G65` and `G66` bodies are not run, nor an `M98` body with a jump or a
+  loop (`MacroStatements`).

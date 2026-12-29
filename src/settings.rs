@@ -225,6 +225,17 @@ fn out_of_range(v: &serde_json::Value, path: &str) -> Option<String> {
 }
 
 impl Settings {
+    /// Whether macro statements and macro values are followed: as
+    /// `gcode.macros` says, or when it is `null`, under the built-in dialects
+    /// of controls with FANUC Custom Macro B. Another dialect's macro
+    /// language differs, and so may a dialect file's.
+    pub fn follows_macros(&self) -> bool {
+        self.gcode.macros.unwrap_or_else(|| {
+            matches!(&self.dialect, DialectSource::Builtin(name)
+                if ["fanuc-mill", "fanuc-turn", "haas-mill"].contains(&name.as_str()))
+        })
+    }
+
     /// Checks that building with these settings gives a meaningful result.
     /// The error names the field.
     pub fn validate(&self) -> Result<(), String> {

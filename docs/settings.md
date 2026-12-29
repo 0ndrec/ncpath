@@ -88,7 +88,8 @@ Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
 | `work_offsets.axes` | `[]` | the control's axes in its own order, the order of the offset variables and of `data`'s axis words; empty: X, Y, Z, then the machine's tilt and rotary axes |
 | `work_offsets.variables` | FANUC's, see below | the macro variables that hold the work offsets; `null` for none |
 | `work_offsets.data` | `G10 L2` / `L20`, see below | the data setting that writes a work offset; `null` skips every data setting |
-| `macros` | `null` | macro variables and expressions ([macro variables](macros.md)): `true` follows them, `false` does not read them, `null` follows them under `fanuc-mill`, `fanuc-turn` and `haas-mill` |
+| `macros` | `null` | macro variables and expressions ([macro variables](macros.md)): `true` follows them, `false` does not read them, `null` follows them under `fanuc-mill`, `fanuc-turn` and `haas-mill`; the output's `settings` say which it was |
+| `system_variables` | `[[1000, null]]` | the control's own macro variables, as ranges `[first, last]`, `null` for no last: a write to one is reported as `SystemVariable`, unless ncpath follows it (`work_offsets.variables`). `[]` reports none |
 | `program_end` | `M30 M2 M99` | no lines are read after it |
 | `subprogram_call` | `M97 M98 M198 G65` | a call: expanded when it is in `subprograms` and can be followed exactly, otherwise skipped with all positions lost |
 | `subprograms` | see below | which calls are expanded and how |

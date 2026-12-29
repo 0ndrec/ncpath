@@ -91,8 +91,10 @@ const EXAMPLES: &[(&str, &str, Check)] = &[
     (
         "haas-trunnion.json",
         "examples/settings/haas-trunnion.nc",
-        |with, _| {
+        |with, without| {
             assert_eq!(with["summary"]["skipped"], 0);
+            assert_eq!(count(without, "skipped", "reason", "SystemVariable"), 1);
+            assert!(segments(with).iter().any(|s| s["feed"] == 300.0));
             assert_eq!(with["summary"]["diagnostics"]["warnings"], 0);
             assert!(segments(with).iter().any(|s| s["mode"] == "Tcp"));
             assert_eq!(

@@ -155,6 +155,12 @@
             "M99"
           ]
         },
+        "system_variables": [
+          [
+            1000,
+            null
+          ]
+        ],
         "tcp": {
           "angles": [
             "G43.4"
@@ -944,6 +950,36 @@
             "repeat_word": "L",
             "return": [
               "M99"
+            ]
+          }
+        },
+        "system_variables": {
+          "description": "The control's own macro variables, as ranges `[first, last]`, with\n`null` for the last of a range that has no end. A write\nto one sets something on the control (a tool offset, a parameter, an\nalarm), so it is reported as `SystemVariable`, unless ncpath follows\nit (`work_offsets.variables`). The others only hold values.",
+          "type": "array",
+          "default": [
+            [
+              1000,
+              null
+            ]
+          ],
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint32",
+                "minimum": 0
+              }
             ]
           }
         },

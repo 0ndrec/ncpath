@@ -1,6 +1,9 @@
 {
   "dialect": { "builtin": "haas-mill" },
-  "gcode": { "tcp": { "angles": ["G234"], "vector": [], "cancel": ["G49"] } },
+  "gcode": {
+    "tcp": { "angles": ["G234"], "vector": [], "cancel": ["G49"] },
+    "system_variables": [[1000, 9999], [11000, null]]
+  },
   "machine": {
     "type": "TableTable",
     "tilt":   { "letter": "A", "dir": [1, 0, 0], "centre": [0, 0, 0] },

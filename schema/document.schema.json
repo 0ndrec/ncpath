@@ -1074,6 +1074,36 @@
             ]
           }
         },
+        "system_variables": {
+          "description": "The control's own macro variables, as ranges `[first, last]`, with\n`null` for the last of a range that has no end. A write\nto one sets something on the control (a tool offset, a parameter, an\nalarm), so it is reported as `SystemVariable`, unless ncpath follows\nit (`work_offsets.variables`). The others only hold values.",
+          "type": "array",
+          "default": [
+            [
+              1000,
+              null
+            ]
+          ],
+          "items": {
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint32",
+                "minimum": 0
+              }
+            ]
+          }
+        },
         "tcp": {
           "$ref": "#/$defs/TcpCodes",
           "default": {
@@ -1661,7 +1691,7 @@
           "$ref": "#/$defs/Units"
         },
         "wcs": {
-          "description": "Work coordinate system: `G54` ... `G59`, `G54.1 P1` ..., or the code\nof a preset (`G92`, `G50` on a lathe) given where the tool's position\nwas unknown, which begins a system of its own. The offset values are\nunknown to the program: blocks of different systems each lie in their\nown.",
+          "description": "Work coordinate system: `G54` ... `G59`, `G54.1 P1` ..., or the code\nof a preset (`G92`, `G50` on a lathe) given where the tool's position\nwas unknown, which begins a system of its own. Blocks of different\nsystems are drawn in `G54`'s coordinates by `offset`, where it is\nknown.",
           "type": "string"
         }
       },
@@ -1737,7 +1767,7 @@
           "const": "ReturnJump"
         },
         {
-          "description": "The called body has macro statements (`#1=…`, `IF`, `GOTO`, `WHILE`),\nwhich ncpath does not run.",
+          "description": "The called body has a jump or a loop (`GOTO`, `IF … GOTO`, `WHILE`),\nwhich ncpath does not follow, or a macro statement it does not read;\nany macro statement where macros are not followed (`gcode.macros`).",
           "type": "string",
           "const": "MacroStatements"
         },
@@ -2360,6 +2390,12 @@
                 "M99"
               ]
             },
+            "system_variables": [
+              [
+                1000,
+                null
+              ]
+            ],
             "tcp": {
               "angles": [
                 "G43.4"
@@ -2990,6 +3026,28 @@
           "required": [
             "reason",
             "code"
+          ]
+        },
+        {
+          "description": "The block writes these variables of the control\n(`gcode.system_variables`): a tool offset, a parameter, an alarm\n(`#3000=1`). What the write does on the control is not modelled; the\nvariables keep their values for the program. Under `IF … THEN` with a\ncondition not known, it may write them. The work offsets ncpath\nfollows are not reported.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "SystemVariable"
+            },
+            "variables": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            }
+          },
+          "required": [
+            "reason",
+            "variables"
           ]
         },
         {

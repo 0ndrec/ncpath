@@ -1,0 +1,95 @@
+{
+  "about": "M98 L3 runs a body that writes macro variables: #1 grows by 10 on each run, and #2 becomes 5 from the second run on. The write to #2001 (a tool offset on the control) is reported. Every number is worked out by hand.",
+  "chord_tol": 0.005,
+  "segments": [
+    {
+      "line": 13,
+      "calls": [
+        7
+      ],
+      "kind": "Linear",
+      "end": [
+        10,
+        0,
+        -10
+      ],
+      "length": 22.360679774997898,
+      "feed": 1000,
+      "why": "#1 = 10, #2 = 0; sqrt(10^2 + 20^2)"
+    },
+    {
+      "line": 13,
+      "calls": [
+        7
+      ],
+      "kind": "Linear",
+      "end": [
+        20,
+        5,
+        -20
+      ],
+      "length": 15,
+      "feed": 2000,
+      "why": "#1 = 20, #2 = 5; sqrt(10^2 + 5^2 + 10^2)"
+    },
+    {
+      "line": 13,
+      "calls": [
+        7
+      ],
+      "kind": "Linear",
+      "end": [
+        30,
+        5,
+        -30
+      ],
+      "length": 14.142135623730951,
+      "feed": 3000,
+      "why": "#1 = 30; sqrt(10^2 + 10^2)"
+    },
+    {
+      "line": 8,
+      "kind": "Rapid",
+      "end": [
+        30,
+        5,
+        10
+      ],
+      "length": 40
+    }
+  ],
+  "skipped": [
+    {
+      "line": 5,
+      "reason": "SystemVariable",
+      "why": "#2001 is the control's"
+    },
+    {
+      "line": 6,
+      "reason": "UnknownPosition",
+      "why": "the first move"
+    }
+  ],
+  "summary": {
+    "cutting_length": 51.50281539872885,
+    "rapid_length": 40,
+    "cutting_time": 0.034574724982908214,
+    "bounds": {
+      "min": [
+        0,
+        0,
+        -30
+      ],
+      "max": [
+        30,
+        5,
+        10
+      ]
+    },
+    "program_end": {
+      "line": 9,
+      "code": "M30",
+      "blocks_after": 0
+    }
+  }
+}

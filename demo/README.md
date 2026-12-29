@@ -37,7 +37,8 @@ access the first time.
   would on the command line.
 - Play, pause and scrub the program pose by pose; the HUD shows the block, mode,
   feed, rotary angles and tip position, the lines of the subprogram calls the
-  block runs inside, and the work shift (`G52`, `G92`) it is drawn with.
+  block runs inside, the work system with its offset from `G54`, and the
+  work shift (`G52`, `G92`) it is drawn with.
   The block of the pose is marked in the G-code editor and scrolled into
   view, as long as the editor holds the program that was run.
 - Pick the **machine** (`machines.json`): the ncpath default B/C trunnion,
@@ -60,7 +61,8 @@ access the first time.
   examples share one (`tools.csv`).
 - Colour by motion kind, by mode (Plain, Tilted, Tcp), by **subprogram call**
   (the blocks of one called body share a colour, the main program is grey) or
-  by **work shift**; switch between part coordinates, machine coordinates and
+  by **work shift** or **work system** (with its offset, which a program may
+  change); switch between part coordinates, machine coordinates and
   **machine in motion**.
 - **Machine in motion** draws the machine of the settings around the path
   (`models.js`). The shapes are illustrative and sized to the program, not
@@ -126,7 +128,7 @@ cycles, repeated work is in subprograms.
 | **Impeller** (`impeller.nc`) | five axes together under `G43.4`: seven channels roughed in three layers with a ball mill, then the hub finished between the blades. With the machine in motion B and C carry the part under the tool in every block; the findings name the blocks near the pole and the turn back of C |
 | **Hydraulic block** (`manifold.nc`) | 3+2: a `G68.2` plane and `G53.1` for four 45° faces and four sides, with the ports milled and drilled in the plane by subprograms, down to a gallery in the middle. Skipped blocks list each `G53.1` with its angles, and the first move after it: where the tool is in the new plane is unknown until then |
 | **Bearing housing** (`housing.nc`) | three axes, seven tools: facing, helical boring, arcs, `G41` contours, `G81`, `G83` and `G73` drawn as their moves. `G84` tapping is not built and is listed as skipped |
-| **Link plates** (`fixture.nc`) | four vises: `G55`-`G57` set from `G54` by macro variables, each tool visits all four through `M98`, slots placed by `G52`, passes repeated with `L` in `G91`. Opens coloured by subprogram call; try *by shift* |
+| **Link plates** (`fixture.nc`) | four vises: `G55`-`G57` set from `G54` by macro variables, each tool visits all four through `M98`, slots placed by `G52`, passes repeated with `L` in `G91`. Opens coloured by subprogram call; try *by work system* and *by shift* |
 | **Camshaft** (`camshaft.nc`) | an A table along X (`programs/camshaft.settings.json`): a hexagon and cross holes with A indexed, two plate cams with Z and A moving together and a barrel cam groove with X and A |
 | **Spindle** (`shaft.nc`) | a two-axis lathe (`programs/shaft.settings.json`): roughing passes, a finishing contour with `G42`, grooves, parting off. The `G92` thread is not built and is listed as skipped |
 

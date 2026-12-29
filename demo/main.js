@@ -11,17 +11,29 @@ const COLORS = {
   kind: { Rapid: 0xd11a1a, Linear: 0x0b4fd0, Arc: 0x9c1aa8 },
   mode: { Plain: 0x3f4a56, Tilted: 0x087a3a, Tcp: 0xc2185b },
 };
-// What a segment is coloured by. `call` and `shift` take their colours from
-// the values in the document, in the order they first appear.
+/** A shift `[x, y, z, tilt, rotary]` in words; `?` for an axis not known. */
+function shiftText(shift, digits) {
+  const axes = shift.map((v) => (v == null ? '?' : fmt(v, digits)));
+  const [tilt, rotary] = shift.slice(3);
+  let turn = '';
+  if (tilt == null && rotary == null) turn = ', rotary unknown';
+  else if (tilt !== 0 || rotary !== 0) turn = `, rotary ${axes.slice(3).join(' ')}°`;
+  return axes.slice(0, 3).join(' ') + turn;
+}
+
+// What a segment is coloured by. `call`, `shift` and `wcs` take their colours
+// from the values in the document, in the order they first appear.
 const COLOR_BY = {
   kind: (s) => s.kind,
   mode: (s) => s.mode,
   // The innermost call: the blocks of one subprogram body share a colour.
   call: (s) => (s.calls ? `called at line ${s.calls[s.calls.length - 1] + 1}` : 'main program'),
-  shift: (s) => (s.modal?.shift ? `shift ${s.modal.shift.slice(0, 3).map((v) => (v == null ? '?' : fmt(v, 1))).join(' ')}${s.modal.shift.slice(3).some((v) => v !== 0) ? ' (rotary too)' : ''}` : 'no shift'),
+  shift: (s) => (s.modal?.shift ? `shift ${shiftText(s.modal.shift, 1)}` : 'no shift'),
+  // The work system, and its offset from G54: a program may change either.
+  wcs: (s) => (s.modal ? `${s.modal.wcs}${s.modal.offset ? ` offset ${shiftText(s.modal.offset, 1)}` : ''}` : 'no work system'),
 };
 const HUES = [0x0b4fd0, 0x9c1aa8, 0x087a3a, 0xc85a00, 0x00777a, 0x5b3fb5, 0xa31515, 0x6b6200];
-const NONE = { call: 'main program', shift: 'no shift' };
+const NONE = { call: 'main program', shift: 'no shift', wcs: 'no work system' };
 const LEGEND_MAX = 8;
 // Tool and axis whisker sizes are fractions of the path size.
 const AXIS_FRACTION = 0.06;
@@ -806,7 +818,8 @@ function update() {
       ? `offset ${offset}${entry ? ` r${fmt(entry.nose_radius, 2)} tip ${entry.tip}` : offset ? ' (not in machine.tools)' : ''}`
       : '',
     s.modal?.wcs ?? '',
-    s.modal?.shift ? `shift ${s.modal.shift.map((v) => (v == null ? '?' : fmt(v, 2))).join(' ')}` : '',
+    s.modal?.offset ? `work offset ${shiftText(s.modal.offset, 2)}` : '',
+    s.modal?.shift ? `shift ${shiftText(s.modal.shift, 2)}` : '',
   ].filter(Boolean).join('   ');
 }
 
@@ -983,7 +996,7 @@ function mentions(letter) {
 
 /**
  * A note when a program that names a rotary axis never turns the table:
- * the angle may come from a work offset, which ncpath does not apply.
+ * the angle may come from a work offset whose value ncpath does not know.
  */
 function stillNote() {
   const used = doc?.summary?.tilt_used;

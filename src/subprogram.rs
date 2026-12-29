@@ -14,9 +14,12 @@
 //!
 //! nclex gives the parts: [`program_index`] finds a program by its number,
 //! [`query::block`] a block by its number, [`TokenKind::Macro`] the macro
-//! statements ncpath cannot run, and the block-skip mark from the line facts.
+//! statements, and the block-skip mark from the line facts. A body with
+//! assignments is expanded, as they only write variables: the build runs them
+//! at each repetition. One with a jump or a loop is not.
 
 use crate::gcode::{GCode, PackedRepeat};
+use crate::macros;
 use crate::words::Words;
 use nclex::lex::{TokenKind, Value};
 use nclex::program::{Line, Program, ProgramError};
@@ -50,8 +53,9 @@ pub enum NotExpanded {
     NoReturn,
     /// The called body returns with a jump (`M99 P`).
     ReturnJump,
-    /// The called body has macro statements (`#1=…`, `IF`, `GOTO`, `WHILE`),
-    /// which ncpath does not run.
+    /// The called body has a jump or a loop (`GOTO`, `IF … GOTO`, `WHILE`),
+    /// which ncpath does not follow, or a macro statement it does not read;
+    /// any macro statement where macros are not followed (`gcode.macros`).
     MacroStatements,
     /// The body calls itself, directly or through other calls.
     Recursive,
@@ -136,19 +140,25 @@ impl<'p> Expansion<'p> {
     }
 }
 
-/// Expands the calls of `program` by the settings `g`.
+/// Expands the calls of `program` by the settings `g`; `macros` says whether
+/// the build runs macro statements.
 ///
 /// # Errors
 ///
 /// nclex refuses the expanded text: it cannot, as it is made of lines nclex
 /// read, but the error is passed on rather than assumed away.
-pub fn expand<'p>(program: &'p Program, g: &GCode) -> Result<Expansion<'p>, ProgramError> {
+pub fn expand<'p>(
+    program: &'p Program,
+    g: &GCode,
+    macros: bool,
+) -> Result<Expansion<'p>, ProgramError> {
     let index = program_index(program.lines());
     let mut units: Vec<usize> = index.starts().iter().map(|s| s.line().index()).collect();
     units.sort_unstable();
     let mut e = Emitter {
         p: program,
         g,
+        macros,
         index,
         units,
         axes: program.dialect().axes().collect(),
@@ -218,6 +228,7 @@ pub fn expand<'p>(program: &'p Program, g: &GCode) -> Result<Expansion<'p>, Prog
 struct Emitter<'p, 'g> {
     p: &'p Program,
     g: &'g GCode,
+    macros: bool,
     index: ProgramIndex<'p>,
     /// Lines that start a program, sorted.
     units: Vec<usize>,
@@ -449,7 +460,9 @@ impl<'p> Emitter<'p, '_> {
             for t in line.tokens() {
                 match t.kind() {
                     TokenKind::Delimiter => return Err(NotExpanded::NoReturn),
-                    TokenKind::Macro => return Err(NotExpanded::MacroStatements),
+                    TokenKind::Macro if !(self.macros && macros::runs_on(t.text())) => {
+                        return Err(NotExpanded::MacroStatements);
+                    }
                     _ => {}
                 }
             }
@@ -536,7 +549,7 @@ mod tests {
 
     fn expand_src(src: &str) -> Walked {
         let p = Program::new(src, Dialect::fanuc_mill()).unwrap();
-        let e = expand(&p, &GCode::default()).unwrap();
+        let e = expand(&p, &GCode::default(), true).unwrap();
         let n = e.end().map_or(e.program().line_count(), |end| end + 1);
         let walk: Vec<_> = (0..n).map(|k| (e.line(k), e.calls(k).to_vec())).collect();
         let mut roles: Vec<_> = (0..n)
@@ -594,7 +607,14 @@ mod tests {
             ("M98P2\nM30\nO2\nG1X1.\nM30\n", NotExpanded::NoReturn),
             ("M98P2\nM30\nO2\nG1X1.\nO3\nM99\n", NotExpanded::NoReturn),
             ("M98P2\nM30\nO2\nM99P10\n", NotExpanded::ReturnJump),
-            ("M98P2\nM30\nO2\n#1=5\nM99\n", NotExpanded::MacroStatements),
+            (
+                "M98P2\nM30\nO2\n#1=5\nGOTO5\nN5\nM99\n",
+                NotExpanded::MacroStatements,
+            ),
+            (
+                "M98P2\nM30\nO2\nIF[#1EQ1]GOTO5\nN5\nM99\n",
+                NotExpanded::MacroStatements,
+            ),
             ("M98P2\nM30\nO2\nM99\nO2\nM99\n", NotExpanded::Ambiguous),
             ("G65P2A1.\nM30\nO2\nM99\n", NotExpanded::NotExpandable),
             ("M97P5\nM30\nN5\nM99\nN5\nM99\n", NotExpanded::Ambiguous),
@@ -610,6 +630,19 @@ mod tests {
                 "{src:?}: {roles:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_body_with_assignments_is_expanded_where_macros_are_run() {
+        let src = "M98P2L2\nM30\nO2\n#1=#1+5\nIF[#1GT5]THEN#2=1\nG1X#1\nM99\n";
+        let p = Program::new(src, Dialect::fanuc_mill()).unwrap();
+        let e = expand(&p, &GCode::default(), true).unwrap();
+        assert_eq!(
+            (e.role(0), e.calls, e.lines, e.line(1)),
+            (Role::Expanded, 2, 8, 3)
+        );
+        let e = expand(&p, &GCode::default(), false).unwrap();
+        assert_eq!(e.role(0), Role::NotExpanded(NotExpanded::MacroStatements));
     }
 
     #[test]
@@ -634,17 +667,17 @@ mod tests {
         let src = "M98P30100\nM30\nO100\nG1X1.\nM99\nO30100\nG1X2.\nM99\n";
         let p = Program::new(src, Dialect::fanuc_mill()).unwrap();
         let mut g = GCode::default();
-        let e = expand(&p, &g).unwrap();
+        let e = expand(&p, &g, true).unwrap();
         assert_eq!(e.role(0), Role::NotExpanded(NotExpanded::Ambiguous));
         g.subprograms.packed_repeat = PackedRepeat::Split;
-        let e = expand(&p, &g).unwrap();
+        let e = expand(&p, &g, true).unwrap();
         assert_eq!((e.role(0), e.calls, e.line(1)), (Role::Expanded, 3, 3));
         g.subprograms.packed_repeat = PackedRepeat::Whole;
-        let e = expand(&p, &g).unwrap();
+        let e = expand(&p, &g, true).unwrap();
         assert_eq!((e.role(0), e.calls, e.line(1)), (Role::Expanded, 1, 6));
         // Without a program of the last four digits the number is whole.
         let p = Program::new("M98P30100\nM30\nO30100\nM99\n", Dialect::fanuc_mill()).unwrap();
-        let e = expand(&p, &GCode::default()).unwrap();
+        let e = expand(&p, &GCode::default(), true).unwrap();
         assert_eq!(e.role(0), Role::Expanded);
     }
 
@@ -657,7 +690,7 @@ mod tests {
             Dialect::fanuc_mill(),
         )
         .unwrap();
-        let e = expand(&p, &g).unwrap();
+        let e = expand(&p, &g, true).unwrap();
         let roles: Vec<_> = (0..e.program().line_count())
             .map(|k| (e.line(k), e.role(k)))
             .collect();
@@ -669,18 +702,18 @@ mod tests {
         g.subprograms.max_lines = 5;
         // Two lines three times: six lines from the body, over five.
         let p = Program::new("M98P2L3\nM30\nO2\nG1X1.\nM99\n", Dialect::fanuc_mill()).unwrap();
-        let e = expand(&p, &g).unwrap();
+        let e = expand(&p, &g, true).unwrap();
         assert_eq!(e.role(0), Role::NotExpanded(NotExpanded::TooManyLines));
         assert_eq!(e.calls, 0);
         // The inner calls count: the outer call is refused whole, not cut.
         g.subprograms.max_lines = 1000;
         let src = "M98P2L10\nM30\nO2\nM98P3L10\nM99\nO3\nM98P4L10\nM99\nO4\nG1X1.\nM99\n";
         let p = Program::new(src, Dialect::fanuc_mill()).unwrap();
-        let e = expand(&p, &g).unwrap();
+        let e = expand(&p, &g, true).unwrap();
         assert_eq!(e.role(0), Role::NotExpanded(NotExpanded::TooManyLines));
         assert_eq!((e.calls, e.lines), (0, 0));
         g.subprograms.max_lines = 2220;
-        let e = expand(&p, &g).unwrap();
+        let e = expand(&p, &g, true).unwrap();
         assert_eq!(e.role(0), Role::Expanded);
         assert_eq!((e.calls, e.lines), (1110, 2220));
     }
@@ -688,7 +721,7 @@ mod tests {
     #[test]
     fn without_calls_the_walk_is_the_program_itself() {
         let p = Program::new("G0X1.\nM30\nO2\nG1X2.\nM99\n", Dialect::fanuc_mill()).unwrap();
-        let e = expand(&p, &GCode::default()).unwrap();
+        let e = expand(&p, &GCode::default(), true).unwrap();
         assert!(std::ptr::eq(e.program(), &p));
         // O2, G1X2. and M99 have words and were not read.
         assert_eq!((e.end(), e.unread_after_end()), (Some(1), 3));

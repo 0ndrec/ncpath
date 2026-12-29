@@ -103,6 +103,8 @@ sums of the chords, so they get slightly longer, towards the true arc.
 
 A machine with a tilting A axis and a rotary C table, and a Haas control:
 the dialect `haas-mill`, and TCP switched on by `G234` instead of `G43.4`.
+`gcode.system_variables` leaves out `#10000`-`#10999`, common variables on a
+Haas: the program's `#10500=…` is not reported as a write to the control.
 Note that `machine` is given whole, as an object with a `type` must be. The
 axis directions, centres and limits are placeholders: take them from the
 machine documentation. A wrong direction gives a path that looks plausible

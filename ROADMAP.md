@@ -180,10 +180,10 @@ that is not yet tested against a control or a simulator stays skipped.
   - `M98 P` / `M198` resolved from a configurable program directory;
   - a missing program is reported as skipped, not as an error;
   - `G65` macro calls once macro variables below are in.
-Status on dev-0.4: macro variables steps 1-4 and work offsets steps 1-5
-are in (docs/macros.md, `gcode.work_offsets`); open are macro step 5's
-report of system variable writes, `M98` bodies with assignments, and the
-demo's own view of `modal.offset`.
+Status on dev-0.4: the steps of macro variables and work offsets below are in
+(docs/macros.md, `gcode.work_offsets`), with a view of the offsets in the
+demo. Open: `#14001` as another number of `#7001`, and Haas's `#10100` of
+`#100`; the modes after a `G` code that is not read.
 
 - **Macro variables** (FANUC Custom Macro B), evaluated by ncpath: nclex
   lexes macros and does not run them, by its goals. Steps, each with its
@@ -203,13 +203,13 @@ demo's own view of `modal.offset`.
      `#[expr]=expr`, `IF [cond] THEN #i=expr`; a jump or a loop (`GOTO`,
      `IF ... GOTO`, `WHILE`, `DO`, `END`) is not followed, and every
      variable is unknown after it;
-     an `M98` body with assignments and `IF ... THEN` only is expanded
-     (today it is `MacroStatements`);
+     an `M98` body with assignments and `IF ... THEN` only is expanded;
+     one with a jump or a loop is `MacroStatements`;
   4. words with a macro value (`X#500`, `X[#1+2.]`) read through the
      evaluator: a vacant value leaves the address out, as FANUC does; an
      unknown one keeps the block skipped as `ValueNotRead`;
   5. writes to system variables other than the work offsets are not
-     followed and are reported; reads of them are unknown;
+     followed and are reported (`gcode.system_variables`); reads of them are unknown;
   6. other controls' macro languages (Siemens R parameters, Heidenhain Q)
      stay unread: on by dialect, `fanuc-mill`, `haas-mill`, `fanuc-turn`.
 - **Work offsets** (`G54`-`G59`, `G54.1 P`, the external offset):

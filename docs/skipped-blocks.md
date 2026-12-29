@@ -52,6 +52,7 @@ move is skipped: the one that brings the axis back to a known place.
 | `UnknownShift` | `code`, `axes` | an absolute move along axes whose work coordinate shift is unknown: `code` set it by an incremental address (`G50 U10.`), which controls read differently (see `gcode.shifts` in [Settings](settings.md#gcodeshifts)) | set the shift with an absolute value |
 | `ToolAxisControl` | `angles` | `G53.1` turns the rotary axes to the plane; the turn itself is not drawn | informational: `angles` are the resulting `[tilt, rotary]`, or `null` if unreachable |
 | `OffsetData` | `code` | `G10` / `G11` data setting other than a work offset ncpath follows (`gcode.work_offsets.data`) | tool offsets and parameters written by the program are not applied |
+| `SystemVariable` | `variables` | the block writes these variables of the control (`#2001=…`, `#3000=1`; `gcode.system_variables`), or may write them under a condition not known; work offsets ncpath follows are not reported. The block may be drawn too, if it also moves | what the write does on the control (a tool offset, a parameter, an alarm) is not applied; no position is lost. Correct `gcode.system_variables` if your control has common variables there |
 | `ForeignAxis` | `axes` | a move of an axis of the dialect the machine model does not have (`A` on a B/C table) | the block is not drawn; the other axes in it end where it says, later blocks are built as if these axes had not moved. Use a machine model with these axes, or accept the gap |
 
 ## Subprogram calls
@@ -70,7 +71,7 @@ skipped as `Subprogram` and `why` says what stopped it:
 | `Ambiguous` | names a program or block that is in the file twice, or a packed number (see `packed_repeat`), or has both a call and a local call (`M98` and `M97`), so it does not say which it is | |
 | `NoReturn` | runs a body without a return before the next program, a `%`, a program end or the end of the file | |
 | `ReturnJump` | runs a body that returns with a jump (`M99 P`) | |
-| `MacroStatements` | runs a body with macro statements (`#1=…`, `IF`, `GOTO`, `WHILE`) | ncpath does not run them |
+| `MacroStatements` | runs a body with a jump or a loop (`GOTO`, `IF … GOTO`, `WHILE`), or a macro statement ncpath does not read; any macro statement where macros are not followed (`gcode.macros`) | see [macro variables](macros.md#subprograms) |
 | `Recursive` | runs a body it is already inside | |
 | `TooDeep` | is deeper than `gcode.subprograms.max_depth` | |
 | `TooManyLines` | would read more lines than `gcode.subprograms.max_lines`, with the calls inside it | raise the limit |
@@ -82,8 +83,11 @@ expanded when a call inside its body is not.
 
 - **Cutter radius compensation** is reported in `modal.cutter_comp` but not
   applied: the tip is the programmed contour.
-- **Work offsets** are not known to ncpath: blocks in G55 lie in G55's own
-  coordinates. `modal.wcs` tells which system a block is in.
+- **Work offsets** as set on the control are not known to ncpath. A block in
+  `G55` is drawn in `G54`'s coordinates where their difference is known, from
+  `initial.work_offsets` or what the program writes; otherwise it lies in
+  `G55`'s own. `modal.wcs` tells which system a block is in, `modal.offset`
+  the difference (`null` for an axis where it is not known).
 - **Program end** (`M30`, `M2`, `M99` by default) of the main program stops
   reading. `summary.program_end` says where, and how many lines with words
   follow it that no expanded call read.

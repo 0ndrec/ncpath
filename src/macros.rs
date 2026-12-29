@@ -144,7 +144,7 @@ impl Memory {
     }
 
     /// The number a variable is kept under.
-    fn canonical(&self, n: u32) -> u32 {
+    pub(crate) fn canonical(&self, n: u32) -> u32 {
         self.aliases.get(&n).copied().unwrap_or(n)
     }
 
@@ -175,30 +175,42 @@ impl Memory {
 
     /// Runs one macro statement, the text of an nclex `Macro` token:
     /// `#n=expr`, `IF [cond] THEN #n=expr`, `IF [cond] GOTO n`, or a jump or
-    /// loop keyword.
-    pub(crate) fn run(&mut self, text: &str) {
+    /// loop keyword. The number of the variable it writes, or may write when
+    /// its condition is not known; `None` for no variable, or one whose
+    /// number is not known.
+    pub(crate) fn run(&mut self, text: &str) -> Option<u32> {
         let text = text.trim();
         if text.starts_with('#') {
-            match assignment(text, self) {
-                Some((Target::Var(n), v)) => self.set(n, v),
-                None => {}
-                Some((Target::Unknown, _)) => self.lose(),
-            }
-            return;
+            return match assignment(text, self) {
+                Some((Target::Var(n), v)) => {
+                    self.set(n, v);
+                    Some(n)
+                }
+                // A variable alone writes nothing.
+                None if !text.contains('=') => None,
+                // A number not known, or a syntax not read.
+                Some((Target::Unknown, _)) | None => {
+                    self.lose();
+                    None
+                }
+            };
         }
         let Some((cond, then)) = conditional(text) else {
             // GOTO, WHILE, DO, END: control flow ncpath does not follow.
             self.lose();
-            return;
+            return None;
         };
         let known = condition(cond, self);
         match then {
             Then::Statement(statement) => match known {
-                Some(true) => self.run(statement),
+                Some(true) => return self.run(statement),
                 Some(false) => {}
                 None => match assignment(statement, self) {
                     // Either the old value or the new one.
-                    Some((Target::Var(n), _)) => self.set(n, Val::Unknown),
+                    Some((Target::Var(n), _)) => {
+                        self.set(n, Val::Unknown);
+                        return Some(n);
+                    }
                     _ => self.lose(),
                 },
             },
@@ -209,6 +221,20 @@ impl Memory {
             }
             Then::Other => self.lose(),
         }
+        None
+    }
+}
+
+/// Whether the control goes on to the next line after the statement,
+/// whatever the variables are: an assignment, or `IF [cond] THEN` and one.
+/// A jump or a loop, and a syntax ncpath does not read, may go elsewhere.
+pub(crate) fn runs_on(text: &str) -> bool {
+    let text = text.trim();
+    let assigns = |t: &str| assignment(t, &NoVars).is_some();
+    match conditional(text) {
+        Some((_, Then::Statement(statement))) => assigns(statement),
+        Some(_) => false,
+        None => assigns(text),
     }
 }
 
@@ -1145,6 +1171,40 @@ mod tests {
         assert_eq!(m.get(1), Val::Num(1.0));
     }
 
+    #[test]
+    fn a_statement_says_which_variable_it_writes() {
+        let mut m = Memory::default();
+        assert_eq!(m.run("#1=1"), Some(1));
+        assert_eq!(m.run("#[3000+#1]=2"), Some(3001));
+        assert_eq!(m.run("IF[#1EQ1]THEN#3000=1"), Some(3000));
+        assert_eq!(m.run("IF[#1EQ2]THEN#3000=1"), None);
+        // It may write it.
+        assert_eq!(m.run("IF[#500EQ2]THEN#3006=1"), Some(3006));
+        assert_eq!(m.run("#1"), None);
+        assert_eq!(m.get(1), Val::Num(1.0));
+        // Which one is not known: every variable is lost.
+        assert_eq!(m.run("#[1.5!]=2"), None);
+        assert_eq!(m.get(1), Val::Unknown);
+    }
+
+    #[test]
+    fn only_assignments_run_on_to_the_next_line() {
+        for text in ["#1=5", " #[#1+1] = #2", "IF [#1 EQ 2] THEN #3=5"] {
+            assert!(runs_on(text), "{text}");
+        }
+        for text in [
+            "#1",
+            "#[1!]=2",
+            "GOTO5",
+            "IF[#1EQ2]GOTO5",
+            "IF[#1EQ2]THEN GOTO5",
+            "WHILE[#1LT2]DO1",
+            "END1",
+        ] {
+            assert!(!runs_on(text), "{text}");
+        }
+    }
+
     proptest::proptest! {
         #[test]
         fn no_input_panics(text in "[#\\[\\]0-9.+*/ ,=A-Z-]{0,80}") {
@@ -1153,6 +1213,7 @@ mod tests {
             let _ = condition(&text, &m);
             m.run(&text);
             m.run(&format!("IF[{text}]THEN#1={text}"));
+            runs_on(&text);
         }
     }
 

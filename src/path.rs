@@ -10,16 +10,16 @@ use crate::arc::{ArcError, ArcMove, ArcRules};
 use crate::gcode::{Code, DrillKind, GCode, LostAxes, ReportAs, ReturnLevel};
 use crate::geom::{Frame, V3, Z, dist, dot, lerp3, normalize, slerp};
 use crate::kinematics::Kinematics;
-use crate::macros::{Memory, Val, Vars, add};
+use crate::macros::{Memory, NoVars, Val, Vars, add};
 use crate::rapid::{Joints, dogleg};
-use crate::settings::{DialectSource, Rapid, Settings};
+use crate::settings::{Rapid, Settings};
+use crate::states::ModalStates;
 use crate::subprogram::{NotExpanded, Role, expand};
 use crate::words::Words;
 use nclex::lex::TokenKind;
 use nclex::modal::{self, Distance, FeedMode, Motion, Plane, SpeedMode};
 use nclex::program::{Line, Program};
-use nclex::query::tool_loads;
-use nclex::state::{State, states};
+use nclex::state::State;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -95,9 +95,9 @@ pub struct Modal {
     pub units: Units,
     /// Work coordinate system: `G54` ... `G59`, `G54.1 P1` ..., or the code
     /// of a preset (`G92`, `G50` on a lathe) given where the tool's position
-    /// was unknown, which begins a system of its own. The offset values are
-    /// unknown to the program: blocks of different systems each lie in their
-    /// own.
+    /// was unknown, which begins a system of its own. Blocks of different
+    /// systems are drawn in `G54`'s coordinates by `offset`, where it is
+    /// known.
     pub wcs: String,
     /// The tool in the spindle, or at the cutting position of a turret: the
     /// `T` of the last load. A code of the dialect's effect `tool-change`
@@ -273,6 +273,13 @@ pub enum SkipReason {
     ToolAxisControl { angles: Option<[f64; 2]> },
     /// Offset or parameter data setting (`G10`, `G11`) is not modelled.
     OffsetData { code: String },
+    /// The block writes these variables of the control
+    /// (`gcode.system_variables`): a tool offset, a parameter, an alarm
+    /// (`#3000=1`). What the write does on the control is not modelled; the
+    /// variables keep their values for the program. Under `IF … THEN` with a
+    /// condition not known, it may write them. The work offsets ncpath
+    /// follows are not reported.
+    SystemVariable { variables: Vec<u32> },
     /// Threading (`G32`) is not built: the spindle and the feed are
     /// synchronised. The tool ends where the block says.
     Threading { code: String },
@@ -497,8 +504,6 @@ struct Tracker {
     units: Option<Units>,
     /// The units the feed was last given in.
     feed_units: Option<Units>,
-    /// The feed was last given by a word that was not read (`F#1`).
-    feed_unread: bool,
     /// Where a drilling cycle returns after each hole (`G98`, `G99`).
     return_level: ReturnLevel,
     /// The data of the active drilling cycle; `None` outside one.
@@ -658,7 +663,8 @@ struct View {
 pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, String> {
     let m: &dyn Kinematics = &settings.machine;
     let g = &settings.gcode;
-    let e = expand(original, g).map_err(|err| format!("expanding subprograms: {err}"))?;
+    let macros = settings.follows_macros();
+    let e = expand(original, g, macros).map_err(|err| format!("expanding subprograms: {err}"))?;
     let program = e.program();
     let d = program.dialect();
     let lathe = settings.machine.lathe();
@@ -725,17 +731,23 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         .lines_in(0..walk_end)
         .map(|line| line.facts().block_number().map(|n| n as f64))
         .collect();
+    // The dialect's codes with an effect.
+    let codes_with = |effect: fn(modal::Effect) -> bool| {
+        d.codes()
+            .filter(move |(_, _, code)| code.effects().iter().any(effect))
+            .map(|(letter, number, _)| Code {
+                letter: letter.to_ascii_uppercase(),
+                number: number.to_f64(),
+            })
+    };
+    // Codes that load the tool; without one, the tool word loads.
+    let load_codes: Vec<Code> = codes_with(|e| matches!(e, modal::Effect::ToolChange)).collect();
+    let tool_letter = d
+        .address(nclex::dialect::WordRole::Tool)
+        .map(|a| a.to_ascii_uppercase());
     // Codes that end modal threading: those of another motion.
-    let motion_codes: Vec<Code> = d
-        .codes()
-        .filter(|(letter, _, code)| {
-            letter.eq_ignore_ascii_case(&'G')
-                && code
-                    .effects()
-                    .iter()
-                    .any(|e| matches!(e, modal::Effect::Motion(_)))
-        })
-        .map(|(_, number, _)| Code::g(number.to_f64()))
+    let motion_codes: Vec<Code> = codes_with(|e| matches!(e, modal::Effect::Motion(_)))
+        .filter(|code| code.letter == 'G')
         .chain(g.turning.cycles.iter().copied())
         .chain(g.turning.contour_cycles.iter().copied())
         .collect();
@@ -766,7 +778,7 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         m,
         g,
         settings,
-        macros: evaluates_macros(settings),
+        macros,
         memory: Memory::new(
             initial_vars,
             g.work_offsets
@@ -812,7 +824,6 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             contour: None,
             units: None,
             feed_units: None,
-            feed_unread: false,
             return_level: g.drilling.default_return,
             cycle: None,
         },
@@ -824,27 +835,44 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         },
         ..Toolpath::default()
     };
-    // Of the expanded lines, so in the order they run.
-    let mut loads = tool_loads(program.lines_in(0..walk_end)).peekable();
-    for (walk, (line, state)) in states(program).enumerate().take(walk_end) {
-        while let Some(load) = loads.next_if(|load| load.line().index() <= walk) {
-            b.tool = load.tool();
-        }
-        let w = if b.macros {
-            Words::read(&line, &b.memory)
+    let mut states = ModalStates::new(program);
+    // The expanded lines, so in the order they run.
+    for (walk, line) in program.lines().enumerate().take(walk_end) {
+        let (w, state) = if b.macros {
+            (
+                Words::read(&line, &b.memory),
+                states.after(&line, &b.memory),
+            )
         } else {
-            Words::of(&line)
+            (Words::of(&line), states.after(&line, &NoVars))
         };
+        let state = state.map_err(|err| format!("line {}: {err}", e.line(walk) + 1))?;
+        let loads = if load_codes.is_empty() {
+            tool_letter.is_some_and(|t| w.get(t).is_some() || w.unread().contains(&t))
+        } else {
+            w.any(&load_codes).is_some()
+        };
+        if loads {
+            b.tool = state.tool();
+        }
         let at = e.line(walk);
         let outcome = b.block(&line, &state, &w, e.role(walk), walk);
+        let mut set = Vec::new();
         if b.macros {
             // A call not expanded may write any variable.
             if matches!(outcome, Outcome::Skip(SkipReason::Subprogram { .. })) {
                 b.memory.lose();
             }
             for token in line.tokens() {
-                if matches!(token.kind(), TokenKind::Macro) {
-                    b.memory.run(token.text());
+                match token.kind() {
+                    TokenKind::Macro => set.extend(
+                        b.memory
+                            .run(token.text())
+                            .filter(|&n| b.sets_the_control(n)),
+                    ),
+                    // A variable by name (`#_OFSX=…`): which, is not read.
+                    TokenKind::Other if token.text() == "#" => b.memory.lose(),
+                    _ => {}
                 }
             }
         }
@@ -876,6 +904,13 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             Outcome::Nothing => {}
             Outcome::Fail(err) => return Err(format!("line {}: {err}", at + 1)),
         }
+        if !set.is_empty() {
+            out.skipped.push(Skipped {
+                line: at,
+                calls: e.calls(walk).to_vec(),
+                reason: SkipReason::SystemVariable { variables: set },
+            });
+        }
         if Some(walk) == e.end()
             && let Some(code) = w.any(&g.program_end)
         {
@@ -889,22 +924,11 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
     Ok(out)
 }
 
-/// Whether macro statements and macro values are evaluated: as
-/// `gcode.macros` says, or when it is `null`, under the built-in dialects of
-/// controls with FANUC Custom Macro B. Another dialect's macro language
-/// differs, and so may a dialect file's.
-fn evaluates_macros(settings: &Settings) -> bool {
-    settings.gcode.macros.unwrap_or_else(|| {
-        matches!(&settings.dialect, DialectSource::Builtin(name)
-            if ["fanuc-mill", "fanuc-turn", "haas-mill"].contains(&name.as_str()))
-    })
-}
-
 struct Builder<'a> {
     m: &'a dyn Kinematics,
     g: &'a GCode,
     settings: &'a Settings,
-    /// Macro statements and values are followed (`evaluates_macros`).
+    /// Macro statements and values are followed (`Settings::follows_macros`).
     macros: bool,
     /// The program's variables, work offsets among them.
     memory: Memory,
@@ -1019,6 +1043,20 @@ impl Builder<'_> {
         true
     }
 
+    /// Whether a write to variable `n` sets something on the control that
+    /// ncpath does not follow.
+    fn sets_the_control(&self, n: u32) -> bool {
+        let system =
+            |&(first, last): &(u32, Option<u32>)| n >= first && last.is_none_or(|last| n <= last);
+        let offset = || {
+            let axis = self.g.work_offsets.axis_of(self.memory.canonical(n));
+            // Offsets are not applied on a lathe, nor of an axis the
+            // machine does not have.
+            !self.lathe && axis.is_some() && self.control.contains(&axis)
+        };
+        self.g.system_variables.iter().any(system) && !offset()
+    }
+
     /// Axes mentioned in the line, by an absolute word or an incremental
     /// address.
     fn mentioned(&self, w: &Words) -> Vec<usize> {
@@ -1088,13 +1126,8 @@ impl Builder<'_> {
     ) -> Outcome {
         let g = self.g;
         let units = Units::of(state);
-        if let Some(f) = self.feed_letter {
-            if w.get(f).is_some() {
-                self.t.feed_units = Some(units);
-                self.t.feed_unread = false;
-            } else if w.unread().contains(&f) {
-                self.t.feed_unread = true;
-            }
+        if self.feed_letter.is_some_and(|f| w.get(f).is_some()) {
+            self.t.feed_units = Some(units);
         }
         if !self.lathe {
             self.cycle_data(state, w);
@@ -1887,7 +1920,7 @@ impl Builder<'_> {
     /// The feed of a move in units per minute; `None` for a rapid and when
     /// unknown.
     fn feed(&self, state: &State, units: Units, rapid: bool) -> Option<f64> {
-        if rapid || self.t.feed_unread {
+        if rapid {
             return None;
         }
         // Given in other units: not converted.
@@ -2503,9 +2536,9 @@ mod tests {
         let src = "G21G90G17G0X0Y0Z5.\nT7M16\nT8\nG1X10.F100\nM30\n";
         let mut s = Settings::default();
         s.initial.position = [Some(0.0); 5];
-        s.dialect = DialectSource::Builtin("haas-mill".into());
+        s.dialect = crate::settings::DialectSource::Builtin("haas-mill".into());
         assert_eq!(tools(&run_with(src, &s)), [(0, None), (3, Some(7))]);
-        s.dialect = DialectSource::Builtin("fanuc-mill".into());
+        s.dialect = crate::settings::DialectSource::Builtin("fanuc-mill".into());
         assert_eq!(tools(&run_with(src, &s)), [(0, None), (3, None)]);
     }
 
@@ -3493,6 +3526,33 @@ mod tests {
     }
 
     #[test]
+    fn codes_feeds_speeds_and_tools_by_a_variable_count() {
+        let src = "G21G90G17G0X0Y0Z5.\n#1=1\n#2=300.\n#3=7\nT#3M6\nS[#2*4]M3\n\
+                   G1X10.F100.\nG0X20.\nG#1X30.F#2\nX40.\nT#1\nX50.S#0F#0\nF#500S#500\nX60.\nM30\n";
+        let mut s = Settings::default();
+        s.initial.position = [Some(0.0); 5];
+        let got: Vec<_> = run_with(src, &s)
+            .segments
+            .iter()
+            .filter(|g| g.line > 0)
+            .map(|g| (g.line, g.kind, g.feed, g.modal.speed, g.modal.tool.unwrap()))
+            .collect();
+        let v = Some;
+        assert_eq!(
+            got,
+            [
+                (6, Kind::Linear, v(100.0), v(1200.0), 7),
+                (7, Kind::Rapid, None, v(1200.0), 7),
+                (8, Kind::Linear, v(300.0), v(1200.0), 7),
+                (9, Kind::Linear, v(300.0), v(1200.0), 7),
+                (11, Kind::Linear, v(300.0), v(1200.0), 7),
+                // #500 is not known.
+                (13, Kind::Linear, None, None, 7),
+            ]
+        );
+    }
+
+    #[test]
     fn a_vacant_word_is_left_out() {
         let src = "G90G0X0Y0Z10.\nX4.\n#1=#0\nG0X#1Y5.\nM30\n";
         assert!(reasons(src)[1..].is_empty());
@@ -3722,6 +3782,98 @@ mod tests {
             tp.skipped.last().map(|k| &k.reason),
             Some(SkipReason::ValueNotRead { .. })
         ));
+    }
+
+    /// The variables reported as the control's, by line.
+    fn system_writes(src: &str, s: &Settings) -> Vec<(usize, Vec<u32>)> {
+        run_with(src, s)
+            .skipped
+            .iter()
+            .filter_map(|k| match &k.reason {
+                SkipReason::SystemVariable { variables } => Some((k.line, variables.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_write_to_a_variable_of_the_control_is_reported() {
+        let s = Settings::default();
+        let src = "#1=1\n#500=2.\n#2001=5.\n#[3000+#1]=0\nIF[#1EQ2]THEN#3000=1\n\
+                   IF[#600EQ2]THEN#3000=1\n#5241=#5221+5.\n#5201=1.\n#7001=3.\n#2502=4.\n\
+                   #5226=1.\nG0X0\nM30\n";
+        // #5241 (G55 X), #5201 (external), #7001 (G54.1 P1 X) and #2502 (an
+        // older number of #5241) are followed; #5226 is the offset of an axis
+        // the machine does not have.
+        assert_eq!(
+            system_writes(src, &s),
+            [
+                (2, vec![2001]),
+                (3, vec![3001]),
+                (5, vec![3000]),
+                (10, vec![5226])
+            ]
+        );
+        // It moves nothing: positions stay known.
+        let src = "G90G0X0Y0Z10.\n#3006=1\nG0X5.\nM30\n";
+        assert_eq!(xy_ends(src), [(2, 5.0, 0.0)]);
+        // In a body, at each repetition; not with macros off.
+        let src = "M98P2L2\nM30\nO2\n#3006=1\nM99\n";
+        assert_eq!(system_writes(src, &s), [(3, vec![3006]), (3, vec![3006])]);
+        let mut off = Settings::default();
+        off.gcode.macros = Some(false);
+        assert!(system_writes(src, &off).is_empty());
+    }
+
+    #[test]
+    fn system_variables_follow_the_settings_not_fanucs_numbers() {
+        let mut s = Settings::default();
+        s.gcode.system_variables = vec![(50, None), (10, Some(12))];
+        s.gcode.work_offsets.variables = Some(crate::gcode::OffsetVariables {
+            stride: 6,
+            external: None,
+            first: 55,
+            extended: Vec::new(),
+            older: None,
+        });
+        s.validate().unwrap();
+        // #55 is the offset of X, the first axis: followed.
+        let src = "#9=1\n#10=1\n#12=1\n#13=1\n#50=1\n#55=1\n#2001=1\nM30\n";
+        assert_eq!(
+            system_writes(src, &s),
+            [(1, vec![10]), (2, vec![12]), (4, vec![50]), (6, vec![2001])]
+        );
+        s.gcode.system_variables = Vec::new();
+        assert!(system_writes(src, &s).is_empty());
+        s.gcode.system_variables = vec![(60, Some(50))];
+        assert!(s.validate().unwrap_err().contains("system_variables"));
+    }
+
+    #[test]
+    fn a_lathes_offsets_are_not_followed_so_a_write_is_reported() {
+        let mut s = Settings::default();
+        s.dialect = crate::settings::DialectSource::Builtin("fanuc-turn".into());
+        s.machine =
+            serde_json::from_str(r#"{"type":"Lathe","travel":[[-5,160],[-400,110]],"tools":[]}"#)
+                .unwrap();
+        s.validate().unwrap();
+        assert_eq!(system_writes("#5241=1.\nM30\n", &s), [(0, vec![5241])]);
+    }
+
+    #[test]
+    fn a_called_body_runs_its_assignments_at_each_repetition() {
+        let src = "G90G0X0Y0Z10.\n#1=0\nM98P2L3\nG0Y#1\nM30\n\
+                   O2\n#1=#1+5.\nIF[#1GT5.]THEN#2=#1\nG0X#1\nM99\n";
+        assert_eq!(xy_ends(src), [(8, 15.0, 0.0), (3, 15.0, 15.0)]);
+    }
+
+    #[test]
+    fn a_variable_written_by_name_loses_every_variable() {
+        let src = "G90G0X0Y0Z10.\n#1=5.\n#_OFSX=1.\nG0X#1\nM30\n";
+        assert_eq!(
+            reasons(src).last(),
+            Some(&(3, SkipReason::ValueNotRead { words: vec!['X'] }))
+        );
     }
 
     #[test]
