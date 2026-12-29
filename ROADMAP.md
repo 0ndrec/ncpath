@@ -183,8 +183,7 @@ that is not yet tested against a control or a simulator stays skipped.
 Status on dev-0.4: the steps of macro variables and work offsets below are in
 (docs/macros.md, `gcode.work_offsets`), with a view of the offsets in the
 demo. Open: `#14001` as another number of `#7001`, and Haas's `#10100` of
-`#100`; the modes after a `G` code that is not read; a report for a block with
-a named variable that the dialect does not give (`X#_OFSX`).
+`#100`; a report for a jump or a loop, whose lines are built as they come.
 
 - **Macro variables** (FANUC Custom Macro B), evaluated by ncpath: nclex
   lexes macros and does not run them, by its goals. Steps, each with its

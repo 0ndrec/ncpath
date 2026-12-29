@@ -12,8 +12,14 @@ pub(crate) struct Words {
     value: [Option<f64>; 26],
     /// Addresses whose value is not a number ncpath can read: a macro
     /// variable or an expression (`X#500`, `X[1+2]`) whose value is not
-    /// known, or a number out of range. In the order they come.
+    /// known, or a number out of range; or the letter stands before text
+    /// that is no value (`X#_OFSX`, `X-`). In the order they come.
     unread: Vec<char>,
+    /// The pieces of the line that are no word, comment or statement to
+    /// nclex, as written: what they do is not known.
+    text: Vec<String>,
+    /// Every letter in `text`.
+    text_letters: Vec<char>,
 }
 
 impl Words {
@@ -30,8 +36,27 @@ impl Words {
             m: Vec::new(),
             value: [None; 26],
             unread: Vec::new(),
+            text: Vec::new(),
+            text_letters: Vec::new(),
         };
+        // Where the last piece of text not read ends.
+        let mut text_end = None;
         for token in line.tokens() {
+            if token.kind() == TokenKind::Other {
+                let (span, text) = (token.span(), token.text());
+                match w.text.last_mut() {
+                    Some(piece) if text_end == Some(span.start) => piece.push_str(text),
+                    _ => w.text.push(text.to_string()),
+                }
+                text_end = Some(span.end);
+                w.text_letters.extend(letters(text));
+                // The last of a run of letters is the address of the value
+                // that should follow.
+                if let Some(a) = letters(text).last() {
+                    w.not_read(a);
+                }
+                continue;
+            }
             let TokenKind::Word { address, value } = token.kind() else {
                 continue;
             };
@@ -49,22 +74,39 @@ impl Words {
                 ('G', Read::Number(x)) => w.g.push(x),
                 ('M', Read::Number(x)) => w.m.push(x),
                 (a @ 'A'..='Z', Read::Number(x)) => w.value[slot(a)] = Some(x),
-                (a @ 'A'..='Z', _) => {
-                    // A later number for the same address does not make it
-                    // read: the control may take either.
-                    if !w.unread.contains(&a) {
-                        w.unread.push(a);
-                    }
-                }
+                (a @ 'A'..='Z', _) => w.not_read(a),
                 _ => {}
             }
         }
         w
     }
 
+    /// Notes an address whose value is not read. A later number for the same
+    /// address does not make it read: the control may take either.
+    fn not_read(&mut self, address: char) {
+        if !self.unread.contains(&address) {
+            self.unread.push(address);
+        }
+    }
+
     /// The addresses whose value could not be read, in the order they come.
     pub(crate) fn unread(&self) -> &[char] {
         &self.unread
+    }
+
+    /// The pieces of the line that nclex could not read.
+    pub(crate) fn text(&self) -> &[String] {
+        &self.text
+    }
+
+    /// Whether every word of the line is read.
+    pub(crate) fn is_read(&self) -> bool {
+        self.unread.is_empty() && self.text.is_empty()
+    }
+
+    /// Whether the line may give a value for the address that is not read.
+    pub(crate) fn may_have(&self, address: char) -> bool {
+        self.unread.contains(&address) || self.text_letters.contains(&address)
     }
 
     /// Whether the line has the code.
@@ -88,6 +130,13 @@ impl Words {
             .map(char::from)
             .filter(|&a| self.value[slot(a)].is_some())
     }
+}
+
+/// The letters of `text`, in upper case.
+pub(crate) fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars()
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_uppercase())
 }
 
 /// The value of a word as read.

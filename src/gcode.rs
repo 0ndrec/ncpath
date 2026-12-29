@@ -97,6 +97,58 @@ fn codes(list: &[Code]) -> Vec<Code> {
     list.to_vec()
 }
 
+/// What a G code can change for the blocks after it.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+pub enum ModeGroup {
+    /// The kind of motion: `G0`, `G1`, `G2`, a cycle, `G80`.
+    Motion,
+    /// The plane of arcs: `G17`, `G18`, `G19`.
+    Plane,
+    /// Absolute or incremental words: `G90`, `G91`.
+    Distance,
+    /// `G20`, `G21`.
+    Units,
+    /// The work coordinate system: `work_offsets.codes` and `extended`.
+    WorkSystem,
+    /// The work coordinate shifts of the axes the block names: `shifts`.
+    Shifts,
+    /// TCP on or off: `tcp`.
+    Tcp,
+    /// Coordinate transforms and the tilted plane: `transforms`,
+    /// `tilted_plane`.
+    Transforms,
+    /// Where a drilling cycle returns: `G98`, `G99`.
+    CycleReturn,
+    /// Feed per minute or per revolution: `G94`, `G95`. While it is not
+    /// known, blocks are built with the feed `null`.
+    FeedMode,
+    /// What `S` is: `G97`, `G96`. While it is not known, blocks are built
+    /// with the speed `null`.
+    SpeedMode,
+    /// `G40`, `G41`, `G42`. While it is not known, blocks are built with
+    /// `cutter_comp` `null`.
+    CutterComp,
+}
+
+impl ModeGroup {
+    pub const ALL: [Self; 12] = [
+        Self::Motion,
+        Self::Plane,
+        Self::Distance,
+        Self::Units,
+        Self::WorkSystem,
+        Self::Shifts,
+        Self::Tcp,
+        Self::Transforms,
+        Self::CycleReturn,
+        Self::FeedMode,
+        Self::SpeedMode,
+        Self::CutterComp,
+    ];
+}
+
 /// Program codes and word letters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -134,6 +186,12 @@ pub struct GCode {
     /// alarm), so it is reported as `SystemVariable`, unless ncpath follows
     /// it (`work_offsets.variables`). The others only hold values.
     pub system_variables: Vec<(u32, Option<u32>)>,
+    /// What a `G` word whose value ncpath does not know (`G#1`) may have
+    /// changed. Each of these is unknown after it, until the program gives
+    /// it by a code of its own, and a block that needs one is skipped as
+    /// `ModeNotKnown`. All of them by default; leave out only what the `G`
+    /// words of your programs are known not to change.
+    pub unread_g_code: Vec<ModeGroup>,
     /// Moves in machine coordinates and through a reference point.
     pub machine_coordinates: Vec<Code>,
     /// Probing move.
@@ -761,6 +819,7 @@ impl Default for GCode {
             macros: None,
             // FANUC: #1000 and up.
             system_variables: vec![(1000, None)],
+            unread_g_code: ModeGroup::ALL.to_vec(),
             machine_coordinates: codes(&[g(27.0), g(28.0), g(29.0), g(30.0), g(53.0)]),
             probe: codes(&[g(31.0)]),
             transforms: vec![

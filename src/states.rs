@@ -7,6 +7,7 @@
 //! such a word is walked as it is.
 
 use crate::macros::{Val, Vars, eval};
+use crate::words::letters;
 use nclex::dialect::WordRole;
 use nclex::lex::{TokenKind, Value};
 use nclex::program::{Line, Program};
@@ -82,13 +83,29 @@ impl<'p> ModalStates<'p> {
     }
 
     /// The text of the line with the macro values of the words that set the
-    /// state written out; `None` when it has none. A vacant value leaves its
-    /// word out, as on the control.
+    /// state written out, and those not read as unknown; `None` when it has
+    /// none. A vacant value leaves its word out, as on the control.
     fn written_out(&self, line: &Line<'_>, vars: &impl Vars) -> Option<String> {
         let mut out = None;
         // Up to where the line's content is in `out`.
         let mut done = 0;
         for token in line.tokens() {
+            // A letter before text that is no value (`F#_FEED`): the value
+            // is not known.
+            if token.kind() == TokenKind::Other
+                && let Some(address) = letters(token.text()).last()
+                && self.letters.contains(&address)
+            {
+                let out: &mut String = out.get_or_insert_default();
+                let end = token.span().end;
+                out.push_str(&line.text()[done..end]);
+                done = end;
+                out.push(' ');
+                out.push(address);
+                out.push_str(UNKNOWN);
+                out.push(' ');
+                continue;
+            }
             let TokenKind::Word {
                 address,
                 value: Value::Expression(expression),

@@ -7,7 +7,7 @@
 //! as motion.
 
 use crate::arc::{ArcError, ArcMove, ArcRules};
-use crate::gcode::{Code, DrillKind, GCode, LostAxes, ReportAs, ReturnLevel};
+use crate::gcode::{Code, DrillKind, GCode, LostAxes, ModeGroup, ReportAs, ReturnLevel};
 use crate::geom::{Frame, V3, Z, dist, dot, lerp3, normalize, slerp};
 use crate::kinematics::Kinematics;
 use crate::macros::{Memory, NoVars, Val, Vars, add};
@@ -22,6 +22,7 @@ use nclex::program::{Line, Program};
 use nclex::state::State;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Kind of motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -111,9 +112,14 @@ pub struct Modal {
     /// under constant surface speed (G96), where S is a surface speed and the
     /// revolutions change with the tool position.
     pub speed: Option<f64>,
-    pub spindle: Spindle,
-    pub coolant: bool,
-    pub cutter_comp: CutterComp,
+    /// `null` after an `M` word whose value is not known, until the program
+    /// starts or stops the spindle.
+    pub spindle: Option<Spindle>,
+    /// `null` in the same case, until the program turns it on or off.
+    pub coolant: Option<bool>,
+    /// `null` after a `G` word whose value is not known, until the program
+    /// gives it (`gcode.unread_g_code`).
+    pub cutter_comp: Option<CutterComp>,
     /// The work coordinate shift the block is drawn with (`G52` and `G92`
     /// together), `[x, y, z, tilt, rotary]`: the tip of `X0` is at the shift.
     /// Left out when there is none.
@@ -153,21 +159,21 @@ impl Modal {
             length_offset: state.length_offset(),
             speed: rpm(state),
             spindle: match state.spindle() {
-                modal::Spindle::Clockwise => Spindle::Cw,
-                modal::Spindle::CounterClockwise => Spindle::Ccw,
-                modal::Spindle::Stopped => Spindle::Stopped,
+                modal::Spindle::Clockwise => Some(Spindle::Cw),
+                modal::Spindle::CounterClockwise => Some(Spindle::Ccw),
+                modal::Spindle::Stopped => Some(Spindle::Stopped),
                 other => {
                     return Err(format!(
                         "nclex reports a spindle state {other:?} that this ncpath does not know"
                     ));
                 }
             },
-            coolant: state.coolant(),
-            cutter_comp: match state.compensation() {
+            coolant: Some(state.coolant()),
+            cutter_comp: Some(match state.compensation() {
                 modal::Compensation::Off => CutterComp::Off,
                 modal::Compensation::Left => CutterComp::Left,
                 modal::Compensation::Right => CutterComp::Right,
-            },
+            }),
         })
     }
 }
@@ -255,10 +261,22 @@ pub enum SkipReason {
     /// variable or an expression it cannot compute (`X#500` before the
     /// program writes `#500`, any under a dialect without FANUC macros), or
     /// a number out of range. The block is not followed: the axes it names
-    /// are unknown after it (all of them for a `G` code, X Y Z in a cycle),
-    /// and so is the feed for an `F` word. A call with such a word is
-    /// `Subprogram`.
+    /// are unknown after it (all of them for a `G` or `M` code, X Y Z in a
+    /// cycle), and so is the feed for an `F` word. The codes in the block
+    /// that are known (`G55`, `G43.4`) take effect. A call with such a word
+    /// is `Subprogram`.
     ValueNotRead { words: Vec<char> },
+    /// The block has text that is no word (`X#_OFSX` with a variable name the
+    /// dialect does not give, `X1O.`, `X-`, `,R2.`): what the control does
+    /// with it is not known. `text` are the pieces, as written. The block is
+    /// not followed, as for `ValueNotRead`.
+    TextNotRead { text: Vec<String> },
+    /// The block moves in a mode that is not known: a `G` word before it had
+    /// a value ncpath does not know (`G#1`) and may have changed `modes`
+    /// (`gcode.unread_g_code`), or the program gave none (axis words before
+    /// the first `G0` or `G1`, or after `G80`). The axes it names are unknown
+    /// after it.
+    ModeNotKnown { modes: Vec<ModeGroup> },
     /// The work coordinate shift along these axes is unknown: `code` set it
     /// by an incremental address (`G50 U10.`), which controls read
     /// differently, or in other units than the path's.
@@ -314,8 +332,9 @@ pub enum CycleNotBuilt {
     /// The block has a word the cycle does not define (`I`, a rotary axis):
     /// what the control does with it is not known.
     UnknownWord,
-    /// A word the cycle needs was never given: the R level `R`, the bottom
-    /// `Z`, or the peck depth `Q` (greater than 0).
+    /// A word the cycle needs was never given, or was last given with a value
+    /// not known: the R level `R`, the bottom `Z`, or the peck depth `Q`
+    /// (greater than 0).
     MissingWord,
     /// The block sets cycle data (`R`, `Q`, `K`) but has no axis word:
     /// whether the control drills a hole there differs.
@@ -508,6 +527,20 @@ struct Tracker {
     return_level: ReturnLevel,
     /// The data of the active drilling cycle; `None` outside one.
     cycle: Option<CycleData>,
+    /// Modes a `G` word not read may have changed, until a code gives them.
+    unknown: BTreeSet<ModeGroup>,
+    /// Transforms such a word may have set or cancelled; not empty while
+    /// `unknown` has `Transforms`.
+    maybe: Vec<Active>,
+    /// The feed was last given while the units were not known.
+    feed_unsure: bool,
+    /// `S` was last given while what it is was not known (`G96`, `G97`).
+    speed_unsure: bool,
+    /// The tool axis vector was last given by a word not read.
+    vector_lost: bool,
+    /// An `M` word not read may have changed the spindle, the coolant.
+    spindle_unknown: bool,
+    coolant_unknown: bool,
 }
 
 /// A level of a drilling cycle (`R`, `Z`) as given.
@@ -558,6 +591,15 @@ enum End {
     Both,
 }
 
+/// The sequence number of a line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Number {
+    None,
+    Is(f64),
+    /// Given by a value that is not known.
+    NotRead,
+}
+
 impl Axes {
     /// The absolute and incremental-address words of axis `k`, scaled.
     fn words(&self, w: &Words, k: usize) -> (Option<f64>, Option<f64>) {
@@ -576,6 +618,16 @@ impl Axes {
             .into_iter()
             .flatten()
             .any(|a| w.unread().contains(&a))
+    }
+
+    /// Whether the block names axis `k`, by a word that is read or in what is
+    /// not.
+    fn may_name(&self, w: &Words, k: usize) -> bool {
+        self.mentions(w, k)
+            || [self.letters[k], self.incremental[k]]
+                .into_iter()
+                .flatten()
+                .any(|a| w.may_have(a))
     }
 
     /// Where the words of the block put axis `k`, in distance mode `absolute`.
@@ -630,6 +682,19 @@ impl Tracker {
 
     fn has(&self, a: Active) -> bool {
         self.active.iter().any(|(b, _)| *b == a)
+    }
+
+    /// Whether the mode is known.
+    fn knows(&self, mode: ModeGroup) -> bool {
+        !self.unknown.contains(&mode)
+    }
+
+    /// The program sets or cancels the transform by a code of its own.
+    fn settle(&mut self, a: Active) {
+        self.maybe.retain(|b| *b != a);
+        if self.maybe.is_empty() {
+            self.unknown.remove(&ModeGroup::Transforms);
+        }
     }
 }
 
@@ -727,9 +792,18 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
     let tracked: [bool; 5] =
         std::array::from_fn(|k| letters[k].is_some() && (used[k] || pos[k].is_none()));
     // The sequence number of each line, to find the end of a cycle's contour.
-    let numbers: Vec<Option<f64>> = program
+    let numbers: Vec<Number> = program
         .lines_in(0..walk_end)
-        .map(|line| line.facts().block_number().map(|n| n as f64))
+        .map(|line| match line.facts().block_number() {
+            Some(n) => Number::Is(n as f64),
+            None if Words::of(&line)
+                .unread()
+                .contains(&d.block_address().to_ascii_uppercase()) =>
+            {
+                Number::NotRead
+            }
+            None => Number::None,
+        })
         .collect();
     // The dialect's codes with an effect.
     let codes_with = |effect: fn(modal::Effect) -> bool| {
@@ -745,11 +819,47 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
     let tool_letter = d
         .address(nclex::dialect::WordRole::Tool)
         .map(|a| a.to_ascii_uppercase());
-    // Codes that end modal threading: those of another motion.
+    // Codes of a motion other than threading, which they end. The cycles of
+    // `turning` are other codes on a mill (`G90`, `G92`).
+    let turning = lathe.map(|_| g.turning.cycles.iter().chain(&g.turning.contour_cycles));
     let motion_codes: Vec<Code> = codes_with(|e| matches!(e, modal::Effect::Motion(_)))
         .filter(|code| code.letter == 'G')
-        .chain(g.turning.cycles.iter().copied())
-        .chain(g.turning.contour_cycles.iter().copied())
+        .chain(turning.into_iter().flatten().copied())
+        .collect();
+
+    // The codes that give each mode a `G` word not read may change. A mode
+    // without codes cannot change.
+    let effects = |effect: fn(modal::Effect) -> bool| codes_with(effect).collect::<Vec<_>>();
+    let mode_codes: Vec<(ModeGroup, Vec<Code>)> = ModeGroup::ALL
+        .into_iter()
+        .filter_map(|mode| {
+            let codes = match mode {
+                ModeGroup::Motion => {
+                    let mut codes = effects(|e| matches!(e, modal::Effect::CancelCycle));
+                    codes.extend(&motion_codes);
+                    if lathe.is_some() {
+                        codes.extend(&g.turning.threading);
+                    }
+                    codes
+                }
+                ModeGroup::Plane => effects(|e| matches!(e, modal::Effect::Plane(_))),
+                ModeGroup::Distance => effects(|e| matches!(e, modal::Effect::Distance(_))),
+                ModeGroup::Units => effects(|e| matches!(e, modal::Effect::Units(_))),
+                ModeGroup::WorkSystem => {
+                    [&g.work_offsets.codes[..], &g.work_offsets.extended].concat()
+                }
+                ModeGroup::Tcp => [&g.tcp.angles[..], &g.tcp.vector, &g.tcp.cancel].concat(),
+                ModeGroup::CycleReturn => {
+                    [&g.drilling.return_initial[..], &g.drilling.return_r].concat()
+                }
+                ModeGroup::FeedMode => effects(|e| matches!(e, modal::Effect::FeedMode(_))),
+                ModeGroup::SpeedMode => effects(|e| matches!(e, modal::Effect::SpeedMode(_))),
+                ModeGroup::CutterComp => effects(|e| matches!(e, modal::Effect::Compensation(_))),
+                // Kept for each axis and each transform.
+                ModeGroup::Shifts | ModeGroup::Transforms => return None,
+            };
+            (!codes.is_empty()).then_some((mode, codes))
+        })
         .collect();
 
     // The axis of each variable of a work offset: the control's order.
@@ -804,8 +914,12 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         foreign,
         numbers,
         motion_codes,
+        mode_codes,
+        spindle_codes: effects(|e| matches!(e, modal::Effect::Spindle(_))),
+        coolant_codes: effects(|e| matches!(e, modal::Effect::Coolant(_))),
         new_system: None,
         feed_letter: program.dialect().address(nclex::dialect::WordRole::Feed),
+        speed_letter: program.dialect().address(nclex::dialect::WordRole::Speed),
         t: Tracker {
             tcp: Tcp::Off,
             frame: None,
@@ -826,6 +940,13 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             feed_units: None,
             return_level: g.drilling.default_return,
             cycle: None,
+            unknown: BTreeSet::new(),
+            maybe: Vec::new(),
+            feed_unsure: false,
+            speed_unsure: false,
+            vector_lost: false,
+            spindle_unknown: false,
+            coolant_unknown: false,
         },
     };
     let mut out = Toolpath {
@@ -855,6 +976,10 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         if loads {
             b.tool = state.tool();
         }
+        if !load_codes.is_empty() && w.unread().contains(&'M') {
+            // It may load the tool.
+            b.tool = None;
+        }
         let at = e.line(walk);
         let outcome = b.block(&line, &state, &w, e.role(walk), walk);
         let mut set = Vec::new();
@@ -870,9 +995,9 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
                             .run(token.text())
                             .filter(|&n| b.sets_the_control(n)),
                     ),
-                    // A variable by a name the dialect does not give
-                    // (`#_OFSX=…`): which, is not read.
-                    TokenKind::Other if token.text() == "#" => b.memory.lose(),
+                    // An assignment not read (`#_OFSX=…` with a name the
+                    // dialect does not give): to which variable, is not known.
+                    TokenKind::Other if token.text() == "=" => b.memory.lose(),
                     _ => {}
                 }
             }
@@ -946,14 +1071,21 @@ struct Builder<'a> {
     /// addresses.
     foreign: Vec<(char, Option<char>)>,
     /// The sequence number (`N`) of each line walked.
-    numbers: Vec<Option<f64>>,
+    numbers: Vec<Number>,
     /// G codes of a motion other than threading.
     motion_codes: Vec<Code>,
+    /// The codes that give each mode a `G` word not read may change.
+    mode_codes: Vec<(ModeGroup, Vec<Code>)>,
+    /// The codes that start or stop the spindle, and the coolant.
+    spindle_codes: Vec<Code>,
+    coolant_codes: Vec<Code>,
     /// The code and axes of a preset of this block that began a system of
     /// its own.
     new_system: Option<(String, Vec<char>)>,
     /// The dialect's feed address.
     feed_letter: Option<char>,
+    /// The dialect's speed address.
+    speed_letter: Option<char>,
     t: Tracker,
 }
 
@@ -1082,7 +1214,7 @@ impl Builder<'_> {
     /// that is one of them.
     fn turning_cycle(&mut self, w: &Words, walk: usize) -> Option<Outcome> {
         if let Some((q, code)) = self.t.contour.clone() {
-            if self.numbers[walk] == Some(q) {
+            if self.numbers[walk] == Number::Is(q) {
                 self.t.contour = None;
             }
             return Some(if self.mentioned(w).is_empty() {
@@ -1097,11 +1229,19 @@ impl Builder<'_> {
         self.t.forget_linear();
         // The control runs on after the contour's last block, if there is one
         // ahead; otherwise only this block is the cycle's.
-        if contour.is_some()
-            && let Some(q) = w.get(t.contour_end)
-            && self.numbers[walk + 1..].contains(&Some(q))
-        {
-            self.t.contour = Some((q, code.clone()));
+        if contour.is_some() {
+            let ahead = &self.numbers[walk + 1..];
+            let end = w.get(t.contour_end);
+            if let Some(q) = end
+                && ahead.contains(&Number::Is(q))
+            {
+                self.t.contour = Some((q, code.clone()));
+            } else if w.may_have(t.contour_end) || end.is_some() && ahead.contains(&Number::NotRead)
+            {
+                // Which block is the last is not known: no number equals
+                // this one, so none after the cycle is built.
+                self.t.contour = Some((f64::NAN, code.clone()));
+            }
         }
         Some(Outcome::Skip(canned(code, CycleNotBuilt::Turning)))
     }
@@ -1117,70 +1257,146 @@ impl Builder<'_> {
         }
     }
 
-    fn block(
-        &mut self,
-        line: &Line<'_>,
-        state: &State,
-        w: &Words,
-        role: Role,
-        walk: usize,
-    ) -> Outcome {
+    /// Notes which modes the block gives by codes of their own, and which it
+    /// may change by a word that is not read.
+    fn modes(&mut self, w: &Words) {
+        for (mode, codes) in &self.mode_codes {
+            if w.any(codes).is_some() {
+                self.t.unknown.remove(mode);
+            }
+        }
+        let wo = &self.g.work_offsets;
+        if w.any(&wo.extended).is_some() && w.may_have(wo.number_word) {
+            // `G54.1 P#1`.
+            self.t.unknown.insert(ModeGroup::WorkSystem);
+        }
+        if w.any(&self.spindle_codes).is_some() {
+            self.t.spindle_unknown = false;
+        }
+        if w.any(&self.coolant_codes).is_some() {
+            self.t.coolant_unknown = false;
+        }
+        if w.unread().contains(&'M') {
+            self.t.spindle_unknown = !self.spindle_codes.is_empty();
+            self.t.coolant_unknown = !self.coolant_codes.is_empty();
+        }
+        if !w.unread().contains(&'G') {
+            return;
+        }
         let g = self.g;
-        let units = Units::of(state);
-        if self.feed_letter.is_some_and(|f| w.get(f).is_some()) {
-            self.t.feed_units = Some(units);
+        for &mode in &g.unread_g_code {
+            match mode {
+                ModeGroup::Shifts => {
+                    for k in (0..5).filter(|&k| self.ax.may_name(w, k)) {
+                        self.t.reshift(k, None, None, "G");
+                    }
+                }
+                ModeGroup::Transforms => {
+                    self.t.maybe = (0..self.g.transforms.len()).map(Active::Rule).collect();
+                    if !self.g.tilted_plane.set.is_empty() {
+                        self.t.maybe.push(Active::TiltedOther);
+                    }
+                    if !self.t.maybe.is_empty() {
+                        self.t.unknown.insert(mode);
+                    }
+                }
+                _ if self.mode_codes.iter().any(|(m, _)| *m == mode) => {
+                    self.t.unknown.insert(mode);
+                    if mode == ModeGroup::Tcp {
+                        self.t.vector_lost = true;
+                    }
+                    if mode == ModeGroup::SpeedMode {
+                        // A new mode needs a new `S`.
+                        self.t.speed_unsure = true;
+                    }
+                }
+                _ => {}
+            }
         }
-        if !self.lathe {
-            self.cycle_data(state, w);
-        }
+    }
 
-        // Turning cycles first: their words are parameters, and their codes
-        // (G92 on a lathe) may be in the lists for a mill.
-        if self.lathe
-            && let Some(outcome) = self.turning_cycle(w, walk)
-        {
-            return outcome;
-        }
-
-        // A word ncpath cannot read: macros are not evaluated, so where the
-        // block goes is unknown.
-        // A call is left to the call rules below, which lose every position
-        // when they cannot follow it.
-        if !w.unread().is_empty() && w.any(&g.subprogram_call).is_none() {
-            // A work offset written with a value not known.
-            if let Some(d) = &g.work_offsets.data
-                && w.has(d.code)
-                && w.get(d.type_word)
-                    .is_none_or(|l| l == d.systems || Some(l) == d.extended)
-            {
+    /// A block with axis words is not built while transforms are, or may be,
+    /// active: what each of them loses. Under a modal macro (`G66`) the block
+    /// calls it, and it may write any variable.
+    fn lose_to_transforms(&mut self) {
+        let rules: Vec<usize> = (0..self.g.transforms.len())
+            .filter(|&i| {
+                let me = Active::Rule(i);
+                self.t.has(me) || self.t.maybe.contains(&me)
+            })
+            .collect();
+        for rule in rules.into_iter().map(|i| &self.g.transforms[i]) {
+            self.lose(rule.lost);
+            if rule.report_as == ReportAs::Subprogram {
                 self.memory.lose();
             }
-            let unread = w.unread();
-            let reads = |k: usize| {
-                [self.ax.letters[k], self.ax.incremental[k]]
-                    .into_iter()
-                    .flatten()
-                    .any(|a| unread.contains(&a))
-            };
-            let cycle = matches!(state.motion(), Some(Motion::Cycle(_)));
-            if unread.contains(&'G') {
-                self.t.forget_all();
-            } else if !not_axis_words(w, g) {
-                // A dwell or data setting moves nothing: its words are not
-                // positions.
-                if cycle {
-                    self.t.forget_linear();
-                }
-                let lost: Vec<usize> = (0..5)
-                    .filter(|&k| reads(k) || self.ax.mentions(w, k))
-                    .collect();
-                self.t.forget(lost);
-            }
-            return Outcome::Skip(SkipReason::ValueNotRead {
-                words: unread.to_vec(),
-            });
         }
+    }
 
+    /// A block with a word whose value is not known, or with text that is no
+    /// word: its codes that are read take effect, and what the rest may
+    /// change is unknown after it.
+    fn not_read(&mut self, state: &State, w: &Words, units: Units) -> Outcome {
+        let g = self.g;
+        let skip = Outcome::Skip(match w.text() {
+            [] => SkipReason::ValueNotRead {
+                words: w.unread().to_vec(),
+            },
+            text => SkipReason::TextNotRead {
+                text: text.to_vec(),
+            },
+        });
+        let unread = |a: char| w.unread().contains(&a);
+        // An `M` code may be a call; a `G` code may be one, or data setting,
+        // if the block has words for it.
+        let arguments = |a: char| !['G', 'M', 'N'].contains(&a);
+        if unread('M')
+            || unread('G') && w.letters().chain(w.unread().iter().copied()).any(arguments)
+        {
+            self.memory.lose();
+        }
+        // A work offset written with a value not known.
+        if let Some(d) = &g.work_offsets.data
+            && w.has(d.code)
+            && w.get(d.type_word)
+                .is_none_or(|l| l == d.systems || Some(l) == d.extended)
+        {
+            self.memory.lose();
+        }
+        if unread('G') || unread('M') {
+            self.t.forget_all();
+        }
+        if (self.t.tcp == Tcp::Vector || w.any(&g.tcp.vector).is_some())
+            && g.tcp.vector_words.iter().any(|&a| w.may_have(a))
+        {
+            self.t.vector_lost = true;
+        }
+        if self.set_up(w, units).is_some() || not_axis_words(w, g) {
+            // The words of a shift, a plane, a dwell or data setting are not
+            // positions.
+            return skip;
+        }
+        if self.lathe {
+            self.threading(w);
+        }
+        let named: Vec<usize> = (0..5).filter(|&k| self.ax.may_name(w, k)).collect();
+        if named.is_empty() && w.any(&g.machine_coordinates).is_some() {
+            self.t.forget_all();
+        }
+        self.t.forget(named);
+        self.lose_to_transforms();
+        if matches!(state.motion(), Some(Motion::Cycle(_))) {
+            self.t.forget_linear();
+            self.cycle_words(state, w);
+        }
+        skip
+    }
+
+    /// Reads the codes that change how the blocks after them are read: the
+    /// work system, TCP, shifts, transforms and the tilted plane. `Some` when
+    /// the block is one of the last three: its axis words are not a move.
+    fn set_up(&mut self, w: &Words, units: Units) -> Option<Outcome> {
+        let g = self.g;
         // Work coordinate system.
         if let Some(code) = w.any(&g.work_offsets.extended) {
             self.t.wcs = match w.get(g.work_offsets.number_word) {
@@ -1191,7 +1407,7 @@ impl Builder<'_> {
             self.t.wcs = code.to_string();
         }
 
-        self.update_work(Units::of(state));
+        self.update_work(units);
 
         // TCP.
         if w.any(&g.tcp.angles).is_some() {
@@ -1204,7 +1420,7 @@ impl Builder<'_> {
 
         // Work coordinate shifts.
         if self.shifts(w, units) {
-            return Outcome::Nothing;
+            return Some(Outcome::Nothing);
         }
 
         // Coordinate transforms the builder does not track.
@@ -1216,21 +1432,31 @@ impl Builder<'_> {
             let had = self.t.frame.is_some() || self.t.has(Active::TiltedOther);
             self.t.frame = None;
             self.t.active.retain(|(a, _)| *a != Active::TiltedOther);
+            self.t.settle(Active::TiltedOther);
             if had {
                 self.t.forget_linear();
             }
-            return Outcome::Nothing;
+            return Some(Outcome::Nothing);
         }
         let set = w.any(&tp.set);
         let incremental = w.any(&tp.incremental);
         if let Some(code) = set.or(incremental) {
             let method = w.get(tp.method_word).unwrap_or(0.0);
-            if method != 0.0 || (incremental.is_some() && self.t.has(Active::TiltedOther)) {
+            // Not known where: a word not read, or units not known.
+            let unsure = !w.is_read() || !self.t.knows(ModeGroup::Units);
+            let inside = incremental.is_some()
+                && (self.t.has(Active::TiltedOther) || self.t.maybe.contains(&Active::TiltedOther));
+            self.t.settle(Active::TiltedOther);
+            if method != 0.0 || unsure || inside {
                 // Other definition methods are not supported; a plane inside
                 // an unknown one is unknown too.
                 self.t.frame = None;
                 if !self.t.has(Active::TiltedOther) {
-                    let label = format!("{code} {}{method}", tp.method_word);
+                    let label = if method != 0.0 {
+                        format!("{code} {}{method}", tp.method_word)
+                    } else {
+                        code.to_string()
+                    };
                     self.t.active.push((Active::TiltedOther, label));
                 }
             } else {
@@ -1248,15 +1474,110 @@ impl Builder<'_> {
             }
             self.t.forget_linear();
             if w.any(&tp.tool_axis_control).is_some() {
-                return self.tool_axis_control();
+                return Some(self.tool_axis_control());
             }
-            return Outcome::Nothing; // the words here are plane parameters
+            return Some(Outcome::Nothing); // the words here are plane parameters
         }
         if w.any(&tp.tool_axis_control).is_some() {
-            return self.tool_axis_control();
+            return Some(self.tool_axis_control());
         }
-        if touched {
-            return Outcome::Nothing;
+        touched.then_some(Outcome::Nothing)
+    }
+
+    /// Threading on a lathe, modal until another motion code.
+    fn threading(&mut self, w: &Words) {
+        if let Some(code) = w.any(&self.g.turning.threading) {
+            self.t.threading = Some(code.to_string());
+        } else if w.any(&self.motion_codes).is_some() {
+            self.t.threading = None;
+        }
+    }
+
+    /// The modes a block that moves needs and that are not known.
+    fn modes_missing(&self, state: &State, threading: bool) -> Vec<ModeGroup> {
+        let motion = state.motion();
+        let arc = matches!(
+            motion,
+            Some(Motion::ArcClockwise | Motion::ArcCounterClockwise)
+        );
+        let cycle = matches!(motion, Some(Motion::Cycle(_)));
+        ModeGroup::ALL
+            .into_iter()
+            .filter(|&mode| match mode {
+                ModeGroup::Motion if motion.is_none() && !threading => true,
+                ModeGroup::Plane if !(arc || cycle) => false,
+                ModeGroup::CycleReturn if !cycle => false,
+                // Kept for each axis.
+                ModeGroup::Shifts => false,
+                // The block is built, with these `null`.
+                ModeGroup::FeedMode | ModeGroup::SpeedMode | ModeGroup::CutterComp => false,
+                _ => !self.t.knows(mode),
+            })
+            .collect()
+    }
+
+    /// The modal state of a block built now.
+    fn modal(&self, state: &State) -> Result<Modal, String> {
+        let mut m = Modal::of(
+            state,
+            self.tool,
+            &self.t.wcs,
+            self.t.own_shift(),
+            self.t.offset,
+        )?;
+        if self.t.speed_unsure {
+            m.speed = None;
+        }
+        if !self.t.knows(ModeGroup::CutterComp) {
+            m.cutter_comp = None;
+        }
+        if self.t.spindle_unknown {
+            m.spindle = None;
+        }
+        if self.t.coolant_unknown {
+            m.coolant = None;
+        }
+        Ok(m)
+    }
+
+    fn block(
+        &mut self,
+        line: &Line<'_>,
+        state: &State,
+        w: &Words,
+        role: Role,
+        walk: usize,
+    ) -> Outcome {
+        let g = self.g;
+        let units = Units::of(state);
+        self.modes(w);
+        if self.feed_letter.is_some_and(|f| w.get(f).is_some()) {
+            self.t.feed_units = Some(units);
+            self.t.feed_unsure = !self.t.knows(ModeGroup::Units);
+        }
+        if self.speed_letter.is_some_and(|s| w.get(s).is_some()) {
+            self.t.speed_unsure = !self.t.knows(ModeGroup::SpeedMode);
+        }
+        if !self.lathe {
+            self.cycle_data(state, w);
+        }
+
+        // Turning cycles first: their words are parameters, and their codes
+        // (G92 on a lathe) may be in the lists for a mill.
+        if self.lathe
+            && let Some(outcome) = self.turning_cycle(w, walk)
+        {
+            return outcome;
+        }
+
+        // A block not read as a whole: where it goes is not known.
+        // A call is left to the call rules below, which lose every position
+        // when they cannot follow it.
+        if !w.is_read() && w.any(&g.subprogram_call).is_none() {
+            return self.not_read(state, w, units);
+        }
+        if let Some(outcome) = self.set_up(w, units) {
+            return outcome;
         }
 
         // Service blocks nclex may treat as motion.
@@ -1277,6 +1598,17 @@ impl Builder<'_> {
             return Outcome::Nothing; // the axis words here are time
         }
         if let Some(code) = w.any(&g.data_setting) {
+            if g.work_offsets.data.as_ref().is_some_and(|d| w.has(d.code)) {
+                // The values are read in both modes.
+                let modes: Vec<ModeGroup> = [ModeGroup::Distance, ModeGroup::Units]
+                    .into_iter()
+                    .filter(|&mode| !self.t.knows(mode))
+                    .collect();
+                if !modes.is_empty() {
+                    self.memory.lose();
+                    return Outcome::Skip(SkipReason::ModeNotKnown { modes });
+                }
+            }
             if self.offset_data(w, state.distance() == Distance::Absolute) {
                 return Outcome::Nothing;
             }
@@ -1305,12 +1637,14 @@ impl Builder<'_> {
 
         // Tool axis vector in the block (TCP by vector).
         let vector_start = self.t.vector;
+        let vector_lost = self.t.vector_lost;
         if self.t.tcp == Tcp::Vector
             && let [Some(i), Some(j), Some(k)] = g.tcp.vector_words.map(|a| w.get(a))
         {
             let v = [i, j, k];
             if v.iter().all(|x| x.is_finite()) && dot(v, v) > 1e-18 {
                 self.t.vector = Some(normalize(v));
+                self.t.vector_lost = !self.t.knows(ModeGroup::Tcp);
             }
         }
 
@@ -1323,7 +1657,16 @@ impl Builder<'_> {
 
         // The path keeps the units of its first move: a move in others is
         // not converted, and its axes are lost.
+        // A full circle needs no axis word (`G2 I-5.`).
+        let circle = (matches!(
+            state.motion(),
+            Some(Motion::ArcClockwise | Motion::ArcCounterClockwise)
+        ) || !self.t.knows(ModeGroup::Motion))
+            && g.arc_centre.iter().any(|&a| w.get(a).is_some());
+        let turns = vector_start != self.t.vector;
         let moving = state.moves()
+            || circle
+            || turns
             || matches!(state.motion(), Some(Motion::Cycle(_)))
             || self.t.threading.is_some()
             || (self.lathe && w.any(&g.turning.threading).is_some());
@@ -1332,7 +1675,25 @@ impl Builder<'_> {
             .foreign
             .iter()
             .any(|(a, inc)| w.get(*a).is_some() || inc.is_some_and(|i| w.get(i).is_some()));
-        if moving && (!mentioned.is_empty() || foreign_word) {
+        let goes = !mentioned.is_empty() || foreign_word || circle || turns;
+        if self.lathe {
+            self.threading(w);
+        }
+        if goes {
+            let modes = self.modes_missing(state, self.t.threading.is_some());
+            if !modes.is_empty() {
+                if !self.t.knows(ModeGroup::Motion)
+                    || matches!(state.motion(), Some(Motion::Cycle(_)))
+                {
+                    // It is or may be a cycle.
+                    self.t.forget_linear();
+                }
+                self.t.forget(mentioned);
+                self.lose_to_transforms();
+                return Outcome::Skip(SkipReason::ModeNotKnown { modes });
+            }
+        }
+        if moving && goes {
             match self.t.units {
                 None => self.t.units = Some(units),
                 Some(u) if u != units => {
@@ -1343,20 +1704,12 @@ impl Builder<'_> {
             }
         }
 
-        // Threading on a lathe, modal until another motion code.
-        if self.lathe {
-            if let Some(code) = w.any(&g.turning.threading) {
-                self.t.threading = Some(code.to_string());
-            } else if w.any(&self.motion_codes).is_some() {
-                self.t.threading = None;
+        if let Some(code) = self.t.threading.clone() {
+            if self.mentioned(w).is_empty() {
+                return Outcome::Nothing;
             }
-            if let Some(code) = self.t.threading.clone() {
-                if self.mentioned(w).is_empty() {
-                    return Outcome::Nothing;
-                }
-                self.advance(w, absolute, &shift);
-                return Outcome::Skip(SkipReason::Threading { code });
-            }
+            self.advance(w, absolute, &shift);
+            return Outcome::Skip(SkipReason::Threading { code });
         }
 
         // Cycle data without an axis word: controls differ in whether that
@@ -1378,7 +1731,7 @@ impl Builder<'_> {
         // A turning cycle stays modal (G90 X..): nclex may not count its
         // blocks as moves, the cycle branch below must see them.
         let cycle = matches!(state.motion(), Some(Motion::Cycle(_)));
-        if !state.moves() && !(self.lathe && cycle) {
+        if !(state.moves() || circle || turns || self.lathe && cycle) {
             return Outcome::Nothing;
         }
 
@@ -1389,8 +1742,7 @@ impl Builder<'_> {
             .map(|&(a, _)| a)
             .collect();
 
-        // A line with no axis words (and no new vector) goes nowhere.
-        if self.mentioned(w).is_empty() && foreign.is_empty() && vector_start == self.t.vector {
+        if !goes {
             return Outcome::Nothing;
         }
 
@@ -1410,6 +1762,8 @@ impl Builder<'_> {
                 Active::TiltedOther => (SkipReason::Transform { code }, LostAxes::Linear),
             };
             self.lose(lost);
+            // The others that are active too.
+            self.lose_to_transforms();
             return Outcome::Skip(reason);
         }
 
@@ -1489,6 +1843,9 @@ impl Builder<'_> {
                 code: self.shift_code(k),
                 axes: unshifted.iter().map(|&k| self.ax.name(k)).collect(),
             });
+        }
+        if vector_lost && self.t.tcp == Tcp::Vector {
+            missing.extend(g.tcp.vector_words);
         }
         if !missing.is_empty() {
             return Outcome::Skip(SkipReason::UnknownPosition { axes: missing });
@@ -1582,13 +1939,7 @@ impl Builder<'_> {
             kind,
             mode,
             feed,
-            modal: match Modal::of(
-                state,
-                self.tool,
-                &self.t.wcs,
-                self.t.own_shift(),
-                self.t.offset,
-            ) {
+            modal: match self.modal(state) {
                 Ok(m) => m,
                 Err(e) => return Outcome::Fail(e),
             },
@@ -1608,7 +1959,7 @@ impl Builder<'_> {
         } else if w.any(&dr.return_r).is_some() {
             self.t.return_level = ReturnLevel::R;
         }
-        if !matches!(state.motion(), Some(Motion::Cycle(_))) {
+        if !matches!(state.motion(), Some(Motion::Cycle(_))) || !self.t.knows(ModeGroup::Motion) {
             self.t.cycle = None;
             return;
         }
@@ -1639,12 +1990,21 @@ impl Builder<'_> {
             false => Level::Incremental(v),
         });
         let q = w.get(dr.peck_word);
+        // A value not read, or given in a mode not known, replaces the one
+        // before it, and is not known itself.
+        let known = self.t.knows(ModeGroup::Distance) && self.t.knows(ModeGroup::Units);
+        let lost = |a: char| w.may_have(a) || (!known && w.get(a).is_some());
+        let (r_lost, q_lost) = (lost(dr.r_word), lost(dr.peck_word));
+        let z_lost = [self.ax.letters[2], self.ax.incremental[2]]
+            .into_iter()
+            .flatten()
+            .any(lost);
         let Some(c) = self.t.cycle.as_mut() else {
             return;
         };
-        c.r = r.or(c.r);
-        c.z = z.or(c.z);
-        c.q = q.or(c.q);
+        c.r = if r_lost { None } else { r.or(c.r) };
+        c.z = if z_lost { None } else { z.or(c.z) };
+        c.q = if q_lost { None } else { q.or(c.q) };
     }
 
     /// The moves of drilling cycle `G<n>` in this block, one segment each, or
@@ -1830,13 +2190,7 @@ impl Builder<'_> {
             frame: self.t.frame.unwrap_or(Frame::IDENTITY),
             vectors: None,
         };
-        let modal = match Modal::of(
-            state,
-            self.tool,
-            &self.t.wcs,
-            self.t.own_shift(),
-            self.t.offset,
-        ) {
+        let modal = match self.modal(state) {
             Ok(m) => m,
             Err(e) => return Outcome::Fail(e),
         };
@@ -1925,9 +2279,13 @@ impl Builder<'_> {
             return None;
         }
         // Given in other units: not converted.
-        if self.t.feed_units.is_some_and(|f| f != units) {
+        if self.t.feed_unsure || self.t.feed_units.is_some_and(|f| f != units) {
             return None;
         }
+        if !self.t.knows(ModeGroup::FeedMode) {
+            return None;
+        }
+        let rpm = |state| rpm(state).filter(|_| !self.t.speed_unsure);
         match state.feed_mode() {
             FeedMode::PerMinute => state.feed().map(|f| f.to_f64()),
             FeedMode::PerRevolution => state.feed().zip(rpm(state)).map(|(f, s)| f.to_f64() * s),
@@ -2053,14 +2411,19 @@ impl Builder<'_> {
     /// Turns the axes so the tool lies along the plane's Z.
     fn tool_axis_control(&mut self) -> Outcome {
         let angles = match self.t.frame {
-            Some(frame) => {
+            Some(frame) if !self.t.maybe.contains(&Active::TiltedOther) => {
                 let near = match (self.t.pos[3], self.t.pos[4]) {
                     (Some(b), Some(c)) => [b, c],
                     _ => self.t.angles,
                 };
                 self.m.angles(frame.vector(Z), near)
             }
-            None if self.t.has(Active::TiltedOther) => None,
+            None if self.t.has(Active::TiltedOther)
+                || self.t.maybe.contains(&Active::TiltedOther) =>
+            {
+                None
+            }
+            Some(_) => None,
             None => return Outcome::Nothing, // does nothing without a plane
         };
         match angles {
@@ -2097,15 +2460,18 @@ impl Builder<'_> {
         };
         // Each axis named: `Some(v)` for an absolute value, `None` for an
         // incremental address.
+        // Neither is a value not read, or in units not known.
+        let units_known = self.t.knows(ModeGroup::Units);
         let named: [Option<Option<f64>>; 5] = std::array::from_fn(|k| match self.ax.words(w, k) {
-            (Some(v), None) => Some(Some(v)),
-            (None, None) => None,
+            _ if !self.ax.may_name(w, k) => None,
+            (Some(v), None) if !self.ax.names_unread(w, k) && units_known => Some(Some(v)),
             _ => Some(None),
         });
         // A shift is in the units of the path; one given in others (or the
         // path's first, which fixes them) is not converted: unknown.
         if let Some(code) = w.any(&sh.local).or_else(|| w.any(preset_codes))
             && named.iter().any(Option::is_some)
+            && units_known
         {
             match self.t.units {
                 None => self.t.units = Some(units),
@@ -2186,6 +2552,7 @@ impl Builder<'_> {
             let cancel = |t: &mut Tracker| t.active.retain(|(a, _)| *a != me);
             if w.any(&rule.cancel).is_some() {
                 touched = true;
+                self.t.settle(me);
                 if active {
                     cancel(&mut self.t);
                     self.lose(rule.lost);
@@ -2197,13 +2564,15 @@ impl Builder<'_> {
             };
             touched = true;
             let linear: Vec<f64> = (0..3).filter_map(|k| self.ax.words(w, k).0).collect();
-            let any_axis = !self.mentioned(w).is_empty();
-            if rule.zero_cancels && linear.iter().all(|&v| v == 0.0) {
+            let any_axis = (0..5).any(|k| self.ax.may_name(w, k));
+            if rule.zero_cancels && w.is_read() && linear.iter().all(|&v| v == 0.0) {
+                self.t.settle(me);
                 if active {
                     cancel(&mut self.t);
                     self.lose(rule.lost);
                 }
             } else if !rule.needs_axes || any_axis {
+                self.t.settle(me);
                 if !active {
                     self.t.active.push((me, code.to_string()));
                 }
@@ -2469,9 +2838,9 @@ mod tests {
         assert_eq!(md.tool, Some(5));
         assert_eq!(md.length_offset, Some(5));
         assert_eq!(md.speed, Some(8000.0));
-        assert_eq!(md.spindle, Spindle::Cw);
-        assert!(md.coolant);
-        assert_eq!(md.cutter_comp, CutterComp::Left);
+        assert_eq!(md.spindle, Some(Spindle::Cw));
+        assert_eq!(md.coolant, Some(true));
+        assert_eq!(md.cutter_comp, Some(CutterComp::Left));
         let segs = run("G54.1P3\nG0X0Y0Z0\nG1X1.F10\nM30\n");
         assert_eq!(segs[0].modal.wcs, "G54.1 P3");
     }
@@ -3928,7 +4297,15 @@ mod tests {
             words: w.chars().collect(),
         };
         let r = reasons("G90G0X0Y0Z10.\nG0X1.\nG#1X2.\nG0Y1.\nM30\n");
-        assert_eq!(r[1..], [(2, not_read("G")), (3, unknown("XYZ"))]);
+        let modes = vec![
+            ModeGroup::Distance,
+            ModeGroup::Units,
+            ModeGroup::WorkSystem,
+            ModeGroup::Tcp,
+            ModeGroup::Transforms,
+        ];
+        let not_known = SkipReason::ModeNotKnown { modes };
+        assert_eq!(r[1..], [(2, not_read("G")), (3, not_known)]);
         let r = reasons("G90G0X0Y0Z10.\nG0X1.\nM98P#1\nG0Y1.\nM30\n");
         let call = SkipReason::Subprogram {
             code: "M98".into(),
@@ -3941,5 +4318,252 @@ mod tests {
     fn a_number_out_of_range_is_not_read() {
         let r = reasons("G90G0X0Y0Z10.\nG0X1.\nX1234567890123456789\nM30\n");
         assert_eq!(r[1..], [(2, SkipReason::ValueNotRead { words: vec!['X'] })]);
+    }
+
+    fn not_known(modes: &[ModeGroup]) -> SkipReason {
+        SkipReason::ModeNotKnown {
+            modes: modes.to_vec(),
+        }
+    }
+
+    /// Runs `src` with `gcode` settings given as JSON.
+    fn run_gcode(src: &str, gcode: serde_json::Value) -> Toolpath {
+        let s = serde_json::from_value(serde_json::json!({ "gcode": gcode })).unwrap();
+        run_with(src, &s)
+    }
+
+    const BEGIN: &str = "G21G17G90G94G54\nG0X0Y0Z10.B0C0\nG0X1.\n";
+
+    #[test]
+    fn a_block_with_text_that_is_no_word_is_skipped_and_loses_the_axes_it_may_name() {
+        // Each on line 3; then X, Y and Z one by one: those lost are skipped.
+        for (block, piece, lost) in [
+            ("X#_OFSXY5.", "X#_OFSXY5.", "XY"),
+            ("XY5.", "XY5.", "XY"),
+            ("X-Y5.", "X-", "XY"),
+            ("X5.Y5.?", "?", "XY"),
+        ] {
+            let r = reasons(&format!("{BEGIN}{block}\nX7.\nY7.\nZ7.\nM30\n"));
+            let text = SkipReason::TextNotRead {
+                text: vec![piece.to_string()],
+            };
+            assert_eq!(r[1], (3, text), "{block}");
+            // The first move after it lacks them all.
+            assert_eq!(r[2], (4, unknown(lost)), "{block}");
+        }
+    }
+
+    #[test]
+    fn a_call_or_a_return_with_text_not_read_is_not_expanded() {
+        let call = |why| SkipReason::Subprogram {
+            code: "M98".into(),
+            why,
+        };
+        let r = reasons(&format!("{BEGIN}M98P2?\nM30\nO2\nX5.\nM99\n"));
+        assert_eq!(r[1..], [(3, call(NotExpanded::Arguments))]);
+        let r = reasons(&format!("{BEGIN}M98P2\nM30\nO2\nX5.\nM99?\n"));
+        assert_eq!(r[1..], [(3, call(NotExpanded::ReturnJump))]);
+    }
+
+    #[test]
+    fn the_codes_read_in_a_block_not_read_take_effect() {
+        let wcs = |src: &str| run(src).last().map(|s| s.modal.wcs.clone());
+        assert_eq!(
+            wcs(&format!("{BEGIN}G55X#500\nX5.\nX6.\nM30\n")).as_deref(),
+            Some("G55")
+        );
+        // TCP is on after it.
+        let segs = run(&format!("{BEGIN}G43.4H#500\nX5.\nM30\n"));
+        assert_eq!(segs.last().map(|s| s.mode), Some(Mode::Tcp));
+        assert_eq!(segs.last().map(|s| s.modal.length_offset), Some(None));
+        // A shift, a tilted plane and a rotation not known.
+        let r = reasons(&format!("{BEGIN}G52X#500\nX5.\nG52X0\nX6.\nM30\n"));
+        let shift = SkipReason::UnknownShift {
+            code: "G52".into(),
+            axes: vec!['X'],
+        };
+        assert_eq!(r[2], (4, shift));
+        for code in ["G68.2X#500Y0Z0I0J10.K0", "G68X0Y0R#500"] {
+            let r = reasons(&format!("{BEGIN}{code}\nX5.Y5.Z5.\nM30\n"));
+            assert!(
+                matches!(&r[2], (4, SkipReason::Transform { .. })),
+                "{code}: {r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn after_a_g_code_not_read_blocks_wait_for_every_mode() {
+        use ModeGroup::{Distance, Motion, Tcp, Transforms, Units, WorkSystem};
+        // Each code gives its own mode; a block is built when none is missing.
+        let r = reasons(&format!(
+            "{BEGIN}G#500\nX5.Y5.Z5.\nG0X5.Y5.Z5.\nG90X5.Y5.Z5.\nG21X5.Y5.Z5.\nG54X5.Y5.Z5.\n\
+             G49X5.Y5.Z5.\nG69\nG50\nG50.1X0\nG13.1\nG67\nX5.Y5.Z5.B0C0\nX6.\nM30\n"
+        ));
+        let skipped: Vec<_> = r.iter().filter(|(l, _)| *l > 3).cloned().collect();
+        let all = [Motion, Distance, Units, WorkSystem, Tcp, Transforms];
+        for (k, (line, reason)) in skipped[..6].iter().enumerate() {
+            assert_eq!((*line, reason), (4 + k, &not_known(&all[k..])));
+        }
+        let lost = SkipReason::UnknownPosition {
+            axes: skipped[6..]
+                .iter()
+                .filter_map(|(_, r)| match r {
+                    SkipReason::UnknownPosition { axes } => Some(axes.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect(),
+        };
+        assert_eq!(skipped[6..], [(15, lost)]);
+        let segs = run(&format!(
+            "{BEGIN}G#500\nG0G90G21G54G49\nG69\nG50\nG50.1X0\nG13.1\nG67\n\
+             X5.Y5.Z5.B0C0\nX6.\nM30\n"
+        ));
+        assert_eq!(segs.last().map(|s| s.line), Some(11));
+    }
+
+    #[test]
+    fn what_a_g_code_not_read_may_change_is_a_setting() {
+        let src = format!("{BEGIN}G#500\nX5.Y5.Z5.B0C0\nX6.\nM30\n");
+        let last = |unread: serde_json::Value| {
+            let tp = run_gcode(&src, serde_json::json!({ "unread_g_code": unread }));
+            let skip = tp.skipped.last().map(|k| (k.line, k.reason.clone()));
+            (tp.segments.last().map(|s| s.line), skip)
+        };
+        // Nothing: only the positions are lost.
+        let (line, skip) = last(serde_json::json!([]));
+        assert_eq!(line, Some(5));
+        assert!(matches!(
+            skip,
+            Some((4, SkipReason::UnknownPosition { .. }))
+        ));
+        let (line, skip) = last(serde_json::json!(["Distance", "FeedMode"]));
+        assert_eq!(line, Some(2));
+        assert_eq!(skip, Some((5, not_known(&[ModeGroup::Distance]))));
+    }
+
+    #[test]
+    fn a_mode_is_given_by_the_codes_of_the_settings() {
+        // Another control: TCP by G234, ended by G249.
+        let gcode = |unread| {
+            serde_json::json!({
+                "unread_g_code": unread,
+                "tcp": { "angles": ["G234"], "vector": [], "cancel": ["G249"] }
+            })
+        };
+        let run = |cancel: &str| {
+            let src = format!("{BEGIN}G#500\n{cancel}\nX5.Y5.Z5.B0C0\nX6.\nM30\n");
+            let tp = run_gcode(&src, gcode(["Tcp"]));
+            tp.segments.last().map(|s| s.line)
+        };
+        assert_eq!(run("G249"), Some(6));
+        assert_eq!(run("G49"), Some(2));
+    }
+
+    #[test]
+    fn feed_and_speed_wait_for_their_modes() {
+        let s = |src: &str| {
+            let g = serde_json::json!({ "unread_g_code": ["FeedMode", "SpeedMode", "CutterComp"] });
+            let tp = run_gcode(&format!("{BEGIN}{src}\nM30\n"), g);
+            let last = tp.segments.last().unwrap().clone();
+            (last.feed, last.modal.speed, last.modal.cutter_comp)
+        };
+        let off = Some(CutterComp::Off);
+        let move_to = "G1X5.Y5.Z5.B0C0F100.S900\nX6.";
+        assert_eq!(s(move_to), (Some(100.0), Some(900.0), off));
+        assert_eq!(s(&format!("G#500\n{move_to}")), (None, None, None));
+        assert_eq!(
+            s(&format!("G#500\nG94G97G40\n{move_to}")),
+            (Some(100.0), Some(900.0), off)
+        );
+        // `S` given while its meaning was not known stays unknown.
+        assert_eq!(s(&format!("G#500S900\n{move_to}\nG94G97G40\nX7.")).1, None);
+    }
+
+    #[test]
+    fn an_m_code_not_read_loses_what_an_m_code_sets() {
+        let src = format!("{BEGIN}T1M6\nS900M3\nM8\nM#500\nG0X5.Y5.Z5.B0C0\nX6.\n");
+        let segs = run(&format!("{src}M30\n"));
+        let last = &segs.last().unwrap().modal;
+        assert_eq!((last.tool, last.spindle, last.coolant), (None, None, None));
+        let segs = run(&format!("{src}M5\nM9\nX7.\nM30\n"));
+        let last = &segs.last().unwrap().modal;
+        assert_eq!(
+            (last.spindle, last.coolant),
+            (Some(Spindle::Stopped), Some(false))
+        );
+    }
+
+    #[test]
+    fn axis_words_without_a_mode_of_motion_are_reported() {
+        let motion = not_known(&[ModeGroup::Motion]);
+        let r = reasons("G21G90\nX5.Y5.Z5.\nM30\n");
+        assert_eq!(r, [(1, motion.clone())]);
+        let r = reasons(&format!("{BEGIN}G80\nX5.\nG0X6.\nM30\n"));
+        assert_eq!(r[1..], [(4, motion), (5, unknown("X"))]);
+    }
+
+    #[test]
+    fn a_full_circle_needs_no_axis_word() {
+        // Centre (6, 0), radius 5: down to X1 and back, 10 pi long.
+        let segs = run(&format!("{BEGIN}G1X11.F100.\nG2I-5.\nI-2.J0\nM30\n"));
+        let circles: Vec<&Segment> = segs.iter().filter(|s| s.kind == Kind::Arc).collect();
+        assert_eq!(circles.len(), 2);
+        for (c, r) in circles.iter().zip([5.0, 2.0]) {
+            let (first, last) = (c.poses[0].tip, c.poses[c.poses.len() - 1].tip);
+            assert!(
+                close(first, [11.0, 0.0, 10.0]) && close(last, first),
+                "{first:?}"
+            );
+            let left = c.poses.iter().map(|p| p.tip[0]).fold(f64::MAX, f64::min);
+            assert!((left - (11.0 - 2.0 * r)).abs() < 0.02, "{left}");
+        }
+    }
+
+    #[test]
+    fn a_cycle_level_not_read_is_not_the_one_before() {
+        let g = serde_json::json!({ "drilling": { "expand": true } });
+        let src = "G21G17G90G94G54\nG0X0Y0Z10.\nG81X5.Y5.Z-5.R2.F100.\nX6.R#500\nX7.Y5.\nM30\n";
+        let tp = run_gcode(src, g);
+        assert!(
+            tp.segments.iter().all(|s| s.line < 3),
+            "drawn with the old R"
+        );
+        let last = tp.skipped.last().unwrap();
+        assert_eq!(last.line, 4);
+        assert!(matches!(last.reason, SkipReason::CannedCycle { .. }));
+    }
+
+    #[test]
+    fn a_feed_before_text_not_read_is_unknown() {
+        let segs = run(&format!("{BEGIN}G1X2.F100.\nF#_X\nX3.\nX4.\nM30\n"));
+        assert_eq!(segs.last().map(|s| (s.line, s.feed)), Some((6, None)));
+    }
+
+    #[test]
+    fn a_contour_whose_end_is_not_read_has_none_of_its_blocks_drawn() {
+        let mut s: Settings = serde_json::from_value(serde_json::json!({
+            "dialect": { "builtin": "fanuc-turn" }, "machine": { "type": "Lathe" }
+        }))
+        .unwrap();
+        s.initial.position = [Some(100.0), Some(0.0), Some(100.0), Some(0.0), Some(0.0)];
+        let src = |q: &str, n: &str| {
+            format!(
+                "G21G97G99G54\nG0X50.Z5.\nG71U2.R1.\nG71P10{q}U0.4W0.1F0.3\n\
+                 N10G0X20.\n{n}X45.\nG0X60.Z6.\nX61.\nM30\n"
+            )
+        };
+        let after = |q: &str, n: &str| {
+            let tp = run_with(&src(q, n), &s);
+            tp.segments
+                .iter()
+                .filter(|g| g.line > 3)
+                .map(|g| g.line)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(after("Q20", "N20"), [7]);
+        assert_eq!(after("Q#500", "N20"), [] as [usize; 0]);
+        assert_eq!(after("Q20", "N#500"), [] as [usize; 0]);
     }
 }

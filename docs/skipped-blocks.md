@@ -30,7 +30,8 @@ move is skipped: the one that brings the axis back to a known place.
 | transform set or cancelled | per rule: X Y Z or all |
 | tool axis control (`G53.1`) | none: the angles come from inverse kinematics; lost only if there is no solution |
 | a move in other units than the path's (`UnitsChanged`) | the axes it moves |
-| a word whose value is not known, a macro variable or an expression (`ValueNotRead`) | the axes it names, X Y Z in a cycle, all for a `G` code |
+| a word whose value is not known, a macro variable or an expression (`ValueNotRead`), or text that is no word (`TextNotRead`) | the axes it names or may name, X Y Z in a cycle, all for a `G` or `M` code |
+| a move in a mode that is not known (`ModeNotKnown`) | the axes it moves, X Y Z where it may be a cycle |
 
 ## Reasons
 
@@ -47,13 +48,41 @@ move is skipped: the one that brings the axis back to a known place.
 | `MachineCoordinates` | `code` | a move in machine coordinates or via the reference point | expected; the next move is skipped too (`UnknownPosition`) |
 | `Probe` | `code` | a probing move: where it stops is unknown | expected |
 | `Subprogram` | `code`, `why` | a subprogram or macro call that was not expanded, or motion under a modal macro (`G66`) | see [below](#subprogram-calls) |
-| `ValueNotRead` | `words` | a word whose value ncpath does not know: a macro variable or an expression it cannot compute (`G0 X#500` before the program writes `#500`; any under a dialect without FANUC macros, see [macro variables](macros.md)), or a number out of range | the block is not drawn; the axes it names are unknown after it (every axis for a `G` code, X Y Z in a cycle; a call is `Subprogram`), and the feed for an `F` word until the next readable one |
+| `ValueNotRead` | `words` | a word whose value ncpath does not know: a macro variable or an expression it cannot compute (`G0 X#500` before the program writes `#500`; any under a dialect without FANUC macros, see [macro variables](macros.md)), or a number out of range | the block is not drawn; the axes it names are unknown after it (every axis for a `G` or `M` code, X Y Z in a cycle; a call is `Subprogram`), and the feed for an `F` word until the next readable one. The codes of the block that are read (`G55` in `G55 X#500`) take effect |
+| `TextNotRead` | `text` | the block has text that is no word: a variable name the dialect does not give (`X#_OFSXY5.`), a letter for a digit (`X1O.`), a missing value (`X-`). `text` are the pieces as written | fix the block, or give the name in the [dialect file](settings.md#dialect) (`variable_names`). As for `ValueNotRead`, for every letter in the text that may be an axis |
+| `ModeNotKnown` | `modes` | the block moves, and `modes` it needs are not known: a `G` word before it was not read and may have changed them, or the program gave none (axis words before the first `G0` or `G1`, or after `G80`). See [below](#modes-after-a-g-code-that-is-not-read) | give the modes in the program (`G90 G21 G17 G0` ...) after such a word, or narrow `gcode.unread_g_code` |
 | `Transform` | `code` | motion while a transform ncpath does not model is active (`G68`, `G51`, `G51.1`, `G12.1`, or a tilted plane given other than by Euler angles), or under a shift (`G52`, `G92`) with a tilted plane or TCP | the path under it is not drawn |
 | `UnknownShift` | `code`, `axes` | an absolute move along axes whose work coordinate shift is unknown: `code` set it by an incremental address (`G50 U10.`), which controls read differently (see `gcode.shifts` in [Settings](settings.md#gcodeshifts)) | set the shift with an absolute value |
 | `ToolAxisControl` | `angles` | `G53.1` turns the rotary axes to the plane; the turn itself is not drawn | informational: `angles` are the resulting `[tilt, rotary]`, or `null` if unreachable |
 | `OffsetData` | `code` | `G10` / `G11` data setting other than a work offset ncpath follows (`gcode.work_offsets.data`) | tool offsets and parameters written by the program are not applied |
 | `SystemVariable` | `variables` | the block writes these variables of the control (`#2001=…`, `#3000=1`; `gcode.system_variables`), or may write them under a condition not known; work offsets ncpath follows are not reported. The block may be drawn too, if it also moves | what the write does on the control (a tool offset, a parameter, an alarm) is not applied; no position is lost. Correct `gcode.system_variables` if your control has common variables there |
 | `ForeignAxis` | `axes` | a move of an axis of the dialect the machine model does not have (`A` on a B/C table) | the block is not drawn; the other axes in it end where it says, later blocks are built as if these axes had not moved. Use a machine model with these axes, or accept the gap |
+
+## Modes after a `G` code that is not read
+
+After `G#500` with a value that is not known ncpath cannot tell which mode the
+word set, so every mode it may have set is unknown until the program gives it
+by a code of its own. Nothing is drawn in a mode that is only assumed. Which
+modes those are is the setting `gcode.unread_g_code`, all of these by default:
+
+| mode | given again by (default codes) | while it is not known |
+|---|---|---|
+| `Motion` | `G0`, `G1`, a cycle ... | moves are skipped |
+| `Plane` | `G17`, `G18`, `G19` | arcs and cycles are skipped |
+| `Distance` | `G90`, `G91` | moves are skipped, and `G10 L2` writes unknown offsets |
+| `Units` | `G20`, `G21` | as `Distance` |
+| `WorkSystem` | `G54` ... `G59`, `G54.1 P` | moves are skipped |
+| `Shifts` | `G92.1 X0` ..., for each axis | absolute moves of the axes that the block with the `G` word names are skipped as `UnknownShift` |
+| `Tcp` | `G43.4`, `G43.5`, `G49` | moves are skipped |
+| `Transforms` | the cancelling code of each: `G69`, `G50`, `G50.1`, `G13.1`, `G67` | moves are skipped |
+| `CycleReturn` | `G98`, `G99` | cycles are skipped |
+| `FeedMode` | `G94`, `G95` | moves are built, `feed` is `null` |
+| `SpeedMode` | `G96`, `G97`, then a new `S` | moves are built, `modal.speed` is `null` |
+| `CutterComp` | `G40`, `G41`, `G42` | moves are built, `modal.cutter_comp` is `null` |
+
+`ModeNotKnown` lists in `modes` what is still missing. An `M` word that is not
+read may be a call or a tool change: every axis is unknown after it, and
+`modal.tool`, `modal.spindle` and `modal.coolant` are `null` until given again.
 
 ## Subprogram calls
 
@@ -64,13 +93,13 @@ skipped as `Subprogram` and `why` says what stopped it:
 | `why` | the call | what to do |
 |---|---|---|
 | `NotExpandable` | is a macro call (`G65`, whose words are arguments), a call of a program outside the file (`M198`), or motion under a modal macro (`G66`) | ncpath does not run macros |
-| `Arguments` | has no number word, a number or repeat count that is not a whole number (or a count below 1), or one given by a macro variable | |
+| `Arguments` | has no number word, a number or repeat count that is not a whole number (or a count below 1), or one given by a macro variable; or the block has text that is no word (`M98 P2?`) | |
 | `AxisWords` | has axis words too | |
 | `BlockSkip` | or the return of the body has a block-skip mark (`/`): the operator's switch decides | |
 | `NotFound` | names a program or block the file does not have | put the subprogram in the same file |
 | `Ambiguous` | names a program or block that is in the file twice, or a packed number (see `packed_repeat`), or has both a call and a local call (`M98` and `M97`), so it does not say which it is | |
 | `NoReturn` | runs a body without a return before the next program, a `%`, a program end or the end of the file | |
-| `ReturnJump` | runs a body that returns with a jump (`M99 P`) | |
+| `ReturnJump` | runs a body that returns with a jump (`M99 P`), or whose return has text that is no word | |
 | `MacroStatements` | runs a body with a jump or a loop (`GOTO`, `IF … GOTO`, `WHILE`), or a macro statement ncpath does not read; any macro statement where macros are not followed (`gcode.macros`) | see [macro variables](macros.md#subprograms) |
 | `Recursive` | runs a body it is already inside | |
 | `TooDeep` | is deeper than `gcode.subprograms.max_depth` | |
@@ -102,4 +131,7 @@ expanded when a call inside its body is not.
   program read as a mill program would give a path that looks right and is
   not. With `machine.type` `Lathe` they are built; a lathe with a dialect
   that is not a turning one is refused the same way.
+- **Jumps and loops** (`GOTO`, `WHILE`) are not followed: the lines are built
+  as they come, and what is after `IF [...] THEN` other than an assignment is
+  not built. See [macro variables](macros.md#statements).
 - **Blocks without movement** (every pose within `min_move`) are not output.

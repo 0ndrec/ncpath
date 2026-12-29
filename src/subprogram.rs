@@ -35,7 +35,8 @@ pub enum NotExpanded {
     /// macro's arguments) or a call of a program outside the file (`M198`).
     NotExpandable,
     /// No number word, or a number or repeat count that is not a whole
-    /// number (at least 1 for the count), or one given by a macro variable.
+    /// number (at least 1 for the count), or one given by a macro variable;
+    /// or the block has text that is no word.
     Arguments,
     /// The call block has axis words too.
     AxisWords,
@@ -51,7 +52,8 @@ pub enum NotExpanded {
     /// The called body has no return before the next program, a program
     /// delimiter, a program end or the end of the file.
     NoReturn,
-    /// The called body returns with a jump (`M99 P`).
+    /// The called body returns with a jump (`M99 P`), or the return has text
+    /// that is no word, so it may be one.
     ReturnJump,
     /// The called body has a jump or a loop (`GOTO`, `IF … GOTO`, `WHILE`),
     /// which ncpath does not follow, or a macro statement it does not read;
@@ -369,6 +371,9 @@ impl<'p> Emitter<'p, '_> {
         if line.facts().is_skipped() {
             return Err(NotExpanded::BlockSkip);
         }
+        if !w.text().is_empty() {
+            return Err(NotExpanded::Arguments);
+        }
         if self.axes.iter().any(|&a| has_word(line, a)) {
             return Err(NotExpanded::AxisWords);
         }
@@ -471,7 +476,7 @@ impl<'p> Emitter<'p, '_> {
                 if line.facts().is_skipped() {
                     return Err(NotExpanded::BlockSkip);
                 }
-                if has_word(&line, sp.number_word) {
+                if has_word(&line, sp.number_word) || !w.text().is_empty() {
                     return Err(NotExpanded::ReturnJump);
                 }
                 return Ok(i);

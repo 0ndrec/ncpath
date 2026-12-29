@@ -58,6 +58,16 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   of the control (`#2001=…`, `#3000=1`) other than the work offsets ncpath
   follows, with their numbers. Which are the control's is the setting
   `gcode.system_variables`, `[[1000, null]]` by default. No position is lost.
+- `TextNotRead`, a new reason in `skipped`: a block with text that is no word
+  (`X#_OFSXY5.` with a name the dialect does not give, `X1O.`, `X-`), with the
+  pieces in `text`. A call with such text is not expanded.
+- `ModeNotKnown`, a new reason in `skipped`: a move in a mode that is not known,
+  with the `modes`, after a `G` word that was not read or where the program
+  gave none. What such a `G` word may have changed is the setting
+  `gcode.unread_g_code`, every mode by default.
+- Property tests of what is not read (`tests/unread.rs`): in random mill and
+  lathe programs one value is hidden, and every block must be drawn as in the
+  program with the value written, or be in `skipped`.
 - The output's `settings.gcode.macros` says whether macros were followed, not
   `null`.
 - `gcode.drilling.other_words`: the words a cycle block may have besides
@@ -101,8 +111,31 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   value, and `[#_ALM]=1` and Haas's loop `WH [ … ] DO1` no longer give
   `bad-macro`, `unexpected-char` and `word-no-value`.
 
+- `modal.spindle`, `modal.coolant` and `modal.cutter_comp` are `null` after an
+  `M` or `G` word that was not read and may have changed them.
+
 ### Fixed
 
+- A block that ncpath reads only in part is never drawn or dropped without a
+  report:
+  - text that is no word was left out of the block, which was drawn without it
+    or missing from the path;
+  - after a `G` word whose value is not known the blocks were drawn in the
+    modes from before it;
+  - the codes that are read beside a value that is not (`G55 X#500`,
+    `G43.4 H#500`, `G52 X#500`, `G68.2 X#500`) were ignored, and the blocks
+    after them drawn as if they were not there;
+  - `R`, `Z` or `Q` of a drilling cycle given by a value not known kept the one
+    before, and a lathe contour (`G71 P10 Q#1`) whose last block is not known
+    was drawn as moves;
+  - an `M` word not read kept the tool, the spindle and the coolant.
+- A full circle without an axis word (`G2 I-5.`, or `I-5.` alone after `G2`) was
+  missing from the path without a report. It is built, and checked by a
+  hand-worked reference program (`tests/reference/mill-circles.nc`).
+- Axis words with no motion mode, before the first motion code or after `G80`,
+  were dropped without a report; they are skipped as `ModeNotKnown`.
+- Under a modal macro (`G66`) a block that is skipped for another reason too makes
+  every variable unknown, as the macro may write them.
 - `F`, `S`, `T`, `H`, `M` and `G` words with a macro value (`F#101`) set the
   feed, the speed, the tool and the modes. The feed and the speed stayed as
   they were, without a report, so feeds and cutting times could be wrong. A

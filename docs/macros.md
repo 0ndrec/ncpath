@@ -59,10 +59,9 @@ that knows `_OFSX`. Such names are given in the
 The value of a named variable is not known to ncpath: a block with one in a
 word is `ValueNotRead`.
 
-**Known limit:** a name without brackets that the dialect does not give is
-reported by nclex's `bad-macro` in `diagnostics` only. The block may be missing
-from the path without being in `skipped`, and the positions after it may be
-wrong.
+A name without brackets that the dialect does not give is text ncpath does not
+read: the block is skipped as `TextNotRead`, and every axis whose letter is in
+that text is unknown after it (see [skipped blocks](skipped-blocks.md)).
 
 ## Statements
 
@@ -125,8 +124,9 @@ A word whose value is unknown, or `G54`'s offset plus a number, is not read:
 the block is skipped as `ValueNotRead` (see
 [skipped blocks](skipped-blocks.md)). A feed, a speed, a tool or a length
 offset not read is unknown until the next one. A `G` code not read loses every
-position, and ncpath cannot tell which mode it set: the blocks after it are
-read in the modes from before it.
+position and every mode it may have set: the blocks after it are skipped as
+`ModeNotKnown` until the program gives those modes again (see
+[skipped blocks](skipped-blocks.md#modes-after-a-g-code-that-is-not-read)).
 
 ## Work offsets
 

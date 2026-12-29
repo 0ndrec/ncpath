@@ -279,7 +279,7 @@
           "const": "UnknownWord"
         },
         {
-          "description": "A word the cycle needs was never given: the R level `R`, the bottom\n`Z`, or the peck depth `Q` (greater than 0).",
+          "description": "A word the cycle needs was never given, or was last given with a value\nnot known: the R level `R`, the bottom `Z`, or the peck depth `Q`\n(greater than 0).",
           "type": "string",
           "const": "MissingWord"
         },
@@ -1272,6 +1272,27 @@
             "minLength": 1
           }
         },
+        "unread_g_code": {
+          "description": "What a `G` word whose value ncpath does not know (`G#1`) may have\nchanged. Each of these is unknown after it, until the program gives\nit by a code of its own, and a block that needs one is skipped as\n`ModeNotKnown`. All of them by default; leave out only what the `G`\nwords of your programs are known not to change.",
+          "type": "array",
+          "default": [
+            "Motion",
+            "Plane",
+            "Distance",
+            "Units",
+            "WorkSystem",
+            "Shifts",
+            "Tcp",
+            "Transforms",
+            "CycleReturn",
+            "FeedMode",
+            "SpeedMode",
+            "CutterComp"
+          ],
+          "items": {
+            "$ref": "#/$defs/ModeGroup"
+          }
+        },
         "work_offsets": {
           "$ref": "#/$defs/WorkOffsetCodes",
           "default": {
@@ -1623,10 +1644,22 @@
       "type": "object",
       "properties": {
         "coolant": {
-          "type": "boolean"
+          "description": "`null` in the same case, until the program turns it on or off.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "cutter_comp": {
-          "$ref": "#/$defs/CutterComp"
+          "description": "`null` after a `G` word whose value is not known, until the program\ngives it (`gcode.unread_g_code`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CutterComp"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "length_offset": {
           "description": "Length offset (H).",
@@ -1677,7 +1710,15 @@
           "format": "double"
         },
         "spindle": {
-          "$ref": "#/$defs/Spindle"
+          "description": "`null` after an `M` word whose value is not known, until the program\nstarts or stops the spindle.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Spindle"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "tool": {
           "description": "The tool in the spindle, or at the cutting position of a turret: the\n`T` of the last load. A code of the dialect's effect `tool-change`\n(`M6`) loads it; a `T` before that only selects the next tool. In a\ndialect without such a code (a lathe's) the `T` word itself loads.\n`null` before the first load, and where its number is not known.",
@@ -1697,10 +1738,7 @@
       },
       "required": [
         "units",
-        "wcs",
-        "spindle",
-        "coolant",
-        "cutter_comp"
+        "wcs"
       ]
     },
     "Mode": {
@@ -1723,6 +1761,71 @@
         }
       ]
     },
+    "ModeGroup": {
+      "description": "What a G code can change for the blocks after it.",
+      "oneOf": [
+        {
+          "description": "The kind of motion: `G0`, `G1`, `G2`, a cycle, `G80`.",
+          "type": "string",
+          "const": "Motion"
+        },
+        {
+          "description": "The plane of arcs: `G17`, `G18`, `G19`.",
+          "type": "string",
+          "const": "Plane"
+        },
+        {
+          "description": "Absolute or incremental words: `G90`, `G91`.",
+          "type": "string",
+          "const": "Distance"
+        },
+        {
+          "description": "`G20`, `G21`.",
+          "type": "string",
+          "const": "Units"
+        },
+        {
+          "description": "The work coordinate system: `work_offsets.codes` and `extended`.",
+          "type": "string",
+          "const": "WorkSystem"
+        },
+        {
+          "description": "The work coordinate shifts of the axes the block names: `shifts`.",
+          "type": "string",
+          "const": "Shifts"
+        },
+        {
+          "description": "TCP on or off: `tcp`.",
+          "type": "string",
+          "const": "Tcp"
+        },
+        {
+          "description": "Coordinate transforms and the tilted plane: `transforms`,\n`tilted_plane`.",
+          "type": "string",
+          "const": "Transforms"
+        },
+        {
+          "description": "Where a drilling cycle returns: `G98`, `G99`.",
+          "type": "string",
+          "const": "CycleReturn"
+        },
+        {
+          "description": "Feed per minute or per revolution: `G94`, `G95`. While it is not\nknown, blocks are built with the feed `null`.",
+          "type": "string",
+          "const": "FeedMode"
+        },
+        {
+          "description": "What `S` is: `G97`, `G96`. While it is not known, blocks are built\nwith the speed `null`.",
+          "type": "string",
+          "const": "SpeedMode"
+        },
+        {
+          "description": "`G40`, `G41`, `G42`. While it is not known, blocks are built with\n`cutter_comp` `null`.",
+          "type": "string",
+          "const": "CutterComp"
+        }
+      ]
+    },
     "NotExpanded": {
       "description": "Why a subprogram call was not expanded. Positions after it are unknown.",
       "oneOf": [
@@ -1732,7 +1835,7 @@
           "const": "NotExpandable"
         },
         {
-          "description": "No number word, or a number or repeat count that is not a whole\nnumber (at least 1 for the count), or one given by a macro variable.",
+          "description": "No number word, or a number or repeat count that is not a whole\nnumber (at least 1 for the count), or one given by a macro variable;\nor the block has text that is no word.",
           "type": "string",
           "const": "Arguments"
         },
@@ -1762,7 +1865,7 @@
           "const": "NoReturn"
         },
         {
-          "description": "The called body returns with a jump (`M99 P`).",
+          "description": "The called body returns with a jump (`M99 P`), or the return has text\nthat is no word, so it may be one.",
           "type": "string",
           "const": "ReturnJump"
         },
@@ -2538,6 +2641,20 @@
               "U",
               "W"
             ],
+            "unread_g_code": [
+              "Motion",
+              "Plane",
+              "Distance",
+              "Units",
+              "WorkSystem",
+              "Shifts",
+              "Tcp",
+              "Transforms",
+              "CycleReturn",
+              "FeedMode",
+              "SpeedMode",
+              "CutterComp"
+            ],
             "work_offsets": {
               "axes": [],
               "codes": [
@@ -2922,7 +3039,7 @@
           ]
         },
         {
-          "description": "The block has words whose value ncpath does not know: a macro\nvariable or an expression it cannot compute (`X#500` before the\nprogram writes `#500`, any under a dialect without FANUC macros), or\na number out of range. The block is not followed: the axes it names\nare unknown after it (all of them for a `G` code, X Y Z in a cycle),\nand so is the feed for an `F` word. A call with such a word is\n`Subprogram`.",
+          "description": "The block has words whose value ncpath does not know: a macro\nvariable or an expression it cannot compute (`X#500` before the\nprogram writes `#500`, any under a dialect without FANUC macros), or\na number out of range. The block is not followed: the axes it names\nare unknown after it (all of them for a `G` or `M` code, X Y Z in a\ncycle), and so is the feed for an `F` word. The codes in the block\nthat are known (`G55`, `G43.4`) take effect. A call with such a word\nis `Subprogram`.",
           "type": "object",
           "properties": {
             "reason": {
@@ -2941,6 +3058,46 @@
           "required": [
             "reason",
             "words"
+          ]
+        },
+        {
+          "description": "The block has text that is no word (`X#_OFSX` with a variable name the\ndialect does not give, `X1O.`, `X-`, `,R2.`): what the control does\nwith it is not known. `text` are the pieces, as written. The block is\nnot followed, as for `ValueNotRead`.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "TextNotRead"
+            },
+            "text": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "reason",
+            "text"
+          ]
+        },
+        {
+          "description": "The block moves in a mode that is not known: a `G` word before it had\na value ncpath does not know (`G#1`) and may have changed `modes`\n(`gcode.unread_g_code`), or the program gave none (axis words before\nthe first `G0` or `G1`, or after `G80`). The axes it names are unknown\nafter it.",
+          "type": "object",
+          "properties": {
+            "modes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ModeGroup"
+              }
+            },
+            "reason": {
+              "type": "string",
+              "const": "ModeNotKnown"
+            }
+          },
+          "required": [
+            "reason",
+            "modes"
           ]
         },
         {

@@ -1,0 +1,40 @@
+{
+  "about": "Full circles given by the centre alone, with no axis word, the second by the modal G2. Worked out by hand: each ends where it starts, its length is 2*pi*radius.",
+  "settings": "mill.settings.json",
+  "chord_tol": 0.0001,
+  "segments": [
+    { "line": 4, "kind": "Linear", "end": [20, 0, 5], "length": 20, "feed": 400 },
+    {
+      "line": 5, "kind": "Arc", "end": [20, 0, 5], "feed": 400,
+      "arc": { "plane": "XY", "centre": [15, 0, 5], "radius": 5,
+               "via": [[15, -5, 5], [10, 0, 5], [15, 5, 5]] },
+      "length": 31.41592653589793,
+      "why": "G2 from the right point: clockwise seen from +Z, so under the centre first; 2*pi*5"
+    },
+    {
+      "line": 6, "kind": "Arc", "end": [20, 0, 5], "feed": 400,
+      "arc": { "plane": "XY", "centre": [20, 10, 5], "radius": 10,
+               "via": [[10, 10, 5], [20, 20, 5], [30, 10, 5]] },
+      "length": 62.83185307179586,
+      "why": "still G2, from the lowest point: clockwise goes to -X first; 2*pi*10"
+    },
+    {
+      "line": 7, "kind": "Arc", "end": [20, 0, 5], "feed": 400,
+      "arc": { "plane": "ZX", "centre": [20, 0, 10], "radius": 5,
+               "via": [[15, 0, 10], [20, 0, 15], [25, 0, 10]] },
+      "length": 31.41592653589793,
+      "why": "G18 G3: counter-clockwise seen from +Y, where Z points right and X up; from the leftmost point (lowest Z) it goes to -X first"
+    },
+    { "line": 8, "kind": "Rapid", "end": [20, 0, 10], "length": 5 }
+  ],
+  "skipped": [
+    { "line": 3, "reason": "UnknownPosition", "why": "the first move: the start is unknown (initial.position not set)" }
+  ],
+  "summary": {
+    "cutting_length": 145.66370614359172,
+    "rapid_length": 5,
+    "cutting_time": 0.3641592653589793,
+    "bounds": { "min": [0, -5, 5], "max": [30, 20, 15] },
+    "program_end": { "line": 9, "code": "M30", "blocks_after": 0 }
+  }
+}

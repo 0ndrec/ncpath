@@ -303,6 +303,20 @@
           "U",
           "W"
         ],
+        "unread_g_code": [
+          "Motion",
+          "Plane",
+          "Distance",
+          "Units",
+          "WorkSystem",
+          "Shifts",
+          "Tcp",
+          "Transforms",
+          "CycleReturn",
+          "FeedMode",
+          "SpeedMode",
+          "CutterComp"
+        ],
         "work_offsets": {
           "axes": [],
           "codes": [
@@ -1151,6 +1165,27 @@
             "minLength": 1
           }
         },
+        "unread_g_code": {
+          "description": "What a `G` word whose value ncpath does not know (`G#1`) may have\nchanged. Each of these is unknown after it, until the program gives\nit by a code of its own, and a block that needs one is skipped as\n`ModeNotKnown`. All of them by default; leave out only what the `G`\nwords of your programs are known not to change.",
+          "type": "array",
+          "default": [
+            "Motion",
+            "Plane",
+            "Distance",
+            "Units",
+            "WorkSystem",
+            "Shifts",
+            "Tcp",
+            "Transforms",
+            "CycleReturn",
+            "FeedMode",
+            "SpeedMode",
+            "CutterComp"
+          ],
+          "items": {
+            "$ref": "#/$defs/ModeGroup"
+          }
+        },
         "work_offsets": {
           "$ref": "#/$defs/WorkOffsetCodes",
           "default": {
@@ -1474,6 +1509,71 @@
           "required": [
             "type"
           ]
+        }
+      ]
+    },
+    "ModeGroup": {
+      "description": "What a G code can change for the blocks after it.",
+      "oneOf": [
+        {
+          "description": "The kind of motion: `G0`, `G1`, `G2`, a cycle, `G80`.",
+          "type": "string",
+          "const": "Motion"
+        },
+        {
+          "description": "The plane of arcs: `G17`, `G18`, `G19`.",
+          "type": "string",
+          "const": "Plane"
+        },
+        {
+          "description": "Absolute or incremental words: `G90`, `G91`.",
+          "type": "string",
+          "const": "Distance"
+        },
+        {
+          "description": "`G20`, `G21`.",
+          "type": "string",
+          "const": "Units"
+        },
+        {
+          "description": "The work coordinate system: `work_offsets.codes` and `extended`.",
+          "type": "string",
+          "const": "WorkSystem"
+        },
+        {
+          "description": "The work coordinate shifts of the axes the block names: `shifts`.",
+          "type": "string",
+          "const": "Shifts"
+        },
+        {
+          "description": "TCP on or off: `tcp`.",
+          "type": "string",
+          "const": "Tcp"
+        },
+        {
+          "description": "Coordinate transforms and the tilted plane: `transforms`,\n`tilted_plane`.",
+          "type": "string",
+          "const": "Transforms"
+        },
+        {
+          "description": "Where a drilling cycle returns: `G98`, `G99`.",
+          "type": "string",
+          "const": "CycleReturn"
+        },
+        {
+          "description": "Feed per minute or per revolution: `G94`, `G95`. While it is not\nknown, blocks are built with the feed `null`.",
+          "type": "string",
+          "const": "FeedMode"
+        },
+        {
+          "description": "What `S` is: `G97`, `G96`. While it is not known, blocks are built\nwith the speed `null`.",
+          "type": "string",
+          "const": "SpeedMode"
+        },
+        {
+          "description": "`G40`, `G41`, `G42`. While it is not known, blocks are built with\n`cutter_comp` `null`.",
+          "type": "string",
+          "const": "CutterComp"
         }
       ]
     },
