@@ -35,6 +35,18 @@ access the first time.
 - Pick an example or edit the G-code and the settings, then **Run**
   (Ctrl+Enter). Errors from ncpath (bad settings, a missing file) show as they
   would on the command line.
+- Long programs do not freeze the page: ncpath runs in a background thread
+  (a worker) and the picture is built in short turns. Under **Run** the page
+  says what it is doing and for how long: calculating the path (ncpath says
+  nothing until it is done, so only the time is shown), reading the result
+  and drawing it, with the share done. **Stop** ends it; the view keeps the
+  result before until the new one is complete, and also when a run fails or
+  another replaces it.
+- A program of more than 4000 lines is shown in the editor 2000 lines at a
+  time, with **Earlier** and **Later**; all of it is kept and all of it runs,
+  with the changes made in any part. The part follows the block of the pose.
+  Long lists show 500 entries, say how many more there are and add them on a
+  click.
 - Play, pause and scrub the program pose by pose; the HUD shows the block, mode,
   feed, rotary angles and tip position, the lines of the subprogram calls the
   block runs inside, the work system with its offset from `G54`, and the
@@ -107,7 +119,8 @@ access the first time.
 - **Open** (Ctrl+O) or drop your own files: a program (any text file, `.nc`,
   `.tap`, `.mpf`…) runs; a `.json` file with `"format": "ncpath"` or an
   `.ndjson` file is output produced elsewhere and is shown as is; any other
-  `.json` file is settings, and the program runs again with them. Open a
+  `.json` file is settings, and the program runs again with them. Output is
+  opened by itself; output that was cut off is refused. Open a
   program and its settings together to run one for a lathe. A `.csv` file is
   a tool list; it stays for the next programs opened until **Remove**. The names show
   in the example list and the panel headers; picking an example goes back to
@@ -146,10 +159,13 @@ its change. Your own programs opened on the page run with the same settings.
 |---|---|
 | `index.html`, `style.css`, `main.js` | the page |
 | `models.js` | the machines drawn around the path: trunnion, fourth axis, lathe |
+| `worker.js`, `job.js` | the background thread: runs ncpath or reads an output file, and sends the document in pieces |
+| `excerpt.js` | the part of a long program shown in the editor |
 | `wasi.js` | WASI preview1 host: arguments, stdin, stdout/stderr, read-only `/w` directory |
 | `test-wasi.mjs` | runs `wasi.js` in Node and checks its output equals the native binary's |
 | `tools.js` | reads tool lists (CSV) and works out a tool's outline |
 | `test-tools.mjs` | checks `tools.js` in Node: `node --test demo/test-tools.mjs` |
+| `test-job.mjs` | checks `job.js` and `excerpt.js` in Node: `node --test demo/test-job.mjs`; with `NCPATH_WASM=<ncpath.wasm>` also every example against `data/` |
 | `tools.csv` | the tool list of the milling examples |
 | `programs/*.nc` | example programs, written by `make-programs.mjs` |
 | `make-programs.mjs` | works out the examples' paths and writes them: `node demo/make-programs.mjs`, then `build.sh` for `data/` |

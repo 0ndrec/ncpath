@@ -6,8 +6,25 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 ## Unreleased
 
+### Added
+
+- Demo: the state of the calculation under **Run**: what the page is doing, for
+  how long, how much is done where that is known, and **Stop**.
+
+### Changed
+
+- Demo: ncpath output is opened by itself, not together with a program,
+  settings or other output; the page says so instead of showing only the last.
+
 ### Fixed
 
+- Demo: the page no longer freezes on a long program. ncpath runs in a
+  worker, the result comes in pieces and is drawn in short turns, the editor
+  shows a long program 2000 lines at a time and long lists 500 entries at a
+  time. The result shown is replaced only by a complete one. With a program of
+  95 000 lines the longest pause measured fell from 3.3 s to 0.09 s.
+- Demo: the note on a table that never turns looks only at the program the
+  result was made from, not at one left in the editor when output is opened.
 - Demo: a lens cutter of a tool list is drawn with the arc of its profile
   radius and its corner radius, not with a flat end. A cutter whose form is not
   drawn as it is (barrel, dovetail, thread mill, an unknown type) is named in

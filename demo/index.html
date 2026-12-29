@@ -40,6 +40,13 @@
           <option value="custom" hidden>Machine: from the settings</option>
         </select>
       </div>
+      <div id="progress" class="progress" hidden>
+        <div class="row">
+          <span id="progress-text"></span>
+          <button id="stop" title="Stop, and keep what is shown">Stop</button>
+        </div>
+        <progress id="progress-bar" max="1" aria-labelledby="progress-text"></progress>
+      </div>
       <div id="status" class="status"></div>
       <div id="hint" class="hint" hidden>
         <span id="hint-text"></span>
@@ -50,6 +57,11 @@
     <details open>
       <summary>G-code <span id="gcode-name" class="count"></span></summary>
       <textarea id="gcode" spellcheck="false" wrap="off"></textarea>
+      <div id="part" class="part" hidden>
+        <span id="part-text"></span>
+        <button id="part-back" title="Show the lines before">Earlier</button>
+        <button id="part-on" title="Show the lines after">Later</button>
+      </div>
     </details>
 
     <details>

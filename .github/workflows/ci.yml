@@ -50,6 +50,8 @@ jobs:
             < tests/data/sample.nc | cmp - native.json
       - name: The demo reads tool lists (demo/tools.js)
         run: node --test demo/test-tools.mjs
+      - name: The demo's worker gives the native output, whole (demo/job.js)
+        run: NCPATH_WASM=target/wasm32-wasip1/release/ncpath.wasm node --test demo/test-job.mjs
       - name: Browser WASI host (demo/wasi.js) gives the native output
         run: node demo/test-wasi.mjs target/wasm32-wasip1/release/ncpath.wasm demo/programs/manifold.nc demo/settings.json demo/data/manifold.json
       - uses: actions/upload-artifact@v4

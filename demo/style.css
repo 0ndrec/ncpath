@@ -106,6 +106,13 @@ button:hover, select:hover { border-color: var(--accent); }
 
 .status { margin-top: 8px; min-height: 18px; color: var(--dim); white-space: pre-wrap; }
 .status.error { color: var(--bad); }
+.progress { margin-top: 8px; }
+.progress[hidden], .part[hidden] { display: none; }
+.progress .row { align-items: center; }
+.progress .row span, .part span { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.progress progress { display: block; width: 100%; margin-top: 4px; accent-color: var(--accent); }
+.part { margin-top: 6px; display: flex; gap: 6px; align-items: center; color: var(--dim); }
+button:disabled { opacity: 0.5; cursor: default; }
 .hint { margin-top: 8px; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 3px; display: flex; gap: 8px; align-items: center; }
 .hint[hidden] { display: none; }
 .hint span { flex: 1; }

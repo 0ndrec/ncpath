@@ -21,11 +21,12 @@ class Exit extends Error {
  * Runs a WASI command module once.
  * @param {WebAssembly.Module} module compiled ncpath.wasm
  * @param {string[]} args arguments after the program name
- * @param {{stdin?: string, files?: Record<string, string>}} io stdin text and
- *   files visible under /w (keys are names inside /w)
+ * @param {{stdin?: string, files?: Record<string, string>, onStdout?: (bytes: Uint8Array) => void}} io
+ *   stdin text, files visible under /w (keys are names inside /w), and who
+ *   takes stdout as it is written (then `stdout` in the result is empty)
  * @returns {Promise<{code: number, stdout: string, stderr: string}>}
  */
-export async function runWasi(module, args, { stdin = '', files = {} } = {}) {
+export async function runWasi(module, args, { stdin = '', files = {}, onStdout } = {}) {
   const enc = new TextEncoder();
   const argv = ['ncpath', ...args].map((a) => enc.encode(a + '\0'));
   const input = { data: enc.encode(stdin), pos: 0 };
@@ -77,7 +78,9 @@ export async function runWasi(module, args, { stdin = '', files = {} } = {}) {
       if (!out[fd]) return ERRNO.BADF;
       let n = 0;
       for (const [buf, l] of iovs(ptr, len)) {
-        out[fd].push(bytes().slice(buf, buf + l));
+        const chunk = bytes().slice(buf, buf + l);
+        if (fd === 1 && onStdout) onStdout(chunk);
+        else out[fd].push(chunk);
         n += l;
       }
       view().setUint32(writtenPtr, n, true);

@@ -47,10 +47,12 @@ jobs:
           done
       - name: Tool lists are read as expected
         run: node --test demo/test-tools.mjs
+      - name: The worker gives the native output, whole
+        run: NCPATH_WASM=target/wasm32-wasip1/release/ncpath.wasm node --test demo/test-job.mjs
       - name: Assemble the site (the page and what it loads, nothing else)
         run: |
           mkdir -p _site
-          cp demo/index.html demo/style.css demo/main.js demo/models.js demo/wasi.js demo/tools.js demo/tools.csv demo/settings.json demo/machines.json _site/
+          cp demo/index.html demo/style.css demo/main.js demo/models.js demo/wasi.js demo/worker.js demo/job.js demo/excerpt.js demo/tools.js demo/tools.csv demo/settings.json demo/machines.json _site/
           cp target/wasm32-wasip1/release/ncpath.wasm _site/
           cp -r demo/programs demo/data _site/
           ls -R _site

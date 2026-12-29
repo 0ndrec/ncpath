@@ -142,28 +142,40 @@ function measure(segments, frame) {
   const max = [-Infinity, -Infinity, -Infinity];
   let aboutZ = 0;
   let aboutX = 0;
-  const p = new THREE.Vector3();
-  const points = [];
+  let size = 0;
+  for (const s of segments) if (s.kind !== 'Rapid') size += s.tip.length;
+  // x, y, z of every point: long programs have hundreds of thousands.
+  const points = new Float64Array(size);
+  const axes = [frame.u, frame.v, frame.n];
+  const q = [0, 0, 0];
+  let n = 0;
   for (const s of segments) {
     if (s.kind === 'Rapid') continue;
-    for (let i = 0; i < s.tip.length; i += 3) {
-      const q = frame.local(p.set(s.tip[i], s.tip[i + 1], s.tip[i + 2])).map((c, k) => c - shift[k]);
+    const { tip } = s;
+    for (let i = 0; i < tip.length; i += 3) {
       for (let k = 0; k < 3; k++) {
-        min[k] = Math.min(min[k], q[k]);
-        max[k] = Math.max(max[k], q[k]);
+        const a = axes[k];
+        q[k] = tip[i] * a.x + tip[i + 1] * a.y + tip[i + 2] * a.z - shift[k];
+        if (q[k] < min[k]) min[k] = q[k];
+        if (q[k] > max[k]) max[k] = q[k];
+        points[n++] = q[k];
       }
-      aboutZ = Math.max(aboutZ, Math.hypot(q[0], q[1]));
-      aboutX = Math.max(aboutX, Math.hypot(q[1], q[2]));
-      points.push(q);
+      aboutZ = Math.max(aboutZ, q[0] * q[0] + q[1] * q[1]);
+      aboutX = Math.max(aboutX, q[1] * q[1] + q[2] * q[2]);
     }
   }
   if (!points.length) return null;
-  return { min, max, aboutZ, aboutX, points };
+  return { min, max, aboutZ: Math.sqrt(aboutZ), aboutX: Math.sqrt(aboutX), points };
 }
 
 /** Whether the points lie all around the x axis: no half-plane through it holds them. */
 function surroundsX(points) {
-  const angles = points.filter((q) => Math.hypot(q[1], q[2]) > 1e-6).map((q) => Math.atan2(q[2], q[1])).sort((a, b) => a - b);
+  const all = new Float64Array(points.length / 3);
+  let n = 0;
+  for (let i = 0; i < points.length; i += 3) {
+    if (Math.hypot(points[i + 1], points[i + 2]) > 1e-6) all[n++] = Math.atan2(points[i + 2], points[i + 1]);
+  }
+  const angles = all.subarray(0, n).sort();
   if (!angles.length) return false;
   let gap = angles[0] + 2 * Math.PI - angles[angles.length - 1];
   for (let k = 1; k < angles.length; k++) gap = Math.max(gap, angles[k] - angles[k - 1]);
@@ -175,7 +187,8 @@ function stockOn(parts, material, m, bottom) {
   const [cx, cy] = [mean(m.min[0], m.max[0]), mean(m.min[1], m.max[1])];
   const [hx, hy] = [(m.max[0] - m.min[0]) / 2, (m.max[1] - m.min[1]) / 2];
   const top = Math.max(0, m.max[2]);
-  const reach = m.points.reduce((r, q) => Math.max(r, Math.hypot(q[0] - cx, q[1] - cy)), 0);
+  let reach = 0;
+  for (let i = 0; i < m.points.length; i += 3) reach = Math.max(reach, Math.hypot(m.points[i] - cx, m.points[i + 1] - cy));
   const round = reach < Math.max(hx, hy) * 1.12 && Math.abs(hx - hy) < 0.12 * Math.max(hx, hy);
   const pad = Math.max(hx, hy) * 0.05;
   if (round) parts.rod(material, 'z', reach + pad, bottom, top, [cx, cy]);
@@ -242,7 +255,7 @@ function tableMachine(machine, floor, view) {
  */
 function trunnion(machine, segments, size, lean) {
   const frame = frameOf(machine.tilt, machine.rotary.centre);
-  const m = measure(segments, frame) ?? { min: [0, 0, 0], max: [0, 0, 0], aboutZ: 0, points: [[0, 0, 0]] };
+  const m = measure(segments, frame) ?? { min: [0, 0, 0], max: [0, 0, 0], aboutZ: 0, points: [0, 0, 0] };
   const [, across, high] = frame.local(v3(machine.tilt.centre).sub(frame.o));
   const R = Math.max(m.aboutZ * 1.12, size * 0.15);
   const { top, disc, deck, under } = heights(m, R);
