@@ -115,7 +115,8 @@ access the first time.
   variables it can work out).
 - Click a diagnostic, a finding or a skipped block to jump to that place in the
   program. The summary counts the subprogram calls expanded and nclex's
-  diagnostics by severity.
+  diagnostics by severity, and says after which line jumps and loops, which
+  ncpath does not follow, may change the order of the lines (`ControlFlow`).
 - **Open** (Ctrl+O) or drop your own files: a program (any text file, `.nc`,
   `.tap`, `.mpf`…) runs; a `.json` file with `"format": "ncpath"` or an
   `.ndjson` file is output produced elsewhere and is shown as is; any other

@@ -1,7 +1,7 @@
 //! The words of one program line.
 
 use crate::gcode::Code;
-use crate::macros::{NoVars, Val, Vars, eval};
+use crate::macros::{self, NoVars, Val, Vars, eval};
 use nclex::lex::{TokenKind, Value};
 use nclex::program::Line;
 
@@ -18,7 +18,10 @@ pub(crate) struct Words {
     /// The pieces of the line that are no word, comment or statement to
     /// nclex, as written: what they do is not known.
     text: Vec<String>,
-    /// Every letter in `text`.
+    /// The parts of its macro statements that ncpath does not read and the
+    /// control may run (`IF [...] THEN G0 X5.`), as written.
+    statements: Vec<String>,
+    /// Every letter in `text` and `statements`.
     text_letters: Vec<char>,
 }
 
@@ -37,11 +40,26 @@ impl Words {
             value: [None; 26],
             unread: Vec::new(),
             text: Vec::new(),
+            statements: Vec::new(),
             text_letters: Vec::new(),
         };
         // Where the last piece of text not read ends.
         let mut text_end = None;
+        // After a statement the variables are no longer those of `vars`.
+        let mut after_statement = false;
         for token in line.tokens() {
+            if token.kind() == TokenKind::Macro {
+                if let Some(text) = unread(token.text(), vars, after_statement) {
+                    w.statements.push(text.to_string());
+                    w.text_letters.extend(letters(text));
+                    // Any of its letters may be a word.
+                    for a in letters(text) {
+                        w.not_read(a);
+                    }
+                }
+                after_statement = true;
+                continue;
+            }
             if token.kind() == TokenKind::Other {
                 let (span, text) = (token.span(), token.text());
                 match w.text.last_mut() {
@@ -62,6 +80,7 @@ impl Words {
             };
             let address = address.to_ascii_uppercase();
             let value = match value {
+                Value::Expression(_) if after_statement => Read::Not,
                 Value::Expression(text) => match eval(text, vars) {
                     Val::Num(x) => Read::Number(x),
                     Val::Vacant => continue,
@@ -99,9 +118,14 @@ impl Words {
         &self.text
     }
 
+    /// The parts of the line's macro statements that are not read.
+    pub(crate) fn statements(&self) -> &[String] {
+        &self.statements
+    }
+
     /// Whether every word of the line is read.
     pub(crate) fn is_read(&self) -> bool {
-        self.unread.is_empty() && self.text.is_empty()
+        self.unread.is_empty() && self.text.is_empty() && self.statements.is_empty()
     }
 
     /// Whether the line may give a value for the address that is not read.
@@ -129,6 +153,21 @@ impl Words {
         (b'A'..=b'Z')
             .map(char::from)
             .filter(|&a| self.value[slot(a)].is_some())
+    }
+}
+
+/// The part of a macro statement that is not read and that the control may
+/// run. `after_statement`: another statement stands before it in the line, so
+/// the variables may have changed.
+pub(crate) fn unread<'a>(
+    text: &'a str,
+    vars: &impl Vars,
+    after_statement: bool,
+) -> Option<&'a str> {
+    if after_statement {
+        macros::read(text, &NoVars).unread
+    } else {
+        macros::read(text, vars).unread
     }
 }
 

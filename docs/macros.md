@@ -69,16 +69,18 @@ that text is unknown after it (see [skipped blocks](skipped-blocks.md)).
 |---|---|
 | `#n=expr`, `#[expr]=expr` | writes the variable; a write to `#0` is ignored, and a variable number not known, a variable written by its name (`#_OFSX=…`, `[#_OFSX]=…`) or a syntax ncpath does not read makes every variable unknown |
 | `IF [cond] THEN #n=expr` | writes it when the condition is true; when the condition is not known, `#n` becomes unknown |
-| `IF [cond] GOTO n` | nothing when the condition is false; otherwise every variable becomes unknown |
-| `GOTO`, `WHILE` (or Haas's `WH`), `DO`, `END` | every variable becomes unknown |
+| `IF [cond] GOTO n` | nothing when the condition is false; otherwise reported as `ControlFlow`, and every variable becomes unknown |
+| `GOTO`, `WHILE` (or Haas's `WH`), `DO`, `END`, `IF [cond]` alone, `ELSE` | reported as `ControlFlow`; every variable becomes unknown |
+| words after `IF [cond] THEN`, `ELSE` or an assignment (`IF [#1 EQ 1] THEN G0 X5.`), or a part not read | nothing when the condition is false; otherwise the block is skipped as `StatementNotRead`, and every variable becomes unknown |
 
 Conditions compare with `EQ NE GT LT GE LE`, joined by `AND`, `OR` and `XOR`
 in brackets (`[[#1 GT 0] AND [#2 EQ 0]]`). Vacant differs from 0 under `EQ`
 and `NE`, and is 0 under the others.
 
 ncpath walks the lines in order and does not follow jumps or loops: the
-lines after a `GOTO` are still built as they come. What changes is that no
-variable is known after it. A block with a block-skip mark (`/`) is built, and
+lines after a `GOTO` are still built as they come, and the jump is in `skipped`
+([jumps and loops](skipped-blocks.md#jumps-and-loops)). No variable is known
+after it, and one in a word after a statement in the same line is not read. A block with a block-skip mark (`/`) is built, and
 its statements are run.
 
 ### System variables

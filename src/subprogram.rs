@@ -36,7 +36,8 @@ pub enum NotExpanded {
     NotExpandable,
     /// No number word, or a number or repeat count that is not a whole
     /// number (at least 1 for the count), or one given by a macro variable;
-    /// or the block has text that is no word.
+    /// or the block has text that is no word, or a macro statement with a
+    /// part that is not read.
     Arguments,
     /// The call block has axis words too.
     AxisWords,
@@ -371,7 +372,7 @@ impl<'p> Emitter<'p, '_> {
         if line.facts().is_skipped() {
             return Err(NotExpanded::BlockSkip);
         }
-        if !w.text().is_empty() {
+        if !w.text().is_empty() || !w.statements().is_empty() {
             return Err(NotExpanded::Arguments);
         }
         if self.axes.iter().any(|&a| has_word(line, a)) {

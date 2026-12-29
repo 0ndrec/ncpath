@@ -52,7 +52,7 @@ targets run the same code. Data flows in one direction:
 | `tests/examples.rs` | every settings example in `examples/settings/` run on its program, with the effect its README describes checked against a run without it; every example file must have a check and a section |
 | `tests/demo.rs` | the demo's pre-built JSON is fresh |
 | `tests/properties.rs` | property tests (proptest) through the whole pipeline: arcs by centre and by R in every plane, helical too, and dogleg rapids. `PROPTEST_CASES` sets how many cases (256 by default) |
-| `tests/unread.rs` | property tests of what is not read: random mill and lathe programs with one value hidden (an unwritten variable, an unknown name, stray text) against the same with the value written; every block is drawn the same or is in `skipped` |
+| `tests/unread.rs` | property tests of what is not read: random mill and lathe programs with one value hidden (an unwritten variable, an unknown name, stray text) against the same with the value written, and with one block put behind an unknown condition (`IF [...] THEN`) against the same with and without it; every block is drawn the same or is in `skipped` |
 | `fuzz/` | cargo-fuzz targets: arbitrary programs on six machine setups (`program`) and arbitrary settings on four programs (`settings`); a run must refuse or give a document and NDJSON that validate against the schemas and agree |
 | `demo/test-wasi.mjs` | the WASI build in the browser host gives the native output |
 | CI | fmt, clippy, tests on Linux and Windows; WASI output equals native under wasmtime; all with the Rust of `rust-toolchain.toml`, checked by `.github/scripts/rust.sh` |

@@ -21,7 +21,7 @@ everything a simulator needs. One binary for **Windows**, **Linux** and **WASI**
   turning cycles and threading are reported, not guessed.
 - **Macro variables** (FANUC Custom Macro B): assignments and expressions in
   program order, in `M98` bodies too; a value that is not known is reported,
-  never guessed. Jumps, loops and `G65` are not run.
+  never guessed. Jumps, loops and `G65` are not run, and each is reported.
 - **Work offsets** `G54`-`G59` and `G54.1 P` from the settings, `G10 L2` or
   macro writes, drawn in `G54`'s coordinates where the difference is known.
 - **Drilling cycles** of a mill (`G81`-`G83`, `G73`, `G85`, `G86`, `G89`) as
@@ -66,7 +66,7 @@ Only JSON goes to stdout; errors go to stderr. Exit codes: 0 done, 1 error,
 
 ```jsonc
 {
-  "format": "ncpath", "version": 4,
+  "format": "ncpath", "version": 5,
   "summary":  { "segments": 15, "skipped": 3, "cutting_time": 0.63, ... },
   "findings": [ { "line": 17, "kind": "Pole", "text": "..." } ],
   "skipped":  [ { "line": 20, "reason": "UnknownPosition", "axes": ["X", "Y", "Z"] } ],

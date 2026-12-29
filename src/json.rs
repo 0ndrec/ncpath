@@ -29,7 +29,7 @@ use std::io::{self, Write};
 /// The value of the `format` field.
 pub const FORMAT: &str = "ncpath";
 /// Schema version. Grows with incompatible changes.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// The whole result as one document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

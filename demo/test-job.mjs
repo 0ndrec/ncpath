@@ -24,12 +24,12 @@ async function take(job) {
 
 const file = (text) => new Blob([text]);
 const doc = {
-  format: 'ncpath', version: 4, summary: { segments: 3 },
+  format: 'ncpath', version: 5, summary: { segments: 3 },
   diagnostics: [], findings: [{ line: 1, text: 'a "type": {ø}' }], skipped: [{ line: 2, reason: 'x' }],
   segments: [{ line: 0, block: 'G0 (é)' }, { line: 1, block: '{"type":"end"}' }, { line: 3, block: '\\n' }],
 };
 const ndjson = [
-  { type: 'header', format: 'ncpath', version: 4, summary: doc.summary },
+  { type: 'header', format: 'ncpath', version: 5, summary: doc.summary },
   ...doc.findings.map((r) => ({ type: 'finding', ...r })),
   ...doc.skipped.map((r) => ({ type: 'skipped', ...r })),
   ...doc.segments.map((r) => ({ type: 'segment', ...r })),

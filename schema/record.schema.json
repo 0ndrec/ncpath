@@ -228,6 +228,28 @@
       "type": "string",
       "pattern": "^[GMgm][0-9]+(\\.[0-9]+)?$"
     },
+    "Condition": {
+      "description": "The condition of a macro statement, as far as ncpath knows it.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "True",
+            "False"
+          ]
+        },
+        {
+          "description": "The statement has none.",
+          "type": "string",
+          "const": "None"
+        },
+        {
+          "description": "It depends on a value ncpath does not know, on a block-skip mark\n(`/`), or is written in a syntax ncpath does not read.",
+          "type": "string",
+          "const": "Unknown"
+        }
+      ]
+    },
     "Counts": {
       "description": "How many diagnostics of each severity.",
       "type": "object",
@@ -894,6 +916,26 @@
       "required": [
         "line",
         "text"
+      ]
+    },
+    "Flow": {
+      "description": "What a macro statement does to the order the lines run in.",
+      "oneOf": [
+        {
+          "description": "A jump: `GOTO n`, `IF [...] GOTO n`.",
+          "type": "string",
+          "const": "Goto"
+        },
+        {
+          "description": "The start or the end of a loop: `WHILE [...] DO n`, `DO n`, `END n`.",
+          "type": "string",
+          "const": "Loop"
+        },
+        {
+          "description": "The start of lines that run under a condition: an `IF` with no\nstatement on its line, `ELSE`.",
+          "type": "string",
+          "const": "Branch"
+        }
       ]
     },
     "Frame": {
@@ -1920,7 +1962,7 @@
           "const": "NotExpandable"
         },
         {
-          "description": "No number word, or a number or repeat count that is not a whole\nnumber (at least 1 for the count), or one given by a macro variable;\nor the block has text that is no word.",
+          "description": "No number word, or a number or repeat count that is not a whole\nnumber (at least 1 for the count), or one given by a macro variable;\nor the block has text that is no word, or a macro statement with a\npart that is not read.",
           "type": "string",
           "const": "Arguments"
         },
@@ -3163,6 +3205,47 @@
           "required": [
             "reason",
             "text"
+          ]
+        },
+        {
+          "description": "The block has a macro statement with a part ncpath does not read and\nthe control may run: NC words after `IF [...] THEN` or after an\nassignment (`IF [#1 EQ 1] THEN G0 X5.`, `#1=5 G0 X5.`), or a syntax\nit does not know. `text` are those parts, as written. Not reported\nwhere the condition is known to be false. The block is not followed,\nas for `ValueNotRead`: any letter in `text` may be a word. Every\nvariable is unknown after it.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "StatementNotRead"
+            },
+            "text": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "reason",
+            "text"
+          ]
+        },
+        {
+          "description": "The control may not go on to the next line here: a jump, a loop or a\nbranch, which ncpath does not follow. It reads the lines after it as\nthey come, each once, so from here on the path may have blocks the\ncontrol does not run, lack repeated ones, and start blocks where the\ncontrol does not. `condition` is the statement's, as the control finds\nit the first time; a jump whose condition is known to be false is not\nreported, as the next line does follow. The block itself is built if\nit also moves. Every variable is unknown after it.",
+          "type": "object",
+          "properties": {
+            "condition": {
+              "$ref": "#/$defs/Condition"
+            },
+            "reason": {
+              "type": "string",
+              "const": "ControlFlow"
+            },
+            "statement": {
+              "$ref": "#/$defs/Flow"
+            }
+          },
+          "required": [
+            "reason",
+            "statement",
+            "condition"
           ]
         },
         {

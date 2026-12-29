@@ -10,7 +10,8 @@ use crate::arc::{ArcError, ArcMove, ArcRules};
 use crate::gcode::{Code, DrillKind, GCode, LostAxes, ModeGroup, ReportAs, ReturnLevel};
 use crate::geom::{Frame, V3, Z, dist, dot, lerp3, normalize, slerp};
 use crate::kinematics::Kinematics;
-use crate::macros::{Memory, NoVars, Val, Vars, add};
+pub use crate::macros::{Condition, Flow};
+use crate::macros::{Does, Memory, NoVars, Val, Vars, add, read};
 use crate::rapid::{Joints, dogleg};
 use crate::settings::{Rapid, Settings};
 use crate::states::ModalStates;
@@ -271,6 +272,26 @@ pub enum SkipReason {
     /// with it is not known. `text` are the pieces, as written. The block is
     /// not followed, as for `ValueNotRead`.
     TextNotRead { text: Vec<String> },
+    /// The block has a macro statement with a part ncpath does not read and
+    /// the control may run: NC words after `IF [...] THEN` or after an
+    /// assignment (`IF [#1 EQ 1] THEN G0 X5.`, `#1=5 G0 X5.`), or a syntax
+    /// it does not know. `text` are those parts, as written. Not reported
+    /// where the condition is known to be false. The block is not followed,
+    /// as for `ValueNotRead`: any letter in `text` may be a word. Every
+    /// variable is unknown after it.
+    StatementNotRead { text: Vec<String> },
+    /// The control may not go on to the next line here: a jump, a loop or a
+    /// branch, which ncpath does not follow. It reads the lines after it as
+    /// they come, each once, so from here on the path may have blocks the
+    /// control does not run, lack repeated ones, and start blocks where the
+    /// control does not. `condition` is the statement's, as the control finds
+    /// it the first time; a jump whose condition is known to be false is not
+    /// reported, as the next line does follow. The block itself is built if
+    /// it also moves. Every variable is unknown after it.
+    ControlFlow {
+        statement: Flow,
+        condition: Condition,
+    },
     /// The block moves in a mode that is not known: a `G` word before it had
     /// a value ncpath does not know (`G#1`) and may have changed `modes`
     /// (`gcode.unread_g_code`), or the program gave none (axis words before
@@ -983,6 +1004,7 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         let at = e.line(walk);
         let outcome = b.block(&line, &state, &w, e.role(walk), walk);
         let mut set = Vec::new();
+        let mut flows = Vec::new();
         if b.macros {
             // A call not expanded may write any variable.
             if matches!(outcome, Outcome::Skip(SkipReason::Subprogram { .. })) {
@@ -990,15 +1012,23 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             }
             for token in line.tokens() {
                 match token.kind() {
-                    TokenKind::Macro => set.extend(
-                        b.memory
-                            .run(token.text())
-                            .filter(|&n| b.sets_the_control(n)),
-                    ),
+                    TokenKind::Macro => {
+                        let ran = b.memory.run(token.text());
+                        set.extend(ran.wrote.filter(|&n| b.sets_the_control(n)));
+                        flows.extend(ran.flow);
+                    }
                     // An assignment not read (`#_OFSX=…` with a name the
                     // dialect does not give): to which variable, is not known.
                     TokenKind::Other if token.text() == "=" => b.memory.lose(),
                     _ => {}
+                }
+            }
+        } else {
+            // The order of the lines is the control's all the same.
+            for token in line.tokens().filter(|t| t.kind() == TokenKind::Macro) {
+                let s = read(token.text(), &NoVars);
+                if let Does::Flow(flow) = s.does {
+                    flows.push((flow, s.condition));
                 }
             }
         }
@@ -1029,6 +1059,22 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             }),
             Outcome::Nothing => {}
             Outcome::Fail(err) => return Err(format!("line {}: {err}", at + 1)),
+        }
+        for (statement, condition) in flows {
+            // Under a block-skip mark the operator's switch decides.
+            let condition = if line.facts().is_skipped() {
+                Condition::Unknown
+            } else {
+                condition
+            };
+            out.skipped.push(Skipped {
+                line: at,
+                calls: e.calls(walk).to_vec(),
+                reason: SkipReason::ControlFlow {
+                    statement,
+                    condition,
+                },
+            });
         }
         if !set.is_empty() {
             out.skipped.push(Skipped {
@@ -1217,7 +1263,7 @@ impl Builder<'_> {
             if self.numbers[walk] == Number::Is(q) {
                 self.t.contour = None;
             }
-            return Some(if self.mentioned(w).is_empty() {
+            return Some(if !(0..5).any(|k| self.ax.may_name(w, k)) {
                 Outcome::Nothing
             } else {
                 Outcome::Skip(canned(code, CycleNotBuilt::Turning))
@@ -1338,12 +1384,15 @@ impl Builder<'_> {
     /// change is unknown after it.
     fn not_read(&mut self, state: &State, w: &Words, units: Units) -> Outcome {
         let g = self.g;
-        let skip = Outcome::Skip(match w.text() {
-            [] => SkipReason::ValueNotRead {
+        let skip = Outcome::Skip(match (w.statements(), w.text()) {
+            ([], []) => SkipReason::ValueNotRead {
                 words: w.unread().to_vec(),
             },
-            text => SkipReason::TextNotRead {
+            ([], text) => SkipReason::TextNotRead {
                 text: text.to_vec(),
+            },
+            (statements, _) => SkipReason::StatementNotRead {
+                text: statements.to_vec(),
             },
         });
         let unread = |a: char| w.unread().contains(&a);
@@ -3933,13 +3982,142 @@ mod tests {
     fn a_jump_or_a_call_not_expanded_makes_every_variable_unknown() {
         let not_read = SkipReason::ValueNotRead { words: vec!['X'] };
         let taken = "#1=5.\nG90G0X0Y0Z10.\nIF[#1EQ5]GOTO10\nG0X#1\nN10M30\n";
-        assert_eq!(reasons(taken)[1..], [(3, not_read.clone())]);
+        let jump = SkipReason::ControlFlow {
+            statement: Flow::Goto,
+            condition: Condition::True,
+        };
+        assert_eq!(reasons(taken)[1..], [(2, jump), (3, not_read.clone())]);
         let not_taken = taken.replace("EQ5", "EQ6");
         assert!(reasons(&not_taken)[1..].is_empty());
         assert_eq!(xy_ends(&not_taken), [(3, 5.0, 0.0)]);
         let call = "#1=5.\nG90G0X0Y0Z10.\nG65P9000A1.\nG0X#1\nM30\n";
         let r = reasons(call);
         assert_eq!(r.last(), Some(&(3, not_read)));
+    }
+
+    fn flow(statement: Flow, condition: Condition) -> SkipReason {
+        SkipReason::ControlFlow {
+            statement,
+            condition,
+        }
+    }
+
+    fn statement(text: &str) -> SkipReason {
+        SkipReason::StatementNotRead {
+            text: vec![text.into()],
+        }
+    }
+
+    #[test]
+    fn every_line_the_control_may_not_go_on_from_is_reported() {
+        use Condition::{False, None as Always, True, Unknown};
+        let src = format!(
+            "{BEGIN}#1=1\nWHILE[#1LE3]DO1\nG91X1.\n#1=#1+1\nEND1\nIF[#1EQ4]GOTO20\nG90X9.\n\
+             N20#1=1\nIF[#1EQ2]GOTO30\nIF[#1EQ2]THEN\nX8.\nELSE\nG0X7.GOTO30\n/GOTO30\nN30M30\n"
+        );
+        assert_eq!(
+            reasons(&src)[1..],
+            [
+                (4, flow(Flow::Loop, True)),
+                (7, flow(Flow::Loop, Always)),
+                (8, flow(Flow::Goto, Unknown)),
+                // Line 11: not taken.
+                (12, flow(Flow::Branch, False)),
+                (14, flow(Flow::Branch, Unknown)),
+                (15, flow(Flow::Goto, Always)),
+                // The operator's switch decides.
+                (16, flow(Flow::Goto, Unknown)),
+            ]
+        );
+        // The lines are built as they come, one that jumps too.
+        let lines: Vec<usize> = run(&src).iter().map(|s| s.line).collect();
+        assert_eq!(lines, [2, 5, 9, 13, 15]);
+    }
+
+    #[test]
+    fn jumps_are_reported_where_macros_are_not_followed() {
+        let src = format!("{BEGIN}#1=1\nIF[#1EQ2]GOTO5\nN5X5.\nIF[#1EQ2]THEN X6.\nM30\n");
+        let mut off = Settings::default();
+        off.gcode.macros = Some(false);
+        let mut iso = Settings::default();
+        iso.dialect = crate::settings::DialectSource::Builtin("generic-iso".into());
+        for s in [off, iso] {
+            let r: Vec<_> = run_with(&src, &s)
+                .skipped
+                .into_iter()
+                .map(|k| (k.line, k.reason))
+                .collect();
+            assert_eq!(
+                r[1..],
+                [
+                    (4, flow(Flow::Goto, Condition::Unknown)),
+                    (6, statement("X6."))
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn words_in_a_statement_are_reported_and_what_they_may_change_is_lost() {
+        // Each on line 3; then X, Y and Z one by one: those lost are skipped.
+        for (block, text, lost) in [
+            ("IF[#1EQ0]THEN X5.", "X5.", Some("X")),
+            ("IF[1EQ1]THEN X5.Y#2", "X5.Y#2", Some("XY")),
+            ("#1=5 Z5.", "Z5.", Some("Z")),
+            ("IF[#1EQ0]THEN F100.", "F100.", None),
+            ("IF[#1EQ0]THEN M98P5", "M98P5", Some("XYZBC")),
+        ] {
+            let r = reasons(&format!("{BEGIN}{block}\nX7.\nY7.\nZ7.\nM30\n"));
+            assert_eq!(r[1], (3, statement(text)), "{block}");
+            let next = r.get(2).map(|(_, reason)| reason.clone());
+            assert_eq!(next, lost.map(unknown), "{block}");
+        }
+        // Known to be false: the control does none of it.
+        let r = reasons(&format!("{BEGIN}#1=1\nIF[#1EQ2]THEN G91X5.\nX7.\nM30\n"));
+        assert!(r[1..].is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn modes_and_the_feed_a_statement_may_set_are_not_known_after_it() {
+        let src = format!("{BEGIN}G1X2.F100.\nIF[#1EQ0]THEN F500.S900T3\nX3.\nF200.X4.\nM30\n");
+        let feeds: Vec<(usize, Option<f64>)> = run(&src).iter().map(|s| (s.line, s.feed)).collect();
+        assert_eq!(
+            feeds,
+            [(2, None), (3, Some(100.0)), (5, None), (6, Some(200.0))]
+        );
+        let r = reasons(&format!("{BEGIN}IF[#1EQ0]THEN G91\nX3.\nM30\n"));
+        assert_eq!(r[1], (3, statement("G91")));
+        assert!(
+            matches!(&r[2], (4, SkipReason::ModeNotKnown { modes }) if modes.contains(&ModeGroup::Distance)),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_variable_after_a_statement_in_the_same_line_is_not_the_one_before_it() {
+        let r = reasons(&format!("{BEGIN}#1=5.\n#1=6.(C)G0X#1\nX3.\nM30\n"));
+        assert_eq!(
+            r[1],
+            (4, SkipReason::ValueNotRead { words: vec!['X'] }),
+            "{r:?}"
+        );
+        // The condition would be false with the value before.
+        let r = reasons(&format!("{BEGIN}#1=5.\n#1=6.(C)IF[#1EQ6]THEN X5.\nM30\n"));
+        assert_eq!(r[1], (4, statement("X5.")));
+    }
+
+    #[test]
+    fn a_call_or_a_body_with_words_in_a_statement_is_not_expanded() {
+        let call = |why| SkipReason::Subprogram {
+            code: "M98".into(),
+            why,
+        };
+        let r = reasons(&format!("{BEGIN}M98P2#1=5 X5.\nM30\nO2\nX5.\nM99\n"));
+        assert_eq!(r[1..], [(3, call(NotExpanded::Arguments))]);
+        for body in ["IF[#1EQ1]THEN M99", "#1=5 M99"] {
+            let r = reasons(&format!("{BEGIN}M98P2\nM30\nO2\n{body}\nX5.\nM99\n"));
+            assert_eq!(r[1..], [(3, call(NotExpanded::MacroStatements))], "{body}");
+        }
     }
 
     #[test]

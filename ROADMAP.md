@@ -29,7 +29,7 @@ not dates. Every item in every milestone follows the same rules:
 - Macro variables and expressions evaluated in program order, work offsets
   from the settings, `G10 L2` and macro writes, and milling drilling cycles
   as their moves (opt-in).
-- Own position tracking with 20 explicit skip reasons; a mode that is not known
+- Own position tracking with 22 explicit skip reasons; a mode that is not known
   is reported, not assumed.
 - Every code, letter and threshold configurable; nclex dialect selectable or
   loaded from a file.
@@ -43,12 +43,12 @@ not dates. Every item in every milestone follows the same rules:
   part, the program end and the blocks after it are reported, and turning
   programs are refused on a milling machine.
 
-Known gaps, each shown in the output rather than guessed, but for the first:
+Known gaps, each shown in the output rather than guessed:
 
-- **Not in the output:** jumps and loops (`GOTO`, `WHILE`) are not followed and
-  their lines are built as they come; words after `IF ... THEN` other than an
-  assignment are not built.
-- **Skipped, not built:** turning cycles, tapping and the milling cycles
+- **Reported, not followed:** jumps and loops (`GOTO`, `WHILE`): the lines are
+  built as they come, and `ControlFlow` in `skipped` says where the control may
+  go elsewhere.
+- **Skipped, not built:** words after `IF ... THEN`, turning cycles, tapping and the milling cycles
   that are not turned on, threading, coordinate transforms (`G68`, `G51.1`, `G51`), calls of programs in other
   files and macro calls (`G65`).
 - **Not applied, shown in `modal`:** cutter radius compensation (`G41`/`G42`:
@@ -194,7 +194,8 @@ steps of macro variables and work offsets below (docs/macros.md,
 criteria are not met: they need programs from real controls. The rest goes on
 as 0.4.x work or, where the output format changes, a later minor version.
 Open there: `#14001` as another number of `#7001`, and Haas's `#10100` of
-`#100`; a report for a jump or a loop, whose lines are built as they come.
+`#100`. A jump, a loop and words in a macro statement are reported since then
+(output format 5); following them is not planned yet.
 
 - **Macro variables** (FANUC Custom Macro B), evaluated by ncpath: nclex
   lexes macros and does not run them, by its goals. Steps, each with its

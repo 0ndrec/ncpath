@@ -8,6 +8,9 @@
 //!   is the true one, unless the output says the place is not known: a work
 //!   offset that is `null`, or a preset that began a system of its own;
 //! - every block it does not draw, and the truth does, is in `skipped`.
+//!
+//! A whole block is hidden too, behind a condition that is not known: then the
+//! path must be right whether the control runs the block or not.
 
 use ncpath::analysis::Issue;
 use ncpath::json::{Document, SegmentOut};
@@ -151,7 +154,14 @@ enum Hide {
     Variable,
     Name,
     Text,
+    /// The whole block stands after `IF [...] THEN` with a condition not
+    /// known, after `ELSE` or after an assignment. The control runs it or
+    /// does not, so the path is checked against both.
+    Statement,
 }
+
+/// What stands before a block hidden by `Hide::Statement`.
+const BEFORE: &[&str] = &["IF [#500 EQ 0] THEN ", "ELSE ", "#501= 1 ", "IF #500 THEN "];
 
 /// The program and the same with the value of one word hidden.
 fn programs(blocks: &[&str], lathe: bool, at: usize, word: usize, hide: Hide) -> (String, String) {
@@ -174,6 +184,7 @@ fn programs(blocks: &[&str], lathe: bool, at: usize, word: usize, hide: Hide) ->
     // `X #1` is a word of two parts; `#1= 5.` hides the value.
     let k = word % words.len();
     words[k] = match (hide, words[k].as_str()) {
+        (Hide::Statement, w) => w.into(),
         (_, w) if w.ends_with('=') => return (join(&blocks), join(&blocks)),
         (Hide::Text, w) => format!("{w} ?"),
         (Hide::Variable, w) if w.starts_with(|c: char| c.is_ascii_alphabetic()) => {
@@ -186,7 +197,18 @@ fn programs(blocks: &[&str], lathe: bool, at: usize, word: usize, hide: Hide) ->
         (Hide::Name, _) => "#_NAME".into(),
     };
     hidden[at] = words.join(" ");
+    if let Hide::Statement = hide {
+        hidden[at] = format!("{}{}", BEFORE[word % BEFORE.len()], blocks[at]);
+    }
     (join(&blocks), join(&hidden))
+}
+
+/// The program without block `at`, its line left empty.
+fn without(truth: &str, at: usize) -> String {
+    let mut lines: Vec<&str> = truth.lines().collect();
+    // After the program number and two lines that begin.
+    lines[at + 3] = "";
+    lines.join("\n")
 }
 
 /// What differs between a block drawn and the true one; a value given as not
@@ -288,7 +310,12 @@ fn check(truth: &str, hidden: &str, settings: &Settings) -> Result<(), TestCaseE
 }
 
 fn hide() -> impl Strategy<Value = Hide> {
-    prop::sample::select(vec![Hide::Variable, Hide::Name, Hide::Text])
+    prop::sample::select(vec![
+        Hide::Variable,
+        Hide::Name,
+        Hide::Text,
+        Hide::Statement,
+    ])
 }
 
 proptest! {
@@ -306,7 +333,8 @@ proptest! {
     ) {
         let mut all = blocks.clone();
         all.extend(AGAIN);
-        let (truth, hidden) = programs(&all, false, at.index(blocks.len()), word, hide);
+        let at = at.index(blocks.len());
+        let (truth, hidden) = programs(&all, false, at, word, hide);
         let settings: Settings = serde_json::from_value(serde_json::json!({
             "gcode": {"drilling": {"expand": true, "peck_clearance": 0.5}},
             "initial": {
@@ -316,6 +344,9 @@ proptest! {
         }))
         .unwrap();
         check(&truth, &hidden, &settings)?;
+        if let Hide::Statement = hide {
+            check(&without(&truth, at), &hidden, &settings)?;
+        }
     }
 
     #[test]
@@ -327,7 +358,8 @@ proptest! {
     ) {
         let mut all = blocks.clone();
         all.extend(AGAIN_LATHE);
-        let (truth, hidden) = programs(&all, true, at.index(blocks.len()), word, hide);
+        let at = at.index(blocks.len());
+        let (truth, hidden) = programs(&all, true, at, word, hide);
         let settings: Settings = serde_json::from_value(serde_json::json!({
             "dialect": {"builtin": "fanuc-turn"},
             "machine": {"type": "Lathe"},
@@ -335,5 +367,8 @@ proptest! {
         }))
         .unwrap();
         check(&truth, &hidden, &settings)?;
+        if let Hide::Statement = hide {
+            check(&without(&truth, at), &hidden, &settings)?;
+        }
     }
 }

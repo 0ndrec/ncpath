@@ -7,7 +7,7 @@
 //! such a word is walked as it is.
 
 use crate::macros::{Val, Vars, eval};
-use crate::words::letters;
+use crate::words::{letters, unread};
 use nclex::dialect::WordRole;
 use nclex::lex::{TokenKind, Value};
 use nclex::program::{Line, Program};
@@ -89,7 +89,32 @@ impl<'p> ModalStates<'p> {
         let mut out = None;
         // Up to where the line's content is in `out`.
         let mut done = 0;
+        let mut after_statement = false;
         for token in line.tokens() {
+            // Words in a statement that ncpath does not read: any letter may
+            // be one, and the state it sets is not known. Before the
+            // statement, which is the last thing in the line.
+            if token.kind() == TokenKind::Macro {
+                let found = unread(token.text(), vars, after_statement);
+                after_statement = true;
+                let set: std::collections::BTreeSet<char> = found
+                    .into_iter()
+                    .flat_map(letters)
+                    .filter(|a| self.letters.contains(a))
+                    .collect();
+                if !set.is_empty() {
+                    let out: &mut String = out.get_or_insert_default();
+                    out.push_str(&line.text()[done..token.span().start]);
+                    done = token.span().start;
+                    for address in set {
+                        out.push(' ');
+                        out.push(address);
+                        out.push_str(UNKNOWN);
+                    }
+                    out.push(' ');
+                }
+                continue;
+            }
             // A letter before text that is no value (`F#_FEED`): the value
             // is not known.
             if token.kind() == TokenKind::Other
@@ -122,7 +147,12 @@ impl<'p> ModalStates<'p> {
             done = span.end;
             // A space: what stands on its sides must not join.
             out.push(' ');
-            match eval(expression, vars) {
+            let value = if after_statement {
+                Val::Unknown
+            } else {
+                eval(expression, vars)
+            };
+            match value {
                 Val::Vacant => {}
                 Val::Num(x) => {
                     out.push(address);

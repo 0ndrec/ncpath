@@ -616,6 +616,8 @@ function renderPanels() {
     ['subprograms', s.subprograms
       ? (s.subprograms.calls ? `${s.subprograms.calls} calls expanded, ${s.subprograms.lines} lines read` : 'no call expanded')
       : '-'],
+    // Documents of format 4 and older do not say.
+    ['order of lines', doc.version >= 5 ? orderOfLines(doc.skipped) : '-'],
     ['diagnostics', s.diagnostics
       ? `${s.diagnostics.errors} errors, ${s.diagnostics.warnings} warnings, ${s.diagnostics.infos} infos`
       : '-'],
@@ -644,6 +646,13 @@ function renderPanels() {
       .join(', ');
     return `<li data-line="${k.line}"><span class="ln">${k.line + 1}</span><span class="why">${esc(k.reason)}</span> ${esc(extra)}<span class="block">${esc(k.block)}</span></li>`;
   });
+}
+
+/** Whether the lines are drawn in the order the control runs them. */
+function orderOfLines(skipped) {
+  const flow = skipped.filter((k) => k.reason === 'ControlFlow');
+  if (!flow.length) return 'as written';
+  return `not followed after line ${flow[0].line + 1}: ${flow.length} jump${flow.length === 1 ? '' : 's'} or loop line${flow.length === 1 ? '' : 's'}, the lines are drawn as written`;
 }
 
 const LIST_PART = 500; // items of a long list shown at a time

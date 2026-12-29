@@ -5,7 +5,7 @@ one record per line). Both carry the same data. The JSON Schemas are in
 [`schema/`](../schema) and printed by `ncpath --print-schema <kind>`; tests
 check that the committed files match the binary and that the output validates.
 
-Current format: `"format": "ncpath"`, `"version": 4`. The version grows with
+Current format: `"format": "ncpath"`, `"version": 5`. The version grows with
 any incompatible change; a consumer should check both fields.
 
 ## Conventions
@@ -32,7 +32,7 @@ equal the program X Y Z.
 ```jsonc
 {
   "format": "ncpath",
-  "version": 4,
+  "version": 5,
   "generator": "ncpath 0.4.0",
   "stride": { "tip": 3, "axis": 3, "machine": 3, "rotary": 2 },
   "settings": { /* the complete effective settings */ },
@@ -135,15 +135,16 @@ human-readable `text`, and fields that depend on `kind`:
 
 ### `skipped`
 
-Blocks that could have moved the machine but were not built, in the order they
-run. Each has `line`, `block`, `calls` (as in segments, left out in the main
+Blocks that could have moved the machine but were not built, and blocks that do
+something ncpath does not follow, such as a jump (`ControlFlow`), in the order
+they run. A line may have more than one entry, and a segment too. Each has `line`, `block`, `calls` (as in segments, left out in the main
 program), `reason`, and fields that depend on `reason`. See
 [Skipped blocks](skipped-blocks.md) for every reason.
 
 ## NDJSON
 
 ```
-{"type":"header","format":"ncpath","version":4,"generator":"…","stride":{…},"settings":{…},"summary":{…}}
+{"type":"header","format":"ncpath","version":5,"generator":"…","stride":{…},"settings":{…},"summary":{…}}
 {"type":"diagnostic","line":4,"block":"G77 X5.","severity":"Warning","category":"Structure","code":"unknown-code","message":"G77 is not in profile fanuc-mill"}
 {"type":"finding","line":17,"kind":"Pole",…}
 {"type":"skipped","line":20,"block":"G0 X10. Y0 Z20.","reason":"UnknownPosition","axes":["X","Y","Z"]}

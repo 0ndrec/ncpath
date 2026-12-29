@@ -6,7 +6,21 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 ## Unreleased
 
+Output format version 5: consumers that match exhaustively must be updated.
+
 ### Added
+
+- `ControlFlow`, a new reason in `skipped`: a jump, a loop or a branch (`GOTO`,
+  `WHILE`, `DO`, `END`, `IF [...]` alone, `ELSE`), after which the control may go
+  on at another line, with its `statement` and what is known of its
+  `condition`. ncpath still builds the lines as they come; until now it did so
+  without a word. A jump whose condition is known to be false is not reported.
+  See docs/skipped-blocks.md, *Jumps and loops*.
+- `StatementNotRead`, a new reason in `skipped`: a block with words in a macro
+  statement (`IF [#1 EQ 1] THEN G0 X5.`, `#1=5 G0 X5.`), or a syntax in it that
+  ncpath does not read.
+- Demo: *Summary* says from which line on the order of the lines is not
+  followed.
 
 - Demo: the state of the calculation under **Run**: what the page is doing, for
   how long, how much is done where that is known, and **Stop**.
@@ -18,6 +32,15 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
 
 ### Fixed
 
+- Words after `IF [...] THEN`, `ELSE` or an assignment in the same block were
+  dropped without a report, and the blocks after them were drawn as if the
+  axes, modes and feed had not changed. Now what they may change is unknown,
+  unless the condition is known to be false.
+- After two assignments in one block (`#1=1 #2=2`) `#2` kept its old value.
+- A block with an assignment and, after a comment, a word with that variable
+  read the value before the assignment; it is `ValueNotRead` now.
+- A block of a turning cycle's contour whose axis words are not read was left
+  out of `skipped`.
 - Demo: the page no longer freezes on a long program. ncpath runs in a
   worker, the result comes in pieces and is drawn in short turns, the editor
   shows a long program 2000 lines at a time and long lists 500 entries at a
