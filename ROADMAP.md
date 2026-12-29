@@ -14,7 +14,7 @@ not dates. Every item in every milestone follows the same rules:
 - what it cannot build exactly stays skipped, with its reason;
 - nothing that was exact before changes its output.
 
-## Where we are: 0.3 (experimental)
+## Where we are: 0.4 (experimental)
 
 - Command-line pipeline tool for Windows, Linux and WASI; one JSON document or
   NDJSON; JSON Schemas checked by tests.
@@ -26,7 +26,11 @@ not dates. Every item in every milestone follows the same rules:
 - Subprograms in the same file (`M98`, `M97`) expanded; work coordinate
   shifts (`G52`, `G92`, `G92.1`) followed exactly; nclex's lint diagnostics
   beside the path.
-- Own position tracking with 16 explicit skip reasons.
+- Macro variables and expressions evaluated in program order, work offsets
+  from the settings, `G10 L2` and macro writes, and milling drilling cycles
+  as their moves (opt-in).
+- Own position tracking with 20 explicit skip reasons; a mode that is not known
+  is reported, not assumed.
 - Every code, letter and threshold configurable; nclex dialect selectable or
   loaded from a file.
 - Kinematic analysis: limits, pole, angle jumps, frame mismatch, dither, speeds,
@@ -35,19 +39,22 @@ not dates. Every item in every milestone follows the same rules:
 - Property tests of arcs and rapids and fuzzing of the whole pipeline.
 - Browser demo running the WASI build with three.js, mills and lathes,
   online at https://0ndrec.github.io/ncpath/; it opens your own files.
-- No silent losses known: moves of axes the machine lacks, a change of units,
-  the program end and the blocks after it are reported, and turning programs
-  are refused on a milling machine.
+- Moves of axes the machine lacks, a change of units, a block read only in
+  part, the program end and the blocks after it are reported, and turning
+  programs are refused on a milling machine.
 
-Known gaps, each shown in the output rather than guessed:
+Known gaps, each shown in the output rather than guessed, but for the first:
 
-- **Skipped, not built:** canned cycles (milling and turning), threading,
-  coordinate transforms (`G68`, `G51.1`, `G51`), calls of programs in other
+- **Not in the output:** jumps and loops (`GOTO`, `WHILE`) are not followed and
+  their lines are built as they come; words after `IF ... THEN` other than an
+  assignment are not built.
+- **Skipped, not built:** turning cycles, tapping and the milling cycles
+  that are not turned on, threading, coordinate transforms (`G68`, `G51.1`, `G51`), calls of programs in other
   files and macro calls (`G65`).
 - **Not applied, shown in `modal`:** cutter radius compensation (`G41`/`G42`:
-  the path is the programmed contour, `modal.cutter_comp` says which side) and
-  work offsets (`G54`-`G59`: a block lies in its own system's coordinates,
-  `modal.wcs` says which).
+  the path is the programmed contour, `modal.cutter_comp` says which side), and
+  a work offset that is not known (the block lies in its own system's
+  coordinates: `modal.offset` is `null` there).
 - **Unknown under constant surface speed** (`G96`) on a lathe: the
   revolutions, and so `feed` and `time`.
 - **Machines and time:** one milling machine type (table-table); time ignores
@@ -180,9 +187,13 @@ that is not yet tested against a control or a simulator stays skipped.
   - `M98 P` / `M198` resolved from a configurable program directory;
   - a missing program is reported as skipped, not as an error;
   - `G65` macro calls once macro variables below are in.
-Status on dev-0.4: the steps of macro variables and work offsets below are in
-(docs/macros.md, `gcode.work_offsets`), with a view of the offsets in the
-demo. Open: `#14001` as another number of `#7001`, and Haas's `#10100` of
+
+Status: 0.4.0 was released on 2026-12-29 with what is marked done above and the
+steps of macro variables and work offsets below (docs/macros.md,
+`gcode.work_offsets`), with a view of the offsets in the demo. The exit
+criteria are not met: they need programs from real controls. The rest goes on
+as 0.4.x work or, where the output format changes, a later minor version.
+Open there: `#14001` as another number of `#7001`, and Haas's `#10100` of
 `#100`; a report for a jump or a loop, whose lines are built as they come.
 
 - **Macro variables** (FANUC Custom Macro B), evaluated by ncpath: nclex

@@ -4,7 +4,11 @@ All notable changes, including every change of the output and settings
 formats. ncpath is at an experimental stage: until 1.0, minor versions may
 change the formats (see [docs/output-format.md](docs/output-format.md)).
 
-## Unreleased
+## 0.4.0 (2026-12-29)
+
+Output format version 4: consumers that match exhaustively must be updated.
+A program with macro values, an unread word or drilling cycles may give other
+segments and other reasons in `skipped` than with 0.3.0; see *Fixed*.
 
 ### Added
 

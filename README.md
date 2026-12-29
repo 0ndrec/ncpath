@@ -19,6 +19,13 @@ everything a simulator needs. One binary for **Windows**, **Linux** and **WASI**
   increments, feed per revolution, `G50` presets, `T0303` as tool and
   offset, a tool table with tip number and nose radius for the simulator;
   turning cycles and threading are reported, not guessed.
+- **Macro variables** (FANUC Custom Macro B): assignments and expressions in
+  program order, in `M98` bodies too; a value that is not known is reported,
+  never guessed. Jumps, loops and `G65` are not run.
+- **Work offsets** `G54`-`G59` and `G54.1 P` from the settings, `G10 L2` or
+  macro writes, drawn in `G54`'s coordinates where the difference is known.
+- **Drilling cycles** of a mill (`G81`-`G83`, `G73`, `G85`, `G86`, `G89`) as
+  their moves, off by default: not yet checked against a control.
 - **G0** as a straight line or as a dogleg along the machine axes.
 - **Analysis**: axis limits, pole passes, angle jumps, plane mismatch, dither,
   axis speeds, cutting time.
