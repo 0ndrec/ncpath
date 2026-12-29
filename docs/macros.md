@@ -49,14 +49,29 @@ the others between programs. Which variables hold the work offsets is
   variables) or a syntax it does not read gives unknown, and so does
   everything computed from an unknown value.
 
+### Named variables
+
+A variable may be written by a name. In brackets, `X[#_OFSX]` or `[#_ALM]=1`,
+the text says where the name ends, and it is read under every dialect. Without
+brackets it does not: `X#_OFSXY5.` is `X#_OFSX` and `Y5.` only on a control
+that knows `_OFSX`. Such names are given in the
+[dialect file](settings.md#dialect), as `variable_names`; none is built in.
+The value of a named variable is not known to ncpath: a block with one in a
+word is `ValueNotRead`.
+
+**Known limit:** a name without brackets that the dialect does not give is
+reported by nclex's `bad-macro` in `diagnostics` only. The block may be missing
+from the path without being in `skipped`, and the positions after it may be
+wrong.
+
 ## Statements
 
 | statement | what ncpath does |
 |---|---|
-| `#n=expr`, `#[expr]=expr` | writes the variable; a write to `#0` is ignored, and a variable number not known, a variable written by its name (`#_OFSX=…`) or a syntax ncpath does not read makes every variable unknown |
+| `#n=expr`, `#[expr]=expr` | writes the variable; a write to `#0` is ignored, and a variable number not known, a variable written by its name (`#_OFSX=…`, `[#_OFSX]=…`) or a syntax ncpath does not read makes every variable unknown |
 | `IF [cond] THEN #n=expr` | writes it when the condition is true; when the condition is not known, `#n` becomes unknown |
 | `IF [cond] GOTO n` | nothing when the condition is false; otherwise every variable becomes unknown |
-| `GOTO`, `WHILE`, `DO`, `END` | every variable becomes unknown |
+| `GOTO`, `WHILE` (or Haas's `WH`), `DO`, `END` | every variable becomes unknown |
 
 Conditions compare with `EQ NE GT LT GE LE`, joined by `AND`, `OR` and `XOR`
 in brackets (`[[#1 GT 0] AND [#2 EQ 0]]`). Vacant differs from 0 under `EQ`

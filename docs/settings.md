@@ -57,6 +57,11 @@ the expected value if it does not. A relative path is resolved against the
 directory of the settings file. Codes named in `gcode` that the dialect does not
 know are added to it.
 
+The names a macro variable may have without brackets are a key of the file too,
+`"variable_names": ["_OFSX", "_OFSZ"]`: see
+[named variables](macros.md#named-variables). ncpath follows macros under a
+dialect file only with `gcode.macros` at `true`.
+
 A dialect is refused when ncpath could not follow it: it has incremental
 addresses (`U` moving `X`), or a code whose axis words it says are not a move
 (`call`, `no-move`, `set-position`) is missing from the `gcode` setting that

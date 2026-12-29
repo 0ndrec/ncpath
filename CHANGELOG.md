@@ -94,6 +94,13 @@ change the formats (see [docs/output-format.md](docs/output-format.md)).
   the Pages demo and local builds; every workflow checks that it builds with
   that version. `rust-version` is 1.100 (was 1.88, which nothing tested).
 
+- nclex 0.7.3. A dialect file may give the names of macro variables written
+  without brackets (`variable_names`), so that `X#_OFSXY5.` is read as two words;
+  the value of a named variable stays unknown. The dialect revisions are the
+  same. `feed-missing` is no longer reported when the feed is given by a macro
+  value, and `[#_ALM]=1` and Haas's loop `WH [ … ] DO1` no longer give
+  `bad-macro`, `unexpected-char` and `word-no-value`.
+
 ### Fixed
 
 - `F`, `S`, `T`, `H`, `M` and `G` words with a macro value (`F#101`) set the

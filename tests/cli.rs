@@ -125,6 +125,49 @@ fn byte_order_marks_change_nothing() {
 }
 
 #[test]
+fn variable_names_of_a_dialect_file_are_read() {
+    // Only a control that knows `_SHOPX` reads `X#_SHOPXY5.` as X and Y5.
+    let dir = temp_dir("names");
+    let rev = nclex::dialect::Dialect::built_in_revision("fanuc-mill").unwrap();
+    let dialect = format!(
+        r#"{{"format":2,"name":"shop","base":"fanuc-mill","base_revision":{rev},
+           "variable_names":["_SHOPX"]}}"#
+    );
+    std::fs::write(dir.join("d.json"), dialect).unwrap();
+    let program = "G21G90G17G0X0Y0Z5.\n#1=2.\nX#1\nX#_SHOPXY5.\nX3.\nX4.Y0\n#_SHOPX=1.\nX#1\nM30\n";
+    std::fs::write(dir.join("p.nc"), program).unwrap();
+    for (macros, first) in [("true", None), ("false", Some((2, "ValueNotRead")))] {
+        let settings = format!(
+            r#"{{"dialect":{{"file":"d.json"}},"gcode":{{"macros":{macros}}},
+               "initial":{{"position":[0,0,5,0,0]}}}}"#
+        );
+        std::fs::write(dir.join("s.json"), settings).unwrap();
+        let doc = ok(&ncpath(&[
+            "-s",
+            dir.join("s.json").to_str().unwrap(),
+            dir.join("p.nc").to_str().unwrap(),
+        ]));
+        let skipped: Vec<_> = doc["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| (k["line"].as_u64().unwrap(), k["reason"].as_str().unwrap()))
+            .collect();
+        let mut expected = Vec::from_iter(first);
+        // Where line 3 ends is not known on X; `Y5.` is a word of its own.
+        expected.extend([
+            (3, "ValueNotRead"),
+            (4, "UnknownPosition"),
+            (5, "UnknownPosition"),
+            (7, "ValueNotRead"),
+        ]);
+        assert_eq!(skipped, expected, "macros {macros}");
+        assert!(!doc["diagnostics"].to_string().contains("bad-macro"));
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn dialect_file_path_is_relative_to_settings() {
     let dir = temp_dir("dialect");
     // A broken dialect file: the error must name its full path, which shows

@@ -1,7 +1,7 @@
 //! The modal state of each line, from nclex, with macro values read.
 //!
-//! nclex does not evaluate macros: to it `F#1` leaves the feed as it was, and
-//! `G#2` is no code. So from the first line on in which a word that sets the
+//! nclex does not evaluate macros: to it the feed after `F#1` is unknown, and
+//! `G#2` changes no mode. So from the first line on in which a word that sets the
 //! state has a macro value, the state is computed on a copy of the program
 //! with those values written out as the walk reaches them. A program without
 //! such a word is walked as it is.

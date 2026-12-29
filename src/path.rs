@@ -870,7 +870,8 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
                             .run(token.text())
                             .filter(|&n| b.sets_the_control(n)),
                     ),
-                    // A variable by name (`#_OFSX=…`): which, is not read.
+                    // A variable by a name the dialect does not give
+                    // (`#_OFSX=…`): which, is not read.
                     TokenKind::Other if token.text() == "#" => b.memory.lose(),
                     _ => {}
                 }
@@ -3868,12 +3869,22 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_written_by_name_loses_every_variable() {
-        let src = "G90G0X0Y0Z10.\n#1=5.\n#_OFSX=1.\nG0X#1\nM30\n";
-        assert_eq!(
-            reasons(src).last(),
-            Some(&(3, SkipReason::ValueNotRead { words: vec!['X'] }))
-        );
+    fn a_variable_written_by_name_and_a_loop_lose_every_variable() {
+        // `WH` is Haas's short form of `WHILE`.
+        for statement in [
+            "#_OFSX=1.",
+            "[#_OFSX]=1.",
+            "WHILE[#1LT9]DO1",
+            "WH[#1LT9]DO1",
+            "WH [ #1 LT 9 ] DO1",
+        ] {
+            let src = format!("G90G0X0Y0Z10.\n#1=5.\n{statement}\nG0X#1\nM30\n");
+            assert_eq!(
+                reasons(&src).last(),
+                Some(&(3, SkipReason::ValueNotRead { words: vec!['X'] })),
+                "{statement}"
+            );
+        }
     }
 
     #[test]
