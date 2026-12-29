@@ -136,6 +136,17 @@ details > :not(summary) { margin-left: 8px; margin-right: 8px; }
 details > :last-child { margin-bottom: 8px; }
 .count { color: var(--dim); font-weight: 400; }
 
+input[type=text], input[type=number] {
+  font: inherit;
+  flex: 1;
+  min-width: 0;
+  background: var(--field);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 5px 6px;
+}
+
 textarea {
   display: block;
   width: calc(100% - 16px);
@@ -156,12 +167,70 @@ textarea {
 /* The block at the pose: a band behind its line, drawn as the background so
    that it scrolls with the text (main.js sets its position). */
 #gcode {
-  line-height: 18px;
+  flex: 1;
+  width: 0;
+  margin: 0;
+  border-radius: 0 3px 3px 0;
+  line-height: var(--lh);
   background-image: linear-gradient(var(--mark), var(--mark));
   background-repeat: no-repeat;
   background-size: 100% 0;
   background-attachment: local;
 }
+
+/* The editor: line numbers, the field, and over the field its text in
+   colours (main.js paints the lines in sight; the field's own text is then
+   transparent, its caret and selection are not). */
+#editor {
+  --lh: 18px;
+  position: relative;
+  display: flex;
+  margin-top: 6px;
+}
+#gutter, #paint { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; line-height: var(--lh); white-space: pre; }
+#gutter {
+  position: relative;
+  overflow: hidden;
+  min-width: 34px;
+  background: var(--band);
+  color: var(--dim);
+  border: 1px solid var(--line);
+  border-right: none;
+  border-radius: 3px 0 0 3px;
+  text-align: right;
+  user-select: none;
+}
+#gutter div { position: absolute; right: 0; left: 0; padding: 0 5px 0 12px; height: var(--lh); cursor: pointer; }
+#gutter div:hover { background: var(--hover); }
+#gutter i { visibility: hidden; font-style: normal; padding: 0 5px 0 12px; } /* keeps the width */
+#gutter [data-rank]::before { content: ""; position: absolute; left: 3px; top: calc(50% - 3px); width: 6px; height: 6px; border-radius: 3px; background: var(--dim); }
+#gutter [data-rank=Error]::before { background: var(--bad); }
+#gutter [data-rank=Skipped]::before { background: var(--bad); border-radius: 0; }
+#gutter [data-rank=Finding]::before, #gutter [data-rank=Warning]::before { background: #e08a00; }
+#paint { display: none; position: absolute; overflow: hidden; pointer-events: none; tab-size: 4; }
+#paint div { position: absolute; }
+.painted #paint { display: block; }
+.painted #gcode { color: transparent; caret-color: var(--text); }
+.painted #gcode::selection { color: transparent; background: #b5d3f3; }
+#paint .c { color: #5f7a5f; font-style: normal; }
+#paint .g { color: #0b4fd0; }
+#paint .m { color: #9c1aa8; }
+#paint .t { color: #a35200; }
+#paint .n { color: #8a939c; }
+#paint .f { color: #00696c; }
+#paint .v { color: #a31515; }
+#paint .hit { background: rgba(255, 140, 0, 0.3); outline: 1px solid #d97700; }
+@media (forced-colors: active) {
+  .painted #paint { display: none; }
+  .painted #gcode { color: FieldText; }
+}
+.bar { margin-top: 6px; align-items: center; gap: 6px; }
+.bar[hidden], #find-bar[hidden] { display: none; }
+#save.due { border-color: var(--accent); color: var(--accent); }
+#undo { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#undo[hidden] { display: none; }
+.bar label { white-space: nowrap; }
+#find-back, #find-on { padding: 5px 6px; }
 
 dl {
   display: grid;
@@ -248,6 +317,7 @@ footer { margin-top: 16px; color: var(--dim); font-size: 12px; }
 #scrub { flex: 1; min-width: 160px; }
 #speed { width: 90px; vertical-align: middle; }
 #play { width: 34px; }
+#step-back, #step-on { padding: 5px 6px; white-space: nowrap; font-size: 10px; line-height: 18px; margin-left: -4px; }
 
 body.dragging #view::after {
   content: "Drop a program, settings, a tool list or ncpath output";
@@ -265,11 +335,12 @@ body.dragging #view::after {
 @media (max-width: 800px), (max-height: 500px) {
   /* Fingers, not a mouse: larger targets; 16px keeps phones from zooming
      into a field when it gets the focus. */
-  select, button, textarea { font-size: 16px; }
+  select, button, textarea, #gutter, #paint, input[type=text], input[type=number] { font-size: 16px; }
   select, button { min-height: 40px; }
   #play { width: 44px; }
   textarea { height: 180px; }
-  #gcode { line-height: 22px; }
+  #editor { --lh: 22px; }
+  #step-back, #step-on { font-size: 12px; margin-left: 0; }
   .list li { padding: 8px 6px; }
 
   #hud { top: 8px; left: 10px; right: 10px; font-size: 12px; }
@@ -290,7 +361,7 @@ body.dragging #view::after {
   }
   #controls .wide { display: none; }
   /* Two rows: play, position and speed; then the choices. */
-  #scrub { min-width: 0; flex: 1 1 50%; }
+  #scrub { min-width: 0; flex: 1 1 80px; }
   #speed { width: 64px; }
   #controls select { flex: 1 1 25%; min-width: 0; padding: 4px 6px; }
   #controls label { display: flex; align-items: center; gap: 3px; }

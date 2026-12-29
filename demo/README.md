@@ -129,6 +129,31 @@ access the first time.
   file the command line would refuse is refused here too. A UTF-8 byte order
   mark at the start of a file (Notepad writes one) is removed, as on the
   command line, and the status line says so.
+- The **G-code** panel is an editor for the program:
+  - line numbers, with a mark where ncpath has something to say: a red square
+    for a skipped block, a red dot for an error, an orange one for a finding
+    or a warning (point at it to read it), and the words in colours (not on
+    iPhone and iPad, where the field shows plain text);
+  - click a line, or move the caret with the keys: the view shows the tool at
+    the end of that block, and the line under the field says what the block
+    does, or why nothing is drawn. A line that moves the tool several times (a
+    cycle, a subprogram) shows its next move at each click;
+  - **Find** (Ctrl+F; Enter and Shift+Enter, F3) searches the whole program,
+    upper and lower case alike; *word* finds `G1` but not `G10` or `G1.5`.
+    **Replace** changes one place (Ctrl+Z takes it back), **All** every one,
+    also in the parts of a long program not shown, with a button to undo it;
+  - **Line** (Ctrl+G) goes to a line;
+  - **Save** (Ctrl+S) gives the program to the browser as a file, under the
+    name it was opened with and with the same line ends (`CR LF` stays
+    `CR LF`). Mixed line ends become the most frequent ones, and the status
+    line says so. A program with unsaved changes is kept when you open
+    another: a button brings it back with its settings;
+  - blocks are not renumbered: `GOTO`, `P` and `Q` may name the numbers.
+- **Operations** lists the blocks from one tool to the next, with the cutting
+  time and length of each; skipped blocks are not in them. Click one to go to
+  its beginning.
+- The buttons beside **Play**, or the left and right arrow keys, go one block
+  back or on, to the end of the block.
 - A light CAD look: grey panels and a graduated grey viewport, rapids red,
   cuts blue, arcs purple. On a phone the viewport is on top with its controls
   under it and the panel below (beside it when the phone is held sideways).
@@ -162,9 +187,11 @@ its change. Your own programs opened on the page run with the same settings.
 | `models.js` | the machines drawn around the path: trunnion, fourth axis, lathe |
 | `worker.js`, `job.js` | the background thread: runs ncpath or reads an output file, and sends the document in pieces |
 | `excerpt.js` | the part of a long program shown in the editor |
+| `gcode.js` | the text work of the editor: search, colours, line ends, what the document says of each line, operations |
 | `wasi.js` | WASI preview1 host: arguments, stdin, stdout/stderr, read-only `/w` directory |
 | `test-wasi.mjs` | runs `wasi.js` in Node and checks its output equals the native binary's |
 | `tools.js` | reads tool lists (CSV) and works out a tool's outline |
+| `test-gcode.mjs` | checks `gcode.js` in Node: `node --test demo/test-gcode.mjs` |
 | `test-tools.mjs` | checks `tools.js` in Node: `node --test demo/test-tools.mjs` |
 | `test-job.mjs` | checks `job.js` and `excerpt.js` in Node: `node --test demo/test-job.mjs`; with `NCPATH_WASM=<ncpath.wasm>` also every example against `data/` |
 | `tools.csv` | the tool list of the milling examples |

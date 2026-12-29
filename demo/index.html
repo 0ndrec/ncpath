@@ -54,9 +54,40 @@
       </div>
     </section>
 
-    <details open>
+    <details open id="gcode-panel">
       <summary>G-code <span id="gcode-name" class="count"></span></summary>
-      <textarea id="gcode" spellcheck="false" wrap="off"></textarea>
+      <div class="row bar">
+        <button id="find-open" title="Find and replace in the whole program (Ctrl+F)">Find</button>
+        <button id="goto-open" title="Go to a line (Ctrl+G)">Line</button>
+        <button id="save" title="Save the program to a file, with the line ends it was opened with (Ctrl+S)">Save</button>
+        <button id="undo" hidden></button>
+      </div>
+      <form id="goto-bar" class="row bar" hidden>
+        <input id="goto" type="number" min="1" step="1" aria-label="Line number" placeholder="line number">
+        <button title="Go to the line (Enter)">Go</button>
+        <button type="button" id="goto-close" title="Close (Esc)">Close</button>
+      </form>
+      <div id="find-bar" hidden>
+        <div class="row bar">
+          <input id="find" type="text" spellcheck="false" autocomplete="off" aria-label="Find" placeholder="find">
+          <label title="Whole words of G-code: G1 but not G10, X5 but not X5.2"><input id="find-word" type="checkbox"> word</label>
+          <button id="find-back" title="The one before (Shift+Enter)" aria-label="Previous">&#9650;</button>
+          <button id="find-on" title="The next one (Enter)" aria-label="Next">&#9660;</button>
+          <button id="find-close" title="Close (Esc)">Close</button>
+        </div>
+        <div class="row bar">
+          <input id="replace" type="text" spellcheck="false" autocomplete="off" aria-label="Replace with" placeholder="replace with">
+          <button id="replace-one" title="Replace this one and go to the next">Replace</button>
+          <button id="replace-all" title="Replace every one, in the parts not shown too">All</button>
+        </div>
+        <div id="find-count" class="note" role="status"></div>
+      </div>
+      <div id="editor">
+        <div id="gutter" aria-hidden="true"></div>
+        <textarea id="gcode" spellcheck="false" wrap="off" aria-label="G-code"></textarea>
+        <div id="paint" aria-hidden="true"><div></div></div>
+      </div>
+      <div id="line-info" class="note" role="status"></div>
       <div id="part" class="part" hidden>
         <span id="part-text"></span>
         <button id="part-back" title="Show the lines before">Earlier</button>
@@ -76,6 +107,12 @@
       <button id="tools-open" title="Open a tool list written by a CAM system">Open a tool list (CSV)</button>
       <button id="tools-remove" title="Draw every tool plain again" hidden>Remove</button>
       <input id="tools-file" type="file" accept=".csv,text/csv" hidden>
+    </details>
+
+    <details open>
+      <summary>Operations <span id="operations-count" class="count"></span></summary>
+      <ul id="operations" class="list"></ul>
+      <div id="operations-note" class="note"></div>
     </details>
 
     <details open>
@@ -114,6 +151,8 @@
     </div>
     <div id="controls">
       <button id="play" title="Play / pause (Space)">&#9654;</button>
+      <button id="step-back" title="One block back (Left arrow)" aria-label="One block back">&#9664;&#10073;</button>
+      <button id="step-on" title="One block on (Right arrow)" aria-label="One block on">&#10073;&#9654;</button>
       <input id="scrub" type="range" min="0" max="0" value="0" title="Pose">
       <label title="Start again at the end"><input id="loop" type="checkbox"> loop</label>
       <label title="Poses per second"><span class="wide">speed </span><input id="speed" type="range" min="1" max="400" value="60"></label>

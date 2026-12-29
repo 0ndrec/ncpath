@@ -26,6 +26,11 @@ export class Excerpt {
     this.cut(t, lineCount(t), 0);
   }
 
+  /** Takes the text changed as a whole (`\n` line ends), and stays at the part shown. */
+  change(text) {
+    this.cut(text, lineCount(text), this.from);
+  }
+
   cut(text, lines, from) {
     this.lines = lines;
     if (lines <= this.whole) {

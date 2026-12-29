@@ -34,6 +34,14 @@ Output format version 5: consumers that match exhaustively must be updated.
 - Demo: *Summary* says from which line on the order of the lines is not
   followed, and how many blocks the cutting time leaves out; the state line
   shows the revolutions of a lathe.
+- Demo: more for working with a program in the *G-code* panel: line numbers
+  with marks at skipped blocks, findings and diagnostics, colours, search and
+  replace over the whole program, going to a line, saving with the line ends
+  of the file opened. Clicking a line shows the tool at the end of that block
+  and says what the block does. Changes not saved are kept when another
+  program is opened.
+- Demo: *Operations*, the cutting time and length from one tool to the next,
+  and going through the path block by block.
 - Demo: the state of the calculation under **Run**: what the page is doing, for
   how long, how much is done where that is known, and **Stop**.
 

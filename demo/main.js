@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WASI_DIR } from './wasi.js';
 import { DocumentBuilder } from './job.js';
 import { Excerpt } from './excerpt.js';
+import { findAll, lineAt, lineEnds, lineStart, linesOf, operations, pieces, replaceAt } from './gcode.js';
 import { buildLathe, buildSpindle, buildTableMachine, dispose, latheExtent, turnAbout } from './models.js';
 import { decodeToolList, parseToolList, toolLabel, toolShape } from './tools.js';
 
@@ -56,6 +57,11 @@ const ui = {
   view: $('view'), controls: $('controls'),
   hint: $('hint'), hintText: $('hint-text'), hintUse: $('hint-use'),
   machine: $('machine'), loop: $('loop'),
+  editor: $('editor'), gutter: $('gutter'), paint: $('paint'), lineInfo: $('line-info'),
+  save: $('save'), undo: $('undo'), gotoOpen: $('goto-open'), gotoBar: $('goto-bar'), goto: $('goto'), gotoClose: $('goto-close'),
+  findOpen: $('find-open'), findBar: $('find-bar'), find: $('find'), findWord: $('find-word'), findBack: $('find-back'), findOn: $('find-on'),
+  findClose: $('find-close'), findCount: $('find-count'), replace: $('replace'), replaceOne: $('replace-one'), replaceAll: $('replace-all'),
+  operations: $('operations'), operationsCount: $('operations-count'), operationsNote: $('operations-note'), stepBack: $('step-back'), stepOn: $('step-on'),
   part: $('part'), partText: $('part-text'), partBack: $('part-back'), partOn: $('part-on'),
   progress: $('progress'), progressText: $('progress-text'), progressBar: $('progress-bar'), stop: $('stop'),
   tools: $('tools'), toolsName: $('tools-name'), toolsNote: $('tools-note'),
@@ -751,24 +757,97 @@ function renderTools() {
 
 /** Marks the tool of the pose in the list of tools and scrolls the list to it. */
 function markTool(n) {
-  const li = [...ui.tools.children].find((e) => n != null && e.dataset.tool === String(n));
-  const before = ui.tools.querySelector('.now');
+  markItem(ui.tools, [...ui.tools.children].find((e) => n != null && e.dataset.tool === String(n)));
+}
+
+/** Marks one item of a list (none if there is no such) and scrolls the list to it. */
+function markItem(ul, li) {
+  const before = ul.querySelector('.now');
   if ((li ?? null) === before) return;
   before?.classList.remove('now');
   if (!li) return;
   li.classList.add('now');
   // The list only, not the page.
-  const list = ui.tools.getBoundingClientRect();
+  const list = ul.getBoundingClientRect();
   const at = li.getBoundingClientRect();
-  if (at.top < list.top) ui.tools.scrollTop -= list.top - at.top;
-  else if (at.bottom > list.bottom) ui.tools.scrollTop += at.bottom - list.bottom;
+  if (at.top < list.top) ul.scrollTop -= list.top - at.top;
+  else if (at.bottom > list.bottom) ul.scrollTop += at.bottom - list.bottom;
 }
+
+// ---------------------------------------------------------------- operations
+
+let ops = []; // the operations of the document (gcode.js)
+
+/** Lists the operations: the blocks from one tool to the next, with their cutting time. */
+function renderOperations() {
+  ui.operationsCount.textContent = `(${ops.length})`;
+  // Shares only where every time is known.
+  const total = ops.some((o) => o.untimed) ? 0 : ops.reduce((sum, o) => sum + o.time, 0);
+  fillList(ui.operations, ops, (o) => {
+    const t = toolList?.tools.get(o.tool);
+    const cuts = !o.cuts ? 'no cut drawn' : [
+      `${fmt(o.time, 3)} min${total ? `, ${Math.round((100 * o.time) / total)} %` : ''}`,
+      o.untimed ? `without ${count(o.untimed, 'block')} of unknown feed` : '',
+      `${fmt(o.length, 1)} cut`,
+    ].filter(Boolean).join(', ');
+    return `<li data-seg="${o.first}" title="Begins in line ${o.line + 1}"><span class="ln">${o.line + 1}</span>${o.tool == null ? 'tool not known' : `T${o.tool}`}${t ? ` ${esc(toolLabel(t))}` : ''}<span class="block">${cuts}</span></li>`;
+  });
+  ui.operationsNote.textContent = doc.skipped.length ? `Cutting time only, without the ${count(doc.skipped.length, 'block')} under Skipped blocks.` : 'Cutting time only.';
+}
+
+ui.operations.addEventListener('click', (e) => {
+  const li = e.target.closest('li[data-seg]');
+  if (!li) return;
+  setPlaying(false);
+  seek(poseOf(Number(li.dataset.seg)));
+});
+
+/** Marks the operation that segment `seg` is in. */
+function markOperation(seg) {
+  const i = ops.findIndex((o) => seg <= o.last);
+  const li = i < 0 ? null : ui.operations.children[i];
+  markItem(ui.operations, li?.dataset.seg ? li : null); // not listed yet in a long list
+}
+
+/** The first pose of segment `seg`; for the one after the last, the end of the path. */
+function poseOf(seg) {
+  let [lo, hi] = [0, poses.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (poses[mid].seg < seg) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Goes to the end of segment `seg`: the block is done, and drawn. */
+function finish(seg) {
+  setPlaying(false);
+  seek(poseOf(seg + 1) - 1);
+}
+
+/** One block on (1) or back (-1), to its end, as in single block mode. */
+function step(way) {
+  if (!poses.length) return;
+  const at = Math.floor(cursor);
+  const { seg } = poses[at];
+  if (way > 0) finish(at < poseOf(seg + 1) - 1 ? seg : Math.min(seg + 1, doc.segments.length - 1));
+  else if (seg > 0) finish(seg - 1);
+  else {
+    setPlaying(false);
+    seek(0);
+  }
+}
+
+ui.stepBack.addEventListener('click', () => step(-1));
+ui.stepOn.addEventListener('click', () => step(1));
 
 /** Uses a tool list (null: none) and draws it. */
 function setToolList(list) {
   if (task) task.tools = undefined; // this choice is newer than the one of the task running
   toolList = list;
   renderTools();
+  if (doc) renderOperations(); // it names the tools
   update();
 }
 
@@ -831,6 +910,7 @@ function update() {
     ui.hudState.textContent = '';
     markBlock(null);
     markTool(null);
+    markItem(ui.operations, null);
     return;
   }
   const k = Math.floor(cursor);
@@ -873,6 +953,7 @@ function update() {
   const letters = doc.settings?.machine ? [doc.settings.machine.tilt?.letter, doc.settings.machine.rotary?.letter] : ['tilt', 'rotary'];
   markBlock(s.line);
   markTool(s.modal?.tool ?? null);
+  markOperation(seg);
   ui.hudLine.textContent = `N${s.line + 1}  ${s.block}${s.calls ? `   (${inCalls(s.calls)})` : ''}`;
   ui.hudState.textContent = [
     `${s.kind} / ${s.mode}`,
@@ -897,10 +978,27 @@ function update() {
 // The program in the editor: all of it, and the part the field shows.
 const program = new Excerpt();
 
+let origin = {}; // where the program is from: `{ example }` or `{ file }`
+let lineEnd = { end: '\n', mixed: false }; // how the lines of its file end
+let kept = null; // the program as it was opened or last saved
+let version = 0; // counts the changes of the text
+
 /** Puts a program into the editor. */
-function setProgram(text) {
+function setProgram(text, from) {
+  origin = from;
+  lineEnd = lineEnds(text);
   program.set(text);
+  kept = program.text();
+  textChanged();
   showPart();
+}
+
+/** Whether the program has changes that were not saved. */
+const edited = () => kept != null && program.text() !== kept;
+
+function textChanged() {
+  version++;
+  ui.save.classList.toggle('due', edited());
 }
 
 /** Puts the part of the program to show into the field, and says which it is. */
@@ -910,6 +1008,8 @@ function showPart() {
   sayPart();
   checkSource();
   marked = undefined; // the band moves with the lines
+  shownLines = null;
+  paintLines();
 }
 
 function sayPart() {
@@ -959,16 +1059,382 @@ function markBlock(line, follow = true) {
   const y = parseFloat(style.paddingTop) + (line - program.from) * lh;
   g.style.backgroundSize = `100% ${lh}px`;
   g.style.backgroundPosition = `0 ${y}px`;
-  // Into view with some lines of context above, unless it is already there.
-  if (!follow) return;
-  if (y < g.scrollTop || y + lh > g.scrollTop + g.clientHeight) g.scrollTop = Math.max(0, y - g.clientHeight / 3);
+  if (follow) intoView(line);
+}
+
+/** Scrolls a line of the part shown into view, with some lines above it, unless it is there. */
+function intoView(line) {
+  const g = ui.gcode;
+  const style = getComputedStyle(g);
+  const lh = parseFloat(style.lineHeight);
+  const y = parseFloat(style.paddingTop) + (line - program.from) * lh;
+  if (y >= g.scrollTop && y + lh <= g.scrollTop + g.clientHeight) return;
+  g.scrollTop = Math.max(0, y - g.clientHeight / 3);
+  paintLines();
 }
 
 ui.gcode.addEventListener('input', () => {
   program.edit(ui.gcode.value);
+  textChanged();
   sayPart();
   checkSource();
   markBlock(wanted, false);
+  shownLines = null;
+  hit = null;
+  here = caretLine();
+  sayLine();
+  paintLines();
+});
+
+// ---------------------------------------------------------------- editor: numbers and colours
+
+// The field is a plain text field: typing, undo and the clipboard are the
+// browser's. The line numbers beside it and the coloured text over it are
+// drawn for the lines in sight only, so that they cost the same for a program
+// of any length.
+
+let shownLines = null; // the lines of the part shown, split when needed
+let facts = new Map(); // what the document says of each line (gcode.js)
+let hit = null; // the place found: { at, length }, offsets in the whole program
+
+// iPhones and iPads set the text of a field a little to the side: there the
+// field shows its own text, without colours.
+const paints = !CSS.supports('-webkit-touch-callout', 'none');
+ui.editor.classList.toggle('painted', paints);
+
+function paintLines() {
+  const g = ui.gcode;
+  if (!g.clientHeight) return; // folded
+  shownLines ??= program.shown.split('\n');
+  const style = getComputedStyle(g);
+  const lh = parseFloat(style.lineHeight);
+  const top = parseFloat(style.paddingTop);
+  const from = Math.min(Math.max(0, Math.floor((g.scrollTop - top) / lh)), shownLines.length - 1);
+  const to = Math.min(shownLines.length, from + Math.ceil(g.clientHeight / lh) + 1);
+  const y = (k) => top + k * lh - g.scrollTop;
+
+  // As wide as the longest number, whatever is in sight.
+  let numbers = `<i>${program.lines}</i>`;
+  for (let k = from; k < to; k++) {
+    const line = program.from + k;
+    const notes = holdsSource ? facts.get(line)?.notes : null;
+    const mark = notes?.length ? ` data-rank="${esc(notes[0].rank)}" title="${esc(notes.slice(0, 5).map((n) => n.text).join('\n'))}"` : '';
+    numbers += `<div data-line="${line}" style="top:${y(k)}px"${mark}>${line + 1}</div>`;
+  }
+  ui.gutter.innerHTML = numbers;
+  if (!paints) return;
+
+  const box = ui.paint;
+  Object.assign(box.style, {
+    left: `${g.offsetLeft + g.clientLeft}px`, top: `${g.offsetTop + g.clientTop}px`, width: `${g.clientWidth}px`, height: `${g.clientHeight}px`,
+  });
+  const found = hit && hit.at >= program.before.length ? hit.at - program.before.length : -1;
+  let at = found < 0 ? 0 : lineStart(program.shown, from);
+  const text = box.firstElementChild;
+  text.innerHTML = shownLines.slice(from, to).map((line) => {
+    const html = painted(line, found - at, hit?.length ?? 0, found >= at && found <= at + line.length);
+    at += line.length + 1;
+    return html;
+  }).join('\n');
+  Object.assign(text.style, { left: `${parseFloat(style.paddingLeft) - g.scrollLeft}px`, top: `${y(from)}px` });
+}
+
+/** A line in colours, with the characters `from` to `from + length` marked if `found`. */
+function painted(line, from, length, found) {
+  let at = 0;
+  return pieces(line).map(([kind, text]) => {
+    const cuts = found ? [0, from - at, from + length - at, text.length].map((c) => Math.min(Math.max(c, 0), text.length)) : [0, text.length];
+    at += text.length;
+    return cuts.slice(1).map((end, i) => {
+      const part = text.slice(cuts[i], end);
+      const names = [kind, found && i === 1 ? 'hit' : ''].filter(Boolean).join(' ');
+      return part && (names ? `<span class="${names}">${esc(part)}</span>` : esc(part));
+    }).join('');
+  }).join('');
+}
+
+ui.gcode.addEventListener('scroll', paintLines);
+new ResizeObserver(paintLines).observe(ui.gcode);
+
+// ---------------------------------------------------------------- editor: lines and the path
+
+let here = null; // the line of the caret, counted from 0
+let move = 0; // which of its moves is shown
+
+/** The line the caret is in. */
+const caretLine = () => program.from + lineAt(program.shown, ui.gcode.selectionStart);
+
+/**
+ * Says what the document has of the line of the caret, and shows where the
+ * tool is when it is done. A line may move the tool several times (a cycle, a
+ * subprogram): with `again` the next of its moves.
+ */
+function lookAt(line, again = false) {
+  const moves = (holdsSource && facts.get(line)?.segments) || [];
+  move = again && line === here && moves.length ? (move + 1) % moves.length : 0;
+  here = line;
+  if (moves.length) finish(moves[move]);
+  sayLine();
+}
+
+function sayLine() {
+  if (here == null) {
+    ui.lineInfo.textContent = '';
+    return;
+  }
+  const say = [];
+  if (docSource == null) say.push(doc ? 'the view shows output that was opened, not this program' : 'not run yet');
+  else if (!holdsSource) say.push('the program was changed since the last run: Run (Ctrl+Enter) to see it');
+  else {
+    const { segments = [], called = 0, notes = [] } = facts.get(here) ?? {};
+    if (segments.length) {
+      const s = doc.segments[segments[move]];
+      say.push([
+        segments.length > 1 ? `move ${move + 1} of ${segments.length} (click again for the next): ${s.kind}` : s.kind,
+        `${fmt(s.length)} long`,
+        s.feed != null ? `F${fmt(s.feed, 1)}` : '',
+        s.time != null ? `${fmt(s.time, 4)} min` : s.kind === 'Rapid' ? '' : 'time unknown',
+      ].filter(Boolean).join(', '));
+    } else if (called) say.push(`calls a subprogram, ${count(called, 'move')} in it`);
+    else if (doc.summary?.program_end && here > doc.summary.program_end.line && !notes.length) say.push('after the end of the program, not run');
+    else say.push('no move drawn');
+    say.push(...notes.map((n) => n.text));
+  }
+  ui.lineInfo.textContent = `Line ${here + 1}: ${say.join('\n')}`;
+}
+
+ui.gcode.addEventListener('click', () => {
+  if (ui.gcode.selectionStart === ui.gcode.selectionEnd) lookAt(caretLine(), true);
+});
+ui.gcode.addEventListener('keyup', (e) => {
+  if (!/^(Arrow(Up|Down)|Page(Up|Down)|Home|End)$/.test(e.key) || ui.gcode.selectionStart !== ui.gcode.selectionEnd) return;
+  const line = caretLine();
+  if (line !== here) lookAt(line);
+});
+ui.gutter.addEventListener('click', (e) => {
+  const at = e.target.closest('[data-line]');
+  if (at) goToLine(Number(at.dataset.line), true);
+});
+
+/** Puts the caret at the beginning of a line, wherever in the program it is. */
+function goToLine(line, again = false) {
+  if (program.reveal(line)) showPart();
+  const at = lineStart(program.shown, line - program.from);
+  ui.gcode.focus({ preventScroll: true });
+  ui.gcode.setSelectionRange(at, at);
+  lookAt(line, again);
+  intoView(line);
+}
+
+function openGoto() {
+  ui.gotoBar.hidden = false;
+  ui.goto.max = program.lines;
+  ui.goto.value = '';
+  ui.goto.focus();
+}
+
+ui.gotoOpen.addEventListener('click', openGoto);
+ui.gotoClose.addEventListener('click', () => { ui.gotoBar.hidden = true; });
+ui.gotoBar.noValidate = true; // said in the status line instead
+ui.gotoBar.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const n = Number(ui.goto.value);
+  if (!Number.isInteger(n) || n < 1 || n > program.lines) {
+    ui.lineInfo.textContent = `The program has lines 1 to ${program.lines}.`;
+    return;
+  }
+  goToLine(n - 1);
+});
+
+// ---------------------------------------------------------------- editor: find and replace
+
+let search = { of: null, at: [] }; // the places found, and what they were searched with
+
+/** Where the text in the find field is in the whole program. */
+function places() {
+  const of = JSON.stringify([version, ui.find.value, ui.findWord.checked]);
+  if (search.of !== of) search = { of, at: findAll(program.text(), ui.find.value, ui.findWord.checked) };
+  return search.at;
+}
+
+function sayFound(before = '') {
+  const at = places();
+  const n = hit ? at.indexOf(hit.at) : -1;
+  ui.findCount.textContent = before + (!ui.find.value ? '' : !at.length ? 'not found' : n < 0 ? `${at.length} found` : `${n + 1} of ${at.length}`);
+  ui.replaceOne.disabled = ui.replaceAll.disabled = ui.findBack.disabled = ui.findOn.disabled = !at.length;
+}
+
+/** Shows the place found next to `from`, on (1) or back (-1), round the ends of the program. */
+function showPlace(way, from) {
+  const at = places();
+  if (!at.length) {
+    hit = null;
+  } else {
+    const next = way > 0 ? at.find((a) => a >= from) ?? at[0] : at.findLast((a) => a < from) ?? at[at.length - 1];
+    hit = { at: next, length: ui.find.value.length };
+    const line = lineAt(program.text(), next);
+    if (program.reveal(line)) showPart();
+    const start = next - program.before.length;
+    ui.gcode.setSelectionRange(start, start + hit.length);
+    intoView(line);
+  }
+  paintLines();
+  const mark = ui.paint.querySelector('.hit');
+  if (mark) {
+    // Sideways too, in a long line.
+    const [m, b] = [mark.getBoundingClientRect(), ui.paint.getBoundingClientRect()];
+    if (m.left < b.left || m.right > b.right) {
+      ui.gcode.scrollLeft += m.left - b.left - b.width / 3;
+      paintLines();
+    }
+  }
+  sayFound();
+}
+
+const caret = () => program.before.length + ui.gcode.selectionStart;
+const findOn = () => showPlace(1, hit ? hit.at + 1 : caret());
+const findBack = () => showPlace(-1, hit ? hit.at : caret());
+
+function openFind() {
+  ui.findBar.hidden = false;
+  const g = ui.gcode;
+  const picked = document.activeElement === g ? g.value.slice(g.selectionStart, g.selectionEnd) : '';
+  if (picked && !picked.includes('\n')) ui.find.value = picked;
+  ui.find.focus();
+  ui.find.select();
+  sayFound();
+}
+
+function closeFind() {
+  ui.findBar.hidden = true;
+  hit = null;
+  paintLines();
+  ui.gcode.focus({ preventScroll: true });
+}
+
+ui.findOpen.addEventListener('click', () => (ui.findBar.hidden ? openFind() : closeFind()));
+ui.findClose.addEventListener('click', closeFind);
+ui.findOn.addEventListener('click', findOn);
+ui.findBack.addEventListener('click', findBack);
+for (const el of [ui.find, ui.findWord]) el.addEventListener('input', () => showPlace(1, hit ? hit.at : caret()));
+ui.find.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.ctrlKey || e.metaKey) return;
+  e.preventDefault();
+  if (e.shiftKey) findBack();
+  else findOn();
+});
+
+ui.replaceOne.addEventListener('click', () => {
+  if (!hit || !places().includes(hit.at)) {
+    findOn(); // show it first
+    return;
+  }
+  const { at, length } = hit;
+  const by = ui.replace.value;
+  if (program.reveal(lineAt(program.text(), at))) showPart(); // it was moved out of sight
+  const start = at - program.before.length;
+  // As if typed, so that Ctrl+Z in the field takes it back.
+  ui.gcode.focus({ preventScroll: true });
+  ui.gcode.setSelectionRange(start, start + length);
+  document.execCommand(by ? 'insertText' : 'delete', false, by);
+  ui.replaceOne.focus({ preventScroll: true });
+  showPlace(1, at + by.length);
+});
+
+ui.replaceAll.addEventListener('click', () => {
+  const at = places();
+  if (!at.length) return;
+  const { scrollTop, scrollLeft } = ui.gcode;
+  aside = { ...programNow(), what: `Undo ${count(at.length, 'replacement')}`, textOnly: true };
+  program.change(replaceAt(program.text(), at, ui.find.value.length, ui.replace.value));
+  hit = null;
+  textChanged();
+  showPart();
+  Object.assign(ui.gcode, { scrollTop, scrollLeft });
+  markBlock(wanted, false);
+  sayLine();
+  sayAside();
+  sayFound(`${at.length} replaced; now `);
+});
+
+// ---------------------------------------------------------------- editor: keeping changes
+
+// The program put aside: before everything was replaced, or with changes that
+// were not saved when another was opened. One button swaps it with the one in
+// the editor, so nothing is lost by pressing it either.
+let aside = null;
+
+/** The program in the editor with all that belongs to it. */
+const programNow = () => ({
+  text: program.text(), kept, origin, lineEnd, name: ui.gcodeName.textContent, settings: ui.settings.value, settingsName: ui.settingsName.textContent, tools: toolList,
+});
+
+const programName = (from) => from.file ?? (from.example ? `${from.example}.nc` : 'program.nc');
+
+function sayAside() {
+  ui.undo.hidden = !aside;
+  if (!aside) return;
+  ui.undo.textContent = aside.what;
+  ui.undo.title = aside.textOnly ? 'The program as it was; again to come back' : 'The program with the changes that were not saved, and its settings; again to come back';
+}
+
+/** Before another program is opened: puts one with unsaved changes aside. */
+function putAside() {
+  aside = edited() ? { ...programNow(), what: `Back to ${programName(origin)}, edited` } : null;
+  sayAside();
+}
+
+ui.undo.addEventListener('click', async () => {
+  const back = aside;
+  const { textOnly } = back;
+  aside = { ...programNow(), textOnly, what: textOnly ? 'Redo the replacement' : `Back to ${programName(origin)}` };
+  if (textOnly && back.what.startsWith('Redo')) aside.what = 'Undo the replacement';
+  ({ kept, origin, lineEnd } = back);
+  if (textOnly) program.change(back.text);
+  else program.set(back.text);
+  hit = null;
+  textChanged();
+  if (!textOnly) {
+    ui.gcodeName.textContent = back.name;
+    ui.settings.value = back.settings;
+    ui.settingsName.textContent = back.settingsName;
+    if (origin.file) nameProgram(origin.file);
+    else {
+      ui.program.querySelector('option[data-file]')?.remove();
+      ui.program.value = origin.example;
+    }
+    syncMachine();
+  }
+  showPart();
+  markBlock(wanted, false);
+  here = null;
+  sayLine();
+  sayAside();
+  if (!ui.findBar.hidden) sayFound();
+  if (!textOnly) {
+    await perform('Starting', async (t) => {
+      t.tools = back.tools;
+      await calculate(t);
+    });
+  }
+});
+
+function saveProgram() {
+  const text = program.text();
+  const names = { '\n': 'LF', '\r\n': 'CR LF', '\r': 'CR' };
+  const url = URL.createObjectURL(new Blob([text.replaceAll('\n', lineEnd.end)], { type: 'text/plain;charset=utf-8' }));
+  const a = document.createElement('a');
+  [a.href, a.download] = [url, programName(origin)];
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  kept = text;
+  textChanged();
+  setStatus(`${a.download} given to the browser to save: ${count(program.lines, 'line')}, ends of lines ${names[lineEnd.end]}${lineEnd.mixed ? ' (the file opened had mixed ones)' : ''}.`);
+}
+
+ui.save.addEventListener('click', saveProgram);
+window.addEventListener('beforeunload', (e) => {
+  if (edited()) e.preventDefault(); // the browser asks
 });
 
 let last = performance.now();
@@ -1022,8 +1488,36 @@ window.addEventListener('keydown', (e) => {
     ui.file.click();
     return;
   }
-  if (e.target.tagName === 'TEXTAREA') {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) run();
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+    // In the settings the browser's own.
+    const work = { s: saveProgram, ...(e.target !== ui.settings && { f: openFind, g: openGoto }) }[e.key.toLowerCase()];
+    if (work) {
+      e.preventDefault();
+      $('gcode-panel').open = true;
+      work();
+      return;
+    }
+  }
+  if (e.key === 'F3' && !ui.findBar.hidden) {
+    e.preventDefault();
+    if (e.shiftKey) findBack();
+    else findOn();
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (ui.findBar.contains(e.target)) closeFind();
+    else if (ui.gotoBar.contains(e.target)) ui.gotoBar.hidden = true;
+  }
+  if (e.target.tagName === 'TEXTAREA' || /^(text|number)$/.test(e.target.type)) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      run();
+    }
+    return;
+  }
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.ctrlKey && !e.metaKey && !e.altKey && !['INPUT', 'SELECT'].includes(e.target.tagName)) {
+    e.preventDefault();
+    step(e.key === 'ArrowLeft' ? -1 : 1);
     return;
   }
   if (e.code === 'Space') {
@@ -1245,11 +1739,17 @@ async function show(t, document, note, { source = null, look = {} } = {}) {
   if (document.format !== 'ncpath') throw new Error('not an ncpath document (format field)');
   const names = await stillNames(t, document, source);
   const picture = await pictureOf(t, document, look);
+  await pageTurn();
+  const told = source == null ? new Map() : linesOf(document);
+  await pageTurn();
+  const parts = operations(document.segments);
+  await pageTurn();
   t.goOn();
   // Everything is ready: from here to the end in one go.
   if (t.tools !== undefined) toolList = t.tools;
   doc = document;
   docSource = source;
+  [facts, ops] = [told, parts];
   checkSource();
   marked = undefined; // draw the band again: the text may have changed
   namesStill = names;
@@ -1259,7 +1759,11 @@ async function show(t, document, note, { source = null, look = {} } = {}) {
   fitCamera();
   renderPanels();
   renderTools();
+  renderOperations();
   update();
+  here = null; // its line may be another now
+  sayLine();
+  paintLines();
   shownNote = note + t.note;
   showStatus();
   showHint();
@@ -1454,7 +1958,8 @@ async function loadExample(name) {
       tools = await get(file).then((r) => r.text()).then((text) => ({ name: file, ...parseToolList(text) })).catch(() => null);
     }
     t.goOn();
-    setProgram(gcode);
+    putAside();
+    setProgram(gcode, { example: name });
     ui.settings.value = settings;
     ui.program.querySelector('option[data-file]')?.remove();
     ui.gcodeName.textContent = ui.settingsName.textContent = '';
@@ -1566,6 +2071,7 @@ async function openFiles(list) {
       nameProgram(file.name);
       return;
     }
+    if (programs.length) putAside();
     if (settings.length) {
       ui.settings.value = settings[0].text;
       ui.settingsName.textContent = settings[0].file.name;
@@ -1573,7 +2079,7 @@ async function openFiles(list) {
     }
     if (programs.length) {
       const [{ file, text }] = read.filter((r) => programs.includes(r.file));
-      setProgram(text);
+      setProgram(text, { file: file.name });
       ui.gcodeName.textContent = file.name;
       nameProgram(file.name);
     }
