@@ -48,6 +48,10 @@ Output format version 5: consumers that match exhaustively must be updated.
 - Demo: the material each tool takes away from the stock, at any tilt, forwards
   and back; it can be switched off. The *Stock* panel sets what the part is cut
   from, and says when it is only guessed. Not on a lathe.
+- Demo: a warning of rapid moves whose cutter goes through what is left of the
+  stock: a list, a mark at the line and a note over the picture. Only against a
+  stock that was set, not a guessed one; not the shank, the holder or the
+  fixture.
 - Demo: which part of the path is drawn: all, behind the tool, a short trail,
   ahead of the tool, this operation or none, with or without rapids.
 

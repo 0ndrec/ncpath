@@ -114,6 +114,7 @@
       <div id="stock"></div>
       <label title="The path is the tool's centre already, the offset only what the cutter has worn" hidden><input id="wear" type="checkbox"> G41, G42 for wear only</label>
       <div id="stock-note" class="note"></div>
+      <button id="stock-keep" title="The guess is right: use it, and look for rapid moves through it" hidden>This is the stock</button>
       <button id="stock-add" title="Another body, for a second part in one program">Add a body</button>
       <button id="stock-guess" title="Guess the stock from the feed moves">Guess</button>
     </details>
@@ -137,6 +138,12 @@
     <details open>
       <summary>Findings <span id="findings-count" class="count"></span></summary>
       <ul id="findings" class="list"></ul>
+    </details>
+
+    <details open>
+      <summary>Rapids through material <span id="crossed-count" class="count"></span></summary>
+      <ul id="crossed" class="list"></ul>
+      <div id="crossed-note" class="note"></div>
     </details>
 
     <details open>

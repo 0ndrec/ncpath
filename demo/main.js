@@ -6,7 +6,7 @@ import { boundsOf, cutsOf, profileOf, wrongStock } from './carve.js';
 import { WASI_DIR } from './wasi.js';
 import { DocumentBuilder } from './job.js';
 import { Excerpt } from './excerpt.js';
-import { findAll, lineAt, lineEnds, lineStart, linesOf, operations, pieces, replaceAt } from './gcode.js';
+import { byRank, findAll, lineAt, lineEnds, lineStart, linesOf, operations, pieces, replaceAt } from './gcode.js';
 import { buildLathe, buildSpindle, buildTableMachine, dispose, latheExtent, turnAbout } from './models.js';
 import { decodeToolList, parseToolList, toolLabel, toolShape } from './tools.js';
 import { TRAIL, lowerBound, traced } from './trace.js';
@@ -57,6 +57,8 @@ const ui = {
   play: $('play'), scrub: $('scrub'), speed: $('speed'),
   color: $('color'), trace: $('trace'), rapids: $('rapids'), axes: $('axes'), frames: $('frames'),
   material: $('material'), hudMaterial: $('hud-material'),
+  crossed: $('crossed'), crossedCount: $('crossed-count'), crossedNote: $('crossed-note'),
+  stockKeep: $('stock-keep'),
   stock: $('stock'), stockName: $('stock-name'), stockNote: $('stock-note'), stockAdd: $('stock-add'), stockGuess: $('stock-guess'), wear: $('wear'),
   view: $('view'), controls: $('controls'),
   hint: $('hint'), hintText: $('hint-text'), hintUse: $('hint-use'),
@@ -996,6 +998,7 @@ function renderStock() {
   ui.stockName.textContent = !bodies ? '' : !stock ? '(guessed)' : byHand ? '(set here)' : '(of the example)';
   ui.stockAdd.hidden = ui.stockGuess.hidden = !bodies;
   ui.stockGuess.disabled = !stock;
+  ui.stockKeep.hidden = !bodies || !!stock;
   sayStock();
   if (shown === fields) return;
   fields = shown;
@@ -1079,9 +1082,11 @@ ui.stockAdd.addEventListener('click', () => {
   setStock([...model.stock, { type: 'box', min: [from, last.min[1], last.min[2]], max: [from + wide, last.max[1], last.max[2]] }]);
 });
 ui.stockGuess.addEventListener('click', () => setStock(null));
+ui.stockKeep.addEventListener('click', () => setStock(model.stock));
 
 /** Says what the stock is not, and what does not cut it. */
 function sayStock(wrong = null) {
+  sayCrossed();
   ui.stockNote.classList.toggle('error', !!wrong);
   if (wrong) {
     ui.stockNote.textContent = wrong;
@@ -1098,8 +1103,7 @@ function sayStock(wrong = null) {
   if (carver?.failed) said.push(`Material is not removed: ${carver.failed}`);
   const { tools = [], compensated = 0 } = carver?.left ?? {};
   if (tools.length) {
-    const names = tools.map((n) => (n == null ? 'blocks before the first tool' : `T${n}`)).join(', ');
-    said.push(`Not cut by ${names}: size not known${tools.some((n) => n != null) ? ', open a tool list' : ''}.`);
+    said.push(`Not cut by ${toolNames(tools)}: size not known${tools.some((n) => n != null) ? ', open a tool list' : ''}.`);
   }
   if (compensated) {
     said.push(ui.wear.checked
@@ -1108,6 +1112,84 @@ function sayStock(wrong = null) {
   }
   if (carver?.cell) said.push(`Drawn in cells of ${fmt(carver.cell, 2)}: finer detail is not shown.`);
   ui.stockNote.textContent = said.join('\n');
+}
+
+// ---------------------------------------------------------------- rapids through material
+
+// The rapid moves that go through material (carve.js looks while it cuts), by
+// the line they are in: what the editor says of them.
+let crossedLines = new Map();
+let crossedShown = null; // what the list was made from
+
+/** The names of tools by number; null: none named yet. */
+const toolNames = (tools) => tools.map((n) => (n == null ? 'blocks before the first tool' : `T${n}`)).join(', ');
+
+/** Why rapid moves are not looked at, or null. */
+function notLooked() {
+  if (lathe()) return 'material is not removed on a lathe';
+  if (!ui.material.checked) return 'material is switched off';
+  if (!model?.stock?.length) return 'there is no stock';
+  if (!stock) return 'the stock is guessed. Set the real one under Stock';
+  if (carver?.failed) return 'material is not removed, see Stock';
+  if (carver?.left && !carver.worker) return 'no tool of known size cuts, see Stock';
+  return null;
+}
+
+/** Lists the rapid moves that go through material, and says how far the program was looked at. */
+function sayCrossed() {
+  if (!doc) return;
+  const why = notLooked();
+  const crossed = why ? [] : (carver?.crossed ?? []);
+  const whole = !why && !!carver && carver.looked >= poses.length - 1;
+  ui.crossedCount.textContent = why || (!whole && !crossed.length) ? '' : `(${crossed.length})`;
+
+  const said = [];
+  if (why) said.push(`Not checked: ${why}.`);
+  else if (!whole) {
+    const at = poses[carver?.looked ?? 0];
+    said.push(carver?.looked ? `Checked only up to line ${doc.segments[at.seg].line + 1}, as far as the tool has been shown.` : 'Not checked yet.');
+  }
+  if (!why) {
+    const nothing = { tools: [], compensated: 0 };
+    const [left, unlooked] = [carver?.left ?? nothing, carver?.unlooked ?? nothing];
+    if (unlooked.tools.length) said.push(`Not checked for ${toolNames(unlooked.tools)}: size not known.`);
+    if (carver?.thin.length) said.push(`Not checked for ${toolNames(carver.thin)}: thinner than the grid can tell.`);
+    if (unlooked.compensated && !ui.wear.checked) said.push(`Not checked: ${count(unlooked.compensated, 'rapid move')} under G41 or G42.`);
+    if (left.tools.length || (left.compensated && !ui.wear.checked)) said.push('Some blocks cut nothing here (see Stock): a warning may be of material they would have taken.');
+    said.push('Only the cutter against the stock: not the shank, the holder or the fixture.');
+  }
+  ui.crossedNote.textContent = said.join('\n');
+
+  const of = why ? null : carver;
+  if (crossedShown?.of === of && crossedShown.count === crossed.length && crossedShown.whole === whole && crossedShown.doc === doc) return;
+  crossedShown = { of, count: crossed.length, whole, doc };
+  crossedLines = new Map();
+  for (const at of crossed) {
+    const { line } = doc.segments[poses[Math.floor(at)].seg];
+    crossedLines.set(line, (crossedLines.get(line) ?? 0) + 1);
+  }
+  fillList(ui.crossed, crossed, (at) => {
+    const s = doc.segments[poses[Math.floor(at)].seg];
+    return `<li data-pose="${at}"><span class="ln">${s.line + 1}</span><span class="why">T${s.modal.tool}</span> rapid move through material${s.calls ? `, ${inCalls(s.calls)}` : ''}<span class="block">${esc(s.block)}</span></li>`;
+  }, why || !whole ? '-' : 'none');
+  carver?.say();
+  paintLines();
+  sayLine();
+}
+
+ui.crossed.addEventListener('click', (e) => {
+  const li = e.target.closest('li[data-pose]');
+  if (!li) return;
+  setPlaying(false);
+  seek(Number(li.dataset.pose));
+});
+
+/** What there is to say of a line of the program, the most serious first. */
+function notesOf(line) {
+  const notes = facts.get(line)?.notes ?? [];
+  const times = crossedLines.get(line);
+  if (!times) return notes;
+  return [...notes, { rank: 'Finding', text: `a rapid move goes through material${times > 1 ? `, ${times} times` : ''}` }].sort(byRank);
 }
 
 // ---------------------------------------------------------------- material
@@ -1127,6 +1209,7 @@ class Carver {
   constructor(key) {
     Object.assign(this, { key, group: new THREE.Group(), meshes: new Map(), worker: null, ended: false });
     Object.assign(this, { done: 0, total: 0, there: false, left: null, cell: null, failed: null });
+    Object.assign(this, { crossed: [], looked: 0, thin: [], unlooked: null }); // the rapid moves through material: `Carving`
     this.asked = null; // the pose the worker was last sent to
     this.since = performance.now();
     this.start().catch((e) => this.fail(e.message));
@@ -1144,7 +1227,7 @@ class Carver {
     };
     const path = await cutsOf(document.segments, cutterOf, { wear: this.key[3], pause });
     if (this.ended) return;
-    this.left = path.left;
+    Object.assign(this, { left: path.left, unlooked: path.unlooked });
     if (path.tools.length && path.by.some((t) => t >= 0)) {
       this.worker = new Worker(new URL('./carve-worker.js', import.meta.url), { type: 'module' });
       this.worker.onerror = (e) => this.fail(e.message || 'carve-worker.js did not load');
@@ -1169,10 +1252,14 @@ class Carver {
     if (this.ended) return;
     if (m.type === 'failed') return this.fail(m.message);
     if (m.type === 'ready') {
-      this.cell = m.cell;
+      Object.assign(this, { cell: m.cell, thin: m.thin });
       return sayStock();
     }
     Object.assign(this, { done: m.done, total: m.total, there: m.there });
+    const more = m.looked !== this.looked;
+    this.looked = m.looked;
+    this.crossed.push(...m.crossed);
+    if (more) sayCrossed();
     for (const { id, position, normal, cut, index } of m.chunks) {
       const old = this.meshes.get(id);
       old?.geometry.dispose();
@@ -1202,12 +1289,15 @@ class Carver {
     redraw();
   }
 
-  /** Over the picture: how far a long way is, or that nothing cuts. */
+  /** Over the picture: how far a long way is, that nothing cuts, or that a rapid move goes through material. */
   say() {
     let text = '';
     if (this.failed) text = 'Material is not removed, see Stock.';
     else if (this.left && !this.worker) text = 'Material is not removed: no tool of known size cuts, see Stock.';
     else if (!this.there && this.total && performance.now() - this.since > PATIENCE) text = `Removing material: ${Math.floor((100 * this.done) / this.total)} % of the program`;
+    const crossed = !text && !notLooked() ? this.crossed.length : 0;
+    if (crossed) text = `${count(crossed, 'rapid move')} go${crossed === 1 ? 'es' : ''} through material: see the list.`;
+    ui.hudMaterial.classList.toggle('error', !!crossed);
     ui.hudMaterial.textContent = text;
   }
 
@@ -1475,7 +1565,7 @@ function paintLines() {
   let numbers = `<i>${program.lines}</i>`;
   for (let k = from; k < to; k++) {
     const line = program.from + k;
-    const notes = holdsSource ? facts.get(line)?.notes : null;
+    const notes = holdsSource ? notesOf(line) : null;
     const mark = notes?.length ? ` data-rank="${esc(notes[0].rank)}" title="${esc(notes.slice(0, 5).map((n) => n.text).join('\n'))}"` : '';
     numbers += `<div data-line="${line}" style="top:${y(k)}px"${mark}>${line + 1}</div>`;
   }
@@ -1544,7 +1634,8 @@ function sayLine() {
   if (docSource == null) say.push(doc ? 'the view shows output that was opened, not this program' : 'not run yet');
   else if (!holdsSource) say.push('the program was changed since the last run: Run (Ctrl+Enter) to see it');
   else {
-    const { segments = [], called = 0, notes = [] } = facts.get(here) ?? {};
+    const { segments = [], called = 0 } = facts.get(here) ?? {};
+    const notes = notesOf(here);
     if (segments.length) {
       const s = doc.segments[segments[move]];
       say.push([
@@ -2512,6 +2603,7 @@ window.ncpathDemo = {
   // The removal of material: how far it is, what it does not cut, its surface.
   material: () => carver && {
     there: carver.there, done: carver.done, total: carver.total, cell: carver.cell, left: carver.left, failed: carver.failed,
+    looked: carver.looked, crossed: carver.crossed, thin: carver.thin,
     triangles: [...carver.meshes.values()].reduce((n, m) => n + m.geometry.index.count / 3, 0),
   },
   // The task running (what, done, total), or null.

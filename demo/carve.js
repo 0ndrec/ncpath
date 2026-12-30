@@ -4,6 +4,8 @@
 // in the page it runs in a worker (carve-worker.js).
 //
 // It is a picture, not a check: the surface is as fine as the grid (`Carving.h`).
+// On the way it notes the rapid moves that go through material (`crossed`), as a
+// warning: what the grid cannot tell for sure is not named.
 
 /** The other two axes of each axis, in order: X -> Y Z, Y -> Z X, Z -> X Y. */
 const CROSS = [[1, 2], [2, 0], [0, 1]];
@@ -211,40 +213,49 @@ export function guessStock(segments, round = null) {
 /**
  * The path of a document as `Carving` takes it: `tip` and `axis` of every
  * pose, and `by`, which of `tools` cuts from each pose to the next, -1 for
- * none. `cutterOf(number)` gives the cutter's outline in the document's units,
+ * none. `rapid` says the same of the rapid moves, which cut nothing but are
+ * looked at (`Carving.crossed`). `cutterOf(number)` gives the cutter's outline in the document's units,
  * or null where its size is not known. `left` says what cuts nothing: `tools`
  * without a size (null: the program names none); `compensated` counts the
  * blocks with G41 or G42, which cut only if the path is the tool's centre all
- * the same (`wear`: the offset is what the cutter has worn). `pause()` is
- * waited for now and then.
+ * the same (`wear`: the offset is what the cutter has worn). `unlooked` says
+ * the same of the rapid moves that cannot be looked at. `numbers` are the tools'
+ * in the program. `pause()` is waited for now and then.
  */
 export async function cutsOf(segments, cutterOf, { wear = false, pause = async () => {} } = {}) {
   let size = 0;
   for (const s of segments) size += s.tip.length;
-  const [tip, axis, by] = [new Float32Array(size), new Float32Array(size), new Int16Array(size / 3).fill(-1)];
+  const [tip, axis] = [new Float32Array(size), new Float32Array(size)];
+  const [by, rapid] = [new Int16Array(size / 3).fill(-1), new Int16Array(size / 3).fill(-1)];
   const tools = [];
+  const numbers = [];
   const index = new Map();
   const left = { tools: new Set(), compensated: 0 };
+  const unlooked = { tools: new Set(), compensated: 0 };
   let at = 0;
   for (const [n, s] of segments.entries()) {
     tip.set(s.tip, at);
     axis.set(s.axis, at);
     const poses = s.tip.length / 3;
-    if (s.kind !== 'Rapid' && poses > 1) {
+    if (poses > 1) {
       const number = s.modal?.tool ?? null;
       if (!index.has(number)) {
         const outline = number == null ? null : cutterOf(number);
         index.set(number, outline ? tools.push(outline) - 1 : -1);
+        if (outline) numbers.push(number);
       }
       const compensated = ['Left', 'Right'].includes(s.modal?.cutter_comp);
-      if (index.get(number) < 0) left.tools.add(number);
-      else if (compensated) left.compensated++;
-      if (index.get(number) >= 0 && (wear || !compensated)) by.fill(index.get(number), at / 3, at / 3 + poses - 1);
+      const cuts = s.kind !== 'Rapid';
+      const without = cuts ? left : unlooked;
+      if (index.get(number) < 0) without.tools.add(number);
+      else if (compensated) without.compensated++;
+      if (index.get(number) >= 0 && (wear || !compensated)) (cuts ? by : rapid).fill(index.get(number), at / 3, at / 3 + poses - 1);
     }
     at += s.tip.length;
     if (n % 256 === 255) await pause();
   }
-  return { tip, axis, by, tools, left: { tools: [...left.tools], compensated: left.compensated } };
+  const listed = ({ tools, compensated }) => ({ tools: [...tools], compensated });
+  return { tip, axis, by, rapid, tools, numbers, left: listed(left), unlooked: listed(unlooked) };
 }
 
 // ---------------------------------------------------------------- carving
@@ -257,6 +268,13 @@ const CHUNK = 32;
 const KEPT = 20;
 /** Distances are kept up to this many cells from the surface, in 127 steps. */
 const BAND = 2;
+/**
+ * How thick, in cells, the material in a cutter must be to count for a rapid
+ * move: less is within what the grid can be off.
+ */
+const THICK = 1;
+/** A cutter thinner than this many cells can slip between the nodes. */
+const THIN = 1.5;
 /** Steps of a cutter's table in a cell. */
 const FINE = 8;
 
@@ -286,7 +304,7 @@ export class Carving {
   /** `path` as `cutsOf` makes it; the stock starts whole, at pose 0. */
   constructor(bodies, path, nodes = NODES) {
     this.whole = distanceTo(bodies);
-    Object.assign(this, { tip: path.tip, axis: path.axis, by: path.by });
+    Object.assign(this, { tip: path.tip, axis: path.axis, by: path.by, rapid: path.rapid });
     const { min, max } = boundsOf(bodies);
     const size = min.map((v, k) => max[k] - v);
     // Two nodes outside at each end, so that the surface closes.
@@ -310,6 +328,14 @@ export class Carving {
     this.part = 0; // places done of step `at`
     this.done = 0; // places done in all
     this.kept = [{ at: 0, done: 0, grid: this.grid.slice() }];
+    // The rapid moves that go through material, in the order they run: the pose
+    // (a fraction: between two) where the cutter is first in it.
+    this.crossed = [];
+    this.looked = 0; // steps looked at: each once, whatever the way
+    this.place = 0; // places looked at of step `looked`
+    this.noted = false; // whether the block of step `looked` is in `crossed`
+    // The tools whose rapid moves are not looked at: too thin for the grid.
+    this.thin = path.tools.map((outline, i) => i).filter((i) => 2 * this.tables[i].radius < THIN * h && path.rapid.includes(i));
   }
 
   /** The whole stock into the grid. */
@@ -342,14 +368,19 @@ export class Carving {
       const d = (-turnedDistance(outline, r * step, low - pad + t * step) * 127) / pad;
       depth[r * nt + t] = d > 127 ? 127 : d < -127 ? -127 : Math.round(d);
     }
-    return { depth, nt, step, low: low - pad, high: high + pad, reach: radius + pad, apart: placesApart(outline, radius, low, h) };
+    return { depth, nt, step, radius, low: low - pad, high: high + pad, reach: radius + pad, apart: placesApart(outline, radius, low, h) };
   }
 
   /** How many places the cutter takes from pose `k` to the next. */
   places(k) {
     if (this.by[k] < 0) return 0;
-    const { tip, axis } = this;
     const { apart, high } = this.tables[this.by[k]];
+    return Math.max(1, Math.ceil(this.way(k, high) / apart)) + 1; // both ends
+  }
+
+  /** How far the tip, or the point `high` above it if that goes further, moves from pose `k` to the next. */
+  way(k, high) {
+    const { tip, axis } = this;
     const i = k * 3;
     let [a, b] = [0, 0];
     for (let c = 0; c < 3; c++) {
@@ -357,7 +388,7 @@ export class Carving {
       a += d * d;
       b += (d + (axis[i + 3 + c] - axis[i + c]) * high) ** 2;
     }
-    return Math.max(1, Math.ceil(Math.sqrt(Math.max(a, b)) / apart)) + 1; // both ends
+    return Math.sqrt(Math.max(a, b));
   }
 
   /**
@@ -374,9 +405,10 @@ export class Carving {
     if (last < this.at || (last === this.at && part < this.part)) this.back(last);
     const since = performance.now();
     while (this.at < last || this.part < part) {
+      if (this.at < last && this.at >= this.looked && !this.look(since + ms)) return false;
       const n = this.at < last ? this.steps[this.at] : part;
       while (this.part < n) {
-        this.cut(this.at, this.part++);
+        this.meet(this.at, this.by[this.at], this.part++ / (this.steps[this.at] - 1));
         this.done++;
         if (this.done % 16 === 0 && performance.now() - since > ms) return false;
       }
@@ -386,6 +418,32 @@ export class Carving {
       const kept = this.kept.at(-1);
       if (this.at > kept.at && this.done - kept.done >= this.total / KEPT) this.kept.push({ at: this.at, done: this.done, grid: this.grid.slice() });
     }
+    return true;
+  }
+
+  /**
+   * Looks whether step `at` is a rapid move through the material there is now,
+   * and notes the first place of each such block; false if `until` came first.
+   */
+  look(until) {
+    const k = this.at;
+    const tool = this.rapid[k];
+    // The steps of a block follow each other; between two blocks there is one of none.
+    if (tool < 0) this.noted = false;
+    else if (!this.noted && !this.thin.includes(tool)) {
+      const last = Math.max(1, Math.ceil(this.way(k, this.tables[tool].high) / this.h));
+      while (this.place <= last) {
+        if (this.meet(k, tool, this.place / last, true)) {
+          this.crossed.push(k + this.place / last);
+          this.noted = true;
+          break;
+        }
+        this.place++;
+        if (performance.now() > until) return false;
+      }
+    }
+    this.place = 0;
+    this.looked = k + 1;
     return true;
   }
 
@@ -414,11 +472,13 @@ export class Carving {
     for (let z = from(z0); z <= to(z1, cz); z++) for (let y = from(y0); y <= to(y1, cy); y++) for (let x = from(x0); x <= to(x1, cx); x++) this.dirty[x + cx * (y + cy * z)] = 1;
   }
 
-  /** Takes away what the cutter of step `k` is in at place `j` of it. */
-  cut(k, j) {
+  /**
+   * Takes away what cutter `tool` is in, the part `f` of the way from pose `k`
+   * to the next; or, to `look`, only says whether it is in material.
+   */
+  meet(k, tool, f, look = false) {
     const { tip, axis, grid, h, origin: [ox, oy, oz], n: [nx, ny, nz] } = this;
-    const { depth, nt, step, low, high, reach } = this.tables[this.by[k]];
-    const f = j / (this.steps[k] - 1);
+    const { depth, nt, step, low, high, reach } = this.tables[tool];
     const i = k * 3;
     const px = tip[i] + (tip[i + 3] - tip[i]) * f;
     const py = tip[i + 1] + (tip[i + 4] - tip[i + 1]) * f;
@@ -433,7 +493,7 @@ export class Carving {
     const last = (p, a, o, n) => Math.min(n - 1, Math.floor((p + Math.max(low * a, high * a) + reach * Math.sqrt(Math.max(0, 1 - a * a)) - o) / h));
     const [x0, y0, z0] = [first(px, ax, ox), first(py, ay, oy), first(pz, az, oz)];
     const [x1, y1, z1] = [last(px, ax, ox, nx), last(py, ay, oy, ny), last(pz, az, oz, nz)];
-    if (x0 > x1 || y0 > y1 || z0 > z1) return;
+    if (x0 > x1 || y0 > y1 || z0 > z1) return false;
     const reach2 = reach * reach;
     const a = 1 - ax * ax;
     const fine = 1 / step;
@@ -463,6 +523,11 @@ export class Carving {
           const r2 = side + dx * dx - t * t;
           const d = depth[((r2 > 0 ? Math.sqrt(r2) * fine + 0.5 : 0) | 0) * nt + (((t - low) * fine + 0.5) | 0)];
           if (d > grid[row + x]) {
+            if (look) {
+              // Inside both: together as deep as the material in the cutter is thick.
+              if (d > 0 && grid[row + x] < 0 && d - grid[row + x] > (THICK * 127) / BAND) return true;
+              continue;
+            }
             grid[row + x] = d;
             if (x < mx0) mx0 = x;
             if (x > mx1) mx1 = x;
@@ -475,6 +540,7 @@ export class Carving {
       }
     }
     if (mx1 >= 0) this.touch(mx0, my0, mz0, mx1, my1, mz1);
+    return false;
   }
 
   /** The surface of each chunk that changed since the last call: `{ id, position, normal, cut, index }`. */

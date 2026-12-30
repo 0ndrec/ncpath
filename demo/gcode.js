@@ -96,6 +96,8 @@ export function pieces(line) {
 }
 
 const RANK = ['Error', 'Skipped', 'Finding', 'Warning', 'Info'];
+/** Sorts notes, `{ rank, text }`, the most serious first. */
+export const byRank = (a, b) => RANK.indexOf(a.rank) - RANK.indexOf(b.rank);
 
 /**
  * What a document says of each line of the program: a map from the line to
@@ -122,7 +124,7 @@ export function linesOf(doc) {
   for (const d of doc.diagnostics ?? []) if (d.line != null) note(d.line, d.severity, `${d.code}: ${d.message}`);
   for (const f of doc.findings) note(f.line, 'Finding', `${f.kind}: ${f.text}`);
   for (const k of doc.skipped) note(k.line, 'Skipped', `skipped: ${k.reason}`);
-  for (const l of lines.values()) if (l.notes.length > 1) l.notes.sort((a, b) => RANK.indexOf(a.rank) - RANK.indexOf(b.rank));
+  for (const l of lines.values()) if (l.notes.length > 1) l.notes.sort(byRank);
   return lines;
 }
 

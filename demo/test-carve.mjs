@@ -134,6 +134,66 @@ test('the result does not depend on the way: in pieces, back and forth', async (
   assert.deepEqual((await at(end, 0)).grid, (await at(0)).grid);
 });
 
+test('a rapid move through material is named, where it comes to it', async () => {
+  const at = (z) => [[-20, 15, z], [60, 15, z]];
+  const rapid = (points, o) => move(points, { kind: 'Rapid', ...o });
+  const crossed = async (segments, outline, nodes) => {
+    const c = await carve(BOX, segments, outline, nodes);
+    const whole = c.volume();
+    c.go(Infinity);
+    return { c, whole, crossed: c.crossed };
+  };
+  // Through the whole block at Z-4: the edge of the D10 cutter is at X0 when its axis is at X-5.
+  const through = await crossed([rapid(at(-4))]);
+  assert.equal(through.crossed.length, 1, 'once for the block');
+  near(through.crossed[0] * 80 - 20, -5, 3 * through.c.h, 'the place');
+  assert.equal(through.c.volume(), through.whole, 'it cuts nothing');
+  // Of several steps, and once for each block.
+  assert.deepEqual((await crossed([rapid([[-20, 15, 5], [20, 15, 5], [20, 15, -5], [60, 15, -5]]), rapid(at(-4))])).crossed.map(Math.floor), [1, 4]);
+
+  // Not above it, on it, beside it, or where a cut was made before: also up out of a hole, and at a tilt.
+  const s = Math.SQRT1_2;
+  const hole = [[20, 15, 5, s, 0, s], [14, 15, -1, s, 0, s]];
+  for (const free of [
+    [rapid(at(2))], [rapid(at(0))], [rapid([[-20, -5, -4], [60, -5, -4]])],
+    [move(at(-4)), rapid(at(-4)), rapid(at(-3))],
+    [move([[20, 15, 5], [20, 15, -9]]), rapid([[20, 15, -9], [20, 15, 50]]), rapid([[20, 15, 50], [20, 15, -8.9]])],
+    [move(hole), rapid([...hole].reverse())],
+  ]) assert.deepEqual((await crossed(free)).crossed, []);
+  // But before the cut, and deeper than it.
+  assert.deepEqual((await crossed([rapid(at(-4)), move(at(-4))])).crossed.map(Math.floor), [0]);
+  assert.deepEqual((await crossed([move(at(-4)), rapid(at(-7))])).crossed.map(Math.floor), [2]);
+  // From the side, at a tilt.
+  assert.equal((await crossed([rapid([[20, 60, -5, 0, 1, 0], [20, 20, -5, 0, 1, 0]])])).crossed.length, 1);
+
+  // What the grid cannot tell is not named: less than a cell deep, or a tool that slips between its nodes.
+  const { h } = through.c;
+  assert.deepEqual((await crossed([rapid(at(-0.9 * h))])).crossed, []);
+  assert.equal((await crossed([rapid(at(-2.1 * h))])).crossed.length, 1);
+  const wire = (d) => [[0, 0], [d / 2, 0], [d / 2, 30], [0, 30]];
+  assert.deepEqual((await crossed([rapid(at(-4))], wire(1.4 * h))).c.thin, [0], 'and that is said');
+  assert.equal((await crossed([rapid(at(-4))], wire(1.6 * h))).crossed.length, 1);
+
+  // Where the tool or its place is not known there is nothing to look at.
+  const path = await cutsOf([rapid(at(-4), { tool: 7 }), rapid(at(-4), { comp: 'Left' }), rapid(at(-4), { tool: 2 })], (n) => (n === 7 ? null : FLAT));
+  assert.deepEqual([...path.rapid], [-1, -1, -1, -1, 1, -1]);
+  assert.deepEqual([path.numbers, path.left, path.unlooked], [[1, 2], { tools: [], compensated: 0 }, { tools: [7], compensated: 1 }]);
+});
+
+test('the rapid moves named do not depend on the way there', async () => {
+  const segments = [];
+  for (let y = 0; y <= 30; y += 5) segments.push(move([[-10, y, -4], [50, y, -4]]), move([[50, y, -4], [-10, y + 5, -4]], { kind: 'Rapid' }));
+  const straight = await carve(BOX, segments);
+  straight.go(Infinity);
+  assert.equal(straight.crossed.length, 5); // back across what is left, until the cutter has been near enough
+  for (const way of [[0], [3.3, 7.9, 8, 20.5], [27, 0], [9.5, 2, 9.4, 15, 4]]) {
+    const c = await carve(BOX, segments);
+    for (const pose of [...way, 27]) while (!c.go(pose, 0));
+    assert.deepEqual(c.crossed, straight.crossed);
+    assert.equal(c.looked, 27);
+  }
+});
+
 test('the surface is closed, its normals point outwards, and cuts are told from the stock', async () => {
   const c = await carve(BOX, [move([[-10, 15, -4], [20, 15, -4]])]);
   const all = new Map(c.meshes().map((m) => [m.id, m]));
@@ -245,6 +305,8 @@ for (const [, name, json] of examples) {
       assert.ok(after < before, `tool ${path.by[from]} from pose ${from} cuts something`);
       [before, from] = [after, to];
     }
+    c.go(Infinity);
+    assert.deepEqual(c.crossed, [], 'no rapid move goes through material');
     assert.ok(before > 0.2 * new Carving(bodies, path, 4e5).volume(), 'a part is left');
   });
 }

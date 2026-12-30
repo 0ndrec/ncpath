@@ -1,6 +1,7 @@
 // Takes the material away (carve.js) off the page's thread. The page sends
 // `{ type: 'start', bodies, path, nodes }` once, then `{ type: 'to', pose }` as the
-// tool goes; back come the surfaces that changed, and how far it is.
+// tool goes; back come the surfaces that changed, how far it is, and the rapid
+// moves found to go through material.
 import { Carving } from './carve.js';
 
 const SLICE = 25; // ms of cutting before new messages are heard
@@ -10,6 +11,7 @@ let carving = null;
 let target = 0;
 let running = false;
 let shown = 0; // when surfaces were last sent
+let told = 0; // how many of `carving.crossed` were sent
 
 const turn = () => new Promise((resolve) => {
   const { port1, port2 } = new MessageChannel();
@@ -27,7 +29,8 @@ async function run() {
     const to = target;
     there = carving.go(to, SLICE);
     const now = performance.now();
-    const message = { type: 'at', there: there && to === target, done: carving.done, total: carving.total, chunks: [] };
+    const message = { type: 'at', there: there && to === target, done: carving.done, total: carving.total, looked: carving.looked, crossed: carving.crossed.slice(told), chunks: [] };
+    told = carving.crossed.length;
     if (there || now - shown > SHOW) {
       message.chunks = carving.meshes();
       shown = performance.now();
@@ -43,7 +46,8 @@ onmessage = ({ data }) => {
   try {
     if (data.type === 'start') {
       carving = new Carving(data.bodies, data.path);
-      postMessage({ type: 'ready', cell: carving.h });
+      told = 0;
+      postMessage({ type: 'ready', cell: carving.h, thin: carving.thin.map((i) => data.path.numbers[i]) });
     } else {
       target = data.pose;
       run().catch(fail);

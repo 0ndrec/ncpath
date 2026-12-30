@@ -87,8 +87,7 @@ access the first time.
   check:
   - The cutter is the one of the tool list, as long as its cutting length. A
     tool whose size is not known cuts nothing, and the page names it. Shank,
-    holder and rapids cut nothing either, and nothing warns when one of them
-    goes through the material.
+    holder and rapids cut nothing either.
   - The surface is as fine as its grid (about 2.5 million points, a part of
     130 x 90 x 27 mm in cells of 0.5 mm); the *Stock* panel says how fine.
   - ncpath does not apply `G41`/`G42`. Those blocks cut nothing unless **G41,
@@ -98,7 +97,27 @@ access the first time.
   profiles, in the part's coordinates. The examples bring theirs
   (`data-stock` in `index.html`). For another program it is guessed from the
   feed moves, and the page says so; set the real one here. It changes only the
-  drawing: ncpath is not given it.
+  drawing: ncpath is not given it. **This is the stock** takes the guess as it
+  is.
+- **Rapids through material** warns of rapid moves whose cutter goes through
+  what is left of the stock at that moment: a list (click one to see the place
+  where the tool comes to it), a mark at the line in the editor and a note over
+  the picture. It is a warning, not a proof that the rest is safe:
+  - Only the cutter is looked at, as long as its cutting length: not the
+    shank, the holder, the fixture or the machine. Feed moves are not
+    judged.
+  - It is as good as the stock. A guessed stock is not checked at all: it
+    reaches to where the tool goes in and out, and good programs would be
+    warned of. Nor is anything checked with **material** off, or on a lathe.
+  - Material less than one cell of the grid thick is not seen (about 0.5 mm on
+    a part of 130 x 90 x 27 mm). A tool thinner than one and a half cells, one
+    of unknown size, and rapids under `G41`/`G42` (without the wear box) are
+    not checked, and the panel says so.
+  - Blocks that cut nothing here, and those in *Skipped blocks*, leave material
+    standing that the control's tool takes: a warning after them may be wrong.
+    The panel says so for the first kind.
+  - The program is checked as far as the tool has been shown; it opens at its
+    end, so all of it is, unless the stock or the tools change on the way.
 - The picture is the **machine in motion**: the machine of the settings is
   drawn around the path (`models.js`). The shapes are illustrative and sized to the program, not
   the real machine; where the axes lie and how they turn are the settings'.
