@@ -45,8 +45,16 @@ Output format version 5: consumers that match exhaustively must be updated.
 - Demo: the state of the calculation under **Run**: what the page is doing, for
   how long, how much is done where that is known, and **Stop**.
 
+- Demo: the material each tool takes away from the stock, at any tilt, forwards
+  and back; it can be switched off. The *Stock* panel sets what the part is cut
+  from, and says when it is only guessed. Not on a lathe.
+- Demo: which part of the path is drawn: all, behind the tool, a short trail,
+  ahead of the tool, this operation or none, with or without rapids.
+
 ### Changed
 
+- Demo: one view, the machine in motion; the views in part and in machine
+  coordinates are gone. The fourth axis is drawn without a tailstock.
 - Demo: ncpath output is opened by itself, not together with a program,
   settings or other output; the page says so instead of showing only the last.
 

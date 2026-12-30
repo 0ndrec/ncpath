@@ -2,12 +2,14 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { boundsOf, cutsOf, profileOf, wrongStock } from './carve.js';
 import { WASI_DIR } from './wasi.js';
 import { DocumentBuilder } from './job.js';
 import { Excerpt } from './excerpt.js';
 import { findAll, lineAt, lineEnds, lineStart, linesOf, operations, pieces, replaceAt } from './gcode.js';
 import { buildLathe, buildSpindle, buildTableMachine, dispose, latheExtent, turnAbout } from './models.js';
 import { decodeToolList, parseToolList, toolLabel, toolShape } from './tools.js';
+import { TRAIL, lowerBound, traced } from './trace.js';
 
 // Colours for a grey viewport (as in CAM systems: rapids red, cuts blue).
 const COLORS = {
@@ -53,7 +55,9 @@ const ui = {
   diagnostics: $('diagnostics'), diagnosticsCount: $('diagnostics-count'),
   hudLine: $('hud-line'), hudState: $('hud-state'), legend: $('legend'),
   play: $('play'), scrub: $('scrub'), speed: $('speed'),
-  color: $('color'), space: $('space'), axes: $('axes'), frames: $('frames'),
+  color: $('color'), trace: $('trace'), rapids: $('rapids'), axes: $('axes'), frames: $('frames'),
+  material: $('material'), hudMaterial: $('hud-material'),
+  stock: $('stock'), stockName: $('stock-name'), stockNote: $('stock-note'), stockAdd: $('stock-add'), stockGuess: $('stock-guess'), wear: $('wear'),
   view: $('view'), controls: $('controls'),
   hint: $('hint'), hintText: $('hint-text'), hintUse: $('hint-use'),
   machine: $('machine'), loop: $('loop'),
@@ -297,12 +301,11 @@ nameOptions();
 
 let doc = null; // the ncpath document being shown
 let poses = []; // flat list: { seg, i } for every pose of every segment
-let pairsBefore = []; // line pairs drawn before pose k
-let paths = null; // { full, played } line objects
+let paths = null; // the lines of the path, see `buildPicture`
 let playing = false;
 let cursor = 0; // pose index, fractional while playing
 let wasm = null; // compiled ncpath.wasm, or null when not available
-let drawn = { space: 'tip', color: 'kind' }; // the choices the picture was made with, and its palette
+let drawn = { color: 'kind' }; // the choice the picture was made with, and its palette
 let scale = 100; // size of the path's bounding box
 let focus = null; // on a lathe: the box of the feed moves, both sides of the axis
 let model = null; // the machine drawn around the path (models.js), or null
@@ -317,8 +320,6 @@ function vec(arr, i) {
   return new THREE.Vector3(arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]);
 }
 
-/** Which coordinate array is drawn: the table view draws the part path on the moving table. */
-const coords = (space = drawn.space) => (space === 'machine' ? 'machine' : 'tip');
 const lerp = (a, b, f) => a + (b - a) * f;
 
 /** Largest distance between Tilt * Rotary * tip and ncpath's machine coordinates, over all poses. */
@@ -338,17 +339,20 @@ async function checkTable({ machine }, segments, turns) {
   return worst;
 }
 
-/** Whether the machine of a document can be drawn around the path. */
-const hasModel = (d) => ['TableTable', 'Lathe'].includes(d.settings?.machine?.type);
+/** The colour of a segment under `palette`, into `target`: rapids darker. */
+function colorOf(s, { color, palette }, target) {
+  target.setHex(palette[COLOR_BY[color](s)] ?? 0xffffff);
+  return s.kind === 'Rapid' ? target.multiplyScalar(0.75) : target;
+}
 
 /**
- * Builds the picture of document `d` as `look` says (`space`, `color`) and
+ * Builds the picture of document `d`, the path on the part in the moving
+ * machine, as `look` says (`color`, and the `stock` or null for a guess) and
  * returns it for `putPicture`. What is on the screen is not touched, and the
  * page is given a turn every few milliseconds (`turns`, see `Turns`).
  */
 async function buildPicture(d, look, turns) {
   const { segments } = d;
-  const space = coords(look.space);
   const key = COLOR_BY[look.color];
   // The colours by value, in the order the values first appear.
   let palette = COLORS[look.color];
@@ -368,12 +372,13 @@ async function buildPicture(d, look, turns) {
   const cut = new THREE.Box3();
   const point = new THREE.Vector3();
   let count = 0;
-  let lines = 0;
+  const size = { feed: 0, rapid: 0 };
+  const kindOf = (s) => (s.kind === 'Rapid' ? 'rapid' : 'feed');
   await turns.each(segments, (s) => {
-    const n = s[space].length / 3;
+    const n = s.tip.length / 3;
     count += n;
-    lines += Math.max(0, n - 1);
-    for (let i = 0; i < n; i++) box.expandByPoint(point.fromArray(s[space], i * 3));
+    size[kindOf(s)] += Math.max(0, n - 1);
+    for (let i = 0; i < n; i++) box.expandByPoint(point.fromArray(s.tip, i * 3));
     if (!round || s.kind === 'Rapid') return;
     for (let i = 0; i < s.tip.length / 3; i++) {
       cut.expandByPoint(point.fromArray(s.tip, i * 3));
@@ -387,67 +392,95 @@ async function buildPicture(d, look, turns) {
 
   let model = null;
   let tableError = null;
-  if (look.space === 'table') {
-    model = round
-      ? buildLathe(segments, round.tool_direction ?? [1, 0, 0], INSERT_REACH * perMm(d))
-      : buildTableMachine(d.settings.machine, segments, scale);
-    await turns.check();
-  }
+  if (round) model = buildLathe(segments, round.tool_direction ?? [1, 0, 0], INSERT_REACH * perMm(d));
+  else if (d.settings?.machine?.type === 'TableTable') model = buildTableMachine(d.settings.machine, segments, scale, look.stock);
+  await turns.check();
   if (model?.turn) tableError = await checkTable(d.settings, segments, turns);
   if (model?.focus) focus = model.focus;
+  // A table that stays still is looked at closer: what stands on it, before the path comes.
+  else if (model?.still) focus = new THREE.Box3().setFromObject(model.still);
   const root = new THREE.Group();
   if (model) root.add(model.root);
   const parent = model?.part ?? root;
 
+  // The cuts and the rapids by themselves: `end[p]` lines run up to pose `p`.
+  // `far` is how long the path is up to each pose, for the trail.
   const poses = new Array(count);
-  const pairsBefore = new Uint32Array(count + 1);
-  const positions = new Float32Array(lines * 6);
-  const colors = new Float32Array(lines * 6);
+  const far = new Float32Array(count);
+  const make = (lines) => ({ positions: new Float32Array(lines * 6), colors: new Float32Array(lines * 6), end: new Uint32Array(count), lines: 0 });
+  const sets = { feed: make(size.feed), rapid: make(size.rapid) };
   const axisLines = [];
+  const axisPoses = [];
   const color = new THREE.Color();
   const p = new THREE.Vector3();
   const lastWhisker = new THREE.Vector3(Infinity, 0, 0); // whiskers at least `gap` apart
   const gap = scale * 0.025;
   let pose = 0;
-  let pairs = 0;
+  let length = 0;
   await turns.each(segments, (s, seg) => {
-    const pts = s[space];
+    const pts = s.tip;
     const n = pts.length / 3;
-    color.setHex(palette[key(s)] ?? 0xffffff);
-    if (s.kind === 'Rapid') color.multiplyScalar(0.75);
+    const set = sets[kindOf(s)];
+    colorOf(s, { ...look, palette }, color);
     for (let i = 0; i < n; i++) {
-      poses[pose] = { seg, i };
-      pairsBefore[pose++] = pairs;
       if (i > 0) {
-        for (let k = 0; k < 6; k++) positions[pairs * 6 + k] = pts[i * 3 - 3 + k];
-        color.toArray(colors, pairs * 6);
-        color.toArray(colors, pairs * 6 + 3);
-        pairs++;
+        const at = set.lines++ * 6;
+        for (let k = 0; k < 6; k++) set.positions[at + k] = pts[i * 3 - 3 + k];
+        color.toArray(set.colors, at);
+        color.toArray(set.colors, at + 3);
+        length += Math.hypot(pts[i * 3] - pts[i * 3 - 3], pts[i * 3 + 1] - pts[i * 3 - 2], pts[i * 3 + 2] - pts[i * 3 - 1]);
       }
       // Tool axis whiskers on feed moves where the axis is not plain vertical.
       // A lathe's tool never turns: no whiskers.
       if (!round && s.kind !== 'Rapid' && (s.mode !== 'Plain' || s.axis[i * 3 + 2] < 0.9999) && lastWhisker.distanceTo(p.fromArray(pts, i * 3)) >= gap) {
         axisLines.push(p.x, p.y, p.z);
         for (let k = 0; k < 3; k++) axisLines.push(pts[i * 3 + k] + s.axis[i * 3 + k] * axisLength);
+        axisPoses.push(pose);
         lastWhisker.copy(p);
       }
+      sets.feed.end[pose] = sets.feed.lines;
+      sets.rapid.end[pose] = sets.rapid.lines;
+      far[pose] = length;
+      poses[pose++] = { seg, i };
     }
   });
-  pairsBefore[count] = pairs;
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const full = new THREE.LineSegments(
-    geometry,
-    new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.3 }),
-  );
-  // The same points, but with a draw range of its own.
-  const past = new THREE.BufferGeometry();
-  for (const name of ['position', 'color']) past.setAttribute(name, geometry.getAttribute(name));
-  const played = new THREE.LineSegments(past, new THREE.LineBasicMaterial({ vertexColors: true }));
-  parent.add(full, played);
-  if (round) parent.add(latheParts(positions, segments, scale));
+  // A lathe's part is round: its path is drawn across the axis too.
+  const mirror = new THREE.LineBasicMaterial({ color: 0x2f3740, transparent: true, opacity: 0.35 });
+  const add = (group, line) => {
+    group.add(line);
+    if (!round) return line;
+    const other = new THREE.LineSegments(line.geometry, mirror);
+    other.scale.x = -1;
+    other.frustumCulled = line.frustumCulled;
+    group.add(other);
+    return line;
+  };
+  const paths = { far };
+  for (const [name, { positions, colors, end }] of Object.entries(sets)) {
+    const group = new THREE.Group();
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    // The same points, but with a draw range of its own.
+    const past = new THREE.BufferGeometry();
+    for (const a of ['position', 'color']) past.setAttribute(a, geometry.getAttribute(a));
+    paths[name] = {
+      group, end,
+      faint: add(group, new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.3 }))),
+      solid: add(group, new THREE.LineSegments(past, new THREE.LineBasicMaterial({ vertexColors: true }))),
+    };
+    parent.add(group);
+  }
+  // From the last pose to the tool, or from the tool to the next.
+  const step = new THREE.BufferGeometry();
+  step.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+  const line = new THREE.LineSegments(step, new THREE.LineBasicMaterial());
+  line.frustumCulled = false; // it moves
+  paths.live = { group: new THREE.Group(), line };
+  add(paths.live.group, line);
+  parent.add(paths.live.group);
+  if (round) parent.add(latheParts(box, segments, scale));
 
   if (axisLines.length) {
     const g = new THREE.BufferGeometry();
@@ -455,9 +488,10 @@ async function buildPicture(d, look, turns) {
     const whiskers = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x00777a, transparent: true, opacity: 0.6 }));
     whiskers.name = 'axes';
     parent.add(whiskers);
+    paths.axes = { line: whiskers, poses: Uint32Array.from(axisPoses) };
   }
 
-  // Tilted planes (G68.2): one axes helper per distinct frame, part view only.
+  // Tilted planes (G68.2): one axes helper per distinct frame.
   const frames = new THREE.Group();
   frames.name = 'frames';
   const seen = new Set();
@@ -487,17 +521,16 @@ async function buildPicture(d, look, turns) {
   }
   parent.add(frames);
 
-  return { root, poses, pairsBefore, paths: { full, played }, model, tableError, scale, focus, drawn: { ...look, palette } };
+  return { root, poses, paths, model, tableError, scale, focus, drawn: { color: look.color, palette } };
 }
 
 /** Puts a picture of `doc` made by `buildPicture` in place of the one shown. */
 function putPicture(picture) {
+  carver?.group.removeFromParent(); // it may go on in the new picture (`syncCarving`)
   dispose(world);
   world.clear();
   world.add(picture.root);
-  ({ poses, pairsBefore, paths, model, tableError, scale, focus, drawn } = picture);
-  ui.space.querySelector('option[value=table]').disabled = !hasModel(doc);
-  ui.space.value = drawn.space;
+  ({ poses, paths, model, tableError, scale, focus, drawn } = picture);
   ui.color.value = drawn.color;
   showParts();
   // The grid is the floor under a table, and lies behind a lathe's path, in
@@ -511,34 +544,66 @@ function putPicture(picture) {
   redraw();
 }
 
-/** Shows or hides the tool axes and the tilted planes, as their boxes say. */
+/** Shows or hides the rapids, the tool axes and the tilted planes, as their boxes say. */
 function showParts() {
   const axes = world.getObjectByName('axes');
   if (axes) axes.visible = ui.axes.checked;
   const frames = world.getObjectByName('frames');
-  if (frames) frames.visible = ui.frames.checked && coords() === 'tip';
+  if (frames) frames.visible = ui.frames.checked;
+  if (paths) paths.rapid.group.visible = ui.rapids.checked;
   redraw();
 }
 
+/** Draws the part of the path chosen (`trace.js`), for the tool at `tip` of the part after pose `k`. */
+function drawTrace(k, seg, tip) {
+  const s = doc.segments[seg];
+  const { far } = paths;
+  const mode = ui.trace.value;
+  const o = mode === 'operation' ? operationAt(seg) : null;
+  const { solid, faint, live } = traced(mode, k, {
+    count: poses.length,
+    trail: mode === 'trail' ? lowerBound(far, far[k] - scale * TRAIL, k) : 0,
+    ...(o && { operation: [poseOf(o.first), poseOf(o.last + 1) - 1] }),
+  });
+  for (const { end, ...lines } of [paths.feed, paths.rapid]) {
+    for (const [name, range] of Object.entries({ solid, faint })) {
+      const [from, to] = range ? [end[range[0]], end[range[1]]] : [0, 0];
+      lines[name].geometry.setDrawRange(2 * from, 2 * Math.max(0, to - from));
+    }
+  }
+  if (paths.axes) {
+    const range = faint ?? solid;
+    const [from, to] = range ? [lowerBound(paths.axes.poses, range[0]), lowerBound(paths.axes.poses, range[1] + 1)] : [0, 0];
+    paths.axes.line.geometry.setDrawRange(2 * from, 2 * Math.max(0, to - from));
+  }
+  // The step the tool is in, up to the tool.
+  const { group, line } = paths.live;
+  const next = poses[k + 1]?.seg === seg;
+  group.visible = !!live && next && (s.kind !== 'Rapid' || ui.rapids.checked);
+  if (group.visible) {
+    const { i } = poses[k];
+    const a = line.geometry.getAttribute('position');
+    a.setXYZ(0, tip.x, tip.y, tip.z);
+    a.setXYZ(1, ...vec(s.tip, live === 'from' ? i : i + 1));
+    a.needsUpdate = true;
+    colorOf(s, drawn, line.material.color);
+  }
+}
+
 /**
- * What a lathe path stands for: the spindle centreline, the path mirrored
- * across it (the part is round) and the stock the feed moves cut, as a
- * faint cylinder about Z.
+ * What a lathe path stands for: the spindle centreline over `box`, which the
+ * path takes up, and the stock the feed moves cut, as a faint cylinder about
+ * Z.
  */
-function latheParts(positions, segments, scale) {
+function latheParts(box, segments, scale) {
   const g = new THREE.Group();
-  const box = new THREE.Box3();
-  const p = new THREE.Vector3();
-  for (let i = 0; i < positions.length; i += 3) box.expandByPoint(p.fromArray(positions, i));
   const centre = new THREE.BufferGeometry().setFromPoints([
     new THREE.Vector3(0, 0, box.min.z - scale * 0.05),
     new THREE.Vector3(0, 0, box.max.z + scale * 0.05),
   ]);
   const line = new THREE.Line(centre, new THREE.LineDashedMaterial({ color: 0x2f3740, dashSize: scale * 0.02, gapSize: scale * 0.01 }));
   line.computeLineDistances();
-  const mirrored = new THREE.BufferGeometry();
-  mirrored.setAttribute('position', new THREE.BufferAttribute(positions.map((v, i) => (i % 3 === 0 ? -v : v)), 3));
-  g.add(line, new THREE.LineSegments(mirrored, new THREE.LineBasicMaterial({ color: 0x2f3740, transparent: true, opacity: 0.35 })));
+  g.add(line);
   const cut = latheExtent(segments);
   if (cut) {
     const { r: rMax, zMin, zMax } = cut;
@@ -553,11 +618,28 @@ function latheParts(positions, segments, scale) {
   return g;
 }
 
+/** What the camera looks at. */
+function viewBox() {
+  world.updateMatrixWorld(true);
+  return focus ?? new THREE.Box3().setFromObject(model ? model.root : world);
+}
+
+let fitted = null; // what the camera was last fitted to
+
+/** Fits the camera again if what it looks at is another size or elsewhere, as with another stock. */
+function refitCamera() {
+  const box = viewBox();
+  if (!fitted || box.isEmpty()) return;
+  const [a, b] = [fitted, box].map((q) => q.getSize(new THREE.Vector3()).length());
+  const moved = fitted.getCenter(new THREE.Vector3()).distanceTo(box.getCenter(new THREE.Vector3()));
+  if (Math.max(a / b, b / a) > 1.25 || moved > 0.2 * a) fitCamera();
+}
+
 function fitCamera() {
   if (!paths) return;
-  world.updateMatrixWorld(true);
-  const box = focus ?? new THREE.Box3().setFromObject(model ? model.root : paths.full);
+  const box = viewBox();
   if (box.isEmpty()) return;
+  fitted = box.clone();
   const centre = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3()).length() || 100;
   // The table view looks across the tilt axis, so the tilt is seen side-on.
@@ -802,6 +884,9 @@ ui.operations.addEventListener('click', (e) => {
   seek(poseOf(Number(li.dataset.seg)));
 });
 
+/** The operation that segment `seg` is in, if any. */
+const operationAt = (seg) => ops.find((o) => seg <= o.last && seg >= o.first);
+
 /** Marks the operation that segment `seg` is in. */
 function markOperation(seg) {
   const i = ops.findIndex((o) => seg <= o.last);
@@ -847,7 +932,10 @@ function setToolList(list) {
   if (task) task.tools = undefined; // this choice is newer than the one of the task running
   toolList = list;
   renderTools();
-  if (doc) renderOperations(); // it names the tools
+  if (doc) {
+    renderOperations(); // it names the tools
+    syncCarving(); // and says what they cut
+  }
   update();
 }
 
@@ -888,6 +976,275 @@ ui.toolsRemove.addEventListener('click', () => {
   showStatus();
 });
 
+// ---------------------------------------------------------------- stock
+//
+// What the part is cut from: bodies in the part's coordinates (carve.js).
+// Neither a program nor ncpath says it. The examples bring theirs; for
+// another program it is guessed from the feed moves until it is set here.
+
+let stock = null; // the bodies chosen, or null for the guess the machine was drawn with
+let byHand = false; // whether they were set in the panel
+let fields = null; // the bodies the panel's fields show, as JSON
+
+const AXES = 'XYZ';
+const num = (v) => String(Number(v.toFixed(3)));
+
+/** Draws the fields of the stock, unless they show it already. */
+function renderStock() {
+  const bodies = lathe() ? null : model?.stock;
+  const shown = JSON.stringify(bodies ?? null);
+  ui.stockName.textContent = !bodies ? '' : !stock ? '(guessed)' : byHand ? '(set here)' : '(of the example)';
+  ui.stockAdd.hidden = ui.stockGuess.hidden = !bodies;
+  ui.stockGuess.disabled = !stock;
+  sayStock();
+  if (shown === fields) return;
+  fields = shown;
+  const input = (label, value) => `<label>${label}<input type="number" step="any" value="${num(value)}"></label>`;
+  ui.stock.innerHTML = (bodies ?? []).map((b, n) => {
+    const kinds = [['box', 'Box'], ...['round', 'turned'].flatMap((t) => [...AXES].map((a, k) => [`${t} ${k}`, t === 'round' ? `Round along ${a}` : `Turned profile about ${a}`]))];
+    const kind = b.type === 'box' ? 'box' : `${b.type} ${b.axis}`;
+    const [u, v] = [(b.axis + 1) % 3, (b.axis + 2) % 3];
+    const row = {
+      box: () => [0, 1, 2].map((k) => input(`${AXES[k]} from`, b.min[k]) + input('to', b.max[k])).join(''),
+      round: () => input('Diameter', b.diameter) + '<span></span>' + input(`Axis at ${AXES[u]}`, b.centre[0]) + input(AXES[v], b.centre[1]) + input(`${AXES[b.axis]} from`, b.from) + input('to', b.to),
+      turned: () => input(`Axis at ${AXES[u]}`, b.centre[0]) + input(AXES[v], b.centre[1])
+        + `<label class="all" title="From the axis out and back to it: radius and ${AXES[b.axis]} of each corner">Radius ${AXES[b.axis]}; ...<input type="text" spellcheck="false" value="${b.profile.map((p) => p.map(num).join(' ')).join('; ')}"></label>`,
+    }[b.type]();
+    return `<fieldset data-body="${n}"><div class="row bar"><select aria-label="Shape of body ${n + 1}">${kinds.map(([id, name]) => `<option value="${id}"${id === kind ? ' selected' : ''}>${name}</option>`).join('')}</select>`
+      + `${bodies.length > 1 ? '<button class="remove" title="Remove this body">Remove</button>' : ''}</div><div class="fields">${row}</div></fieldset>`;
+  }).join('');
+}
+
+/** The bodies as the fields say; a number that is missing is NaN. */
+function stockOfFields() {
+  return [...ui.stock.children].map((set) => {
+    const [type, axis] = set.querySelector('select').value.split(' ');
+    const v = [...set.querySelectorAll('input[type=number]')].map((i) => i.valueAsNumber);
+    if (type === 'box') return { type, min: [v[0], v[2], v[4]], max: [v[1], v[3], v[5]] };
+    if (type === 'round') return { type, axis: Number(axis), centre: [v[1], v[2]], diameter: v[0], from: v[3], to: v[4] };
+    const profile = set.querySelector('input[type=text]').value.split(';').filter((p) => p.trim()).map((p) => p.trim().split(/\s+/).map(Number));
+    return { type, axis: Number(axis), centre: [v[0], v[1]], profile };
+  });
+}
+
+/** Uses these bodies as the stock (null: guess it), and draws again. */
+function setStock(bodies) {
+  choices++;
+  byHand = !!bodies;
+  if (task) {
+    task.stock = bodies; // it draws with it
+    return;
+  }
+  stock = bodies;
+  if (doc) redrawPicture();
+}
+
+/** A body of another kind, as large as `b`. */
+function reshape(b, [type, axis]) {
+  const { min, max } = boundsOf([b]);
+  if (type === 'box') return { type, min, max };
+  const k = Number(axis);
+  const [u, v] = [(k + 1) % 3, (k + 2) % 3];
+  const round = { type: 'round', axis: k, centre: [(min[u] + max[u]) / 2, (min[v] + max[v]) / 2], diameter: Math.max(max[u] - min[u], max[v] - min[v]), from: min[k], to: max[k] };
+  if (type === 'round') return round;
+  return { type, axis: k, centre: round.centre, profile: b.type !== 'box' && b.axis === k ? profileOf(b) : profileOf(round) };
+}
+
+ui.stock.addEventListener('change', (e) => {
+  const n = Number(e.target.closest('fieldset').dataset.body);
+  if (e.target.tagName === 'SELECT') {
+    const bodies = structuredClone(model.stock);
+    bodies[n] = reshape(bodies[n], e.target.value.split(' '));
+    setStock(bodies);
+    return;
+  }
+  const bodies = stockOfFields();
+  const wrong = wrongStock(bodies);
+  sayStock(wrong && `Not used: ${wrong}.`);
+  if (wrong) return;
+  fields = JSON.stringify(bodies); // as they are: the focus stays
+  setStock(bodies);
+});
+ui.stock.addEventListener('click', (e) => {
+  if (!e.target.matches('.remove')) return;
+  const n = Number(e.target.closest('fieldset').dataset.body);
+  setStock(model.stock.filter((_, k) => k !== n));
+});
+ui.stockAdd.addEventListener('click', () => {
+  // Beside what is there, as large as the last one.
+  const { min, max } = boundsOf(model.stock);
+  const last = boundsOf(model.stock.slice(-1));
+  const wide = last.max[0] - last.min[0];
+  const from = max[0] + (max[0] - min[0]) * 0.1;
+  setStock([...model.stock, { type: 'box', min: [from, last.min[1], last.min[2]], max: [from + wide, last.max[1], last.max[2]] }]);
+});
+ui.stockGuess.addEventListener('click', () => setStock(null));
+
+/** Says what the stock is not, and what does not cut it. */
+function sayStock(wrong = null) {
+  ui.stockNote.classList.toggle('error', !!wrong);
+  if (wrong) {
+    ui.stockNote.textContent = wrong;
+    return;
+  }
+  if (!doc) return;
+  ui.wear.parentElement.hidden = !carver?.left?.compensated;
+  if (lathe()) {
+    ui.stockNote.textContent = 'Material is not removed on a lathe: machine.tools does not say how wide an insert is.';
+    return;
+  }
+  const said = [];
+  if (!stock && model?.stock?.length) said.push('Guessed from the feed moves: neither the program nor ncpath says what the part is cut from. Set the real one.');
+  if (carver?.failed) said.push(`Material is not removed: ${carver.failed}`);
+  const { tools = [], compensated = 0 } = carver?.left ?? {};
+  if (tools.length) {
+    const names = tools.map((n) => (n == null ? 'blocks before the first tool' : `T${n}`)).join(', ');
+    said.push(`Not cut by ${names}: size not known${tools.some((n) => n != null) ? ', open a tool list' : ''}.`);
+  }
+  if (compensated) {
+    said.push(ui.wear.checked
+      ? `${count(compensated, 'block')} with G41 or G42 cut as wear compensation: along the path as programmed.`
+      : `Not cut in ${count(compensated, 'block')} with G41 or G42: if the path is the contour, it is not where the tool is. If the offset is only the wear, tick the box.`);
+  }
+  if (carver?.cell) said.push(`Drawn in cells of ${fmt(carver.cell, 2)}: finer detail is not shown.`);
+  ui.stockNote.textContent = said.join('\n');
+}
+
+// ---------------------------------------------------------------- material
+//
+// Taking the material away (carve.js) runs in a worker of its own, which
+// follows the tool as it plays, steps or jumps, and sends the surface that
+// changed. A new document, tool list or stock starts it again; other colours
+// do not.
+
+const cutPaint = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.15, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+cutPaint.userData.shared = true; // kept when a picture is thrown away
+const SURFACE = [new THREE.Color(0x98a3af), new THREE.Color(0xcfdbe8)]; // the stock's own, and cut
+
+let carver = null;
+
+class Carver {
+  constructor(key) {
+    Object.assign(this, { key, group: new THREE.Group(), meshes: new Map(), worker: null, ended: false });
+    Object.assign(this, { done: 0, total: 0, there: false, left: null, cell: null, failed: null });
+    this.asked = null; // the pose the worker was last sent to
+    this.since = performance.now();
+    this.start().catch((e) => this.fail(e.message));
+  }
+
+  async start() {
+    const [document, list] = this.key;
+    const mm = perMm(document);
+    const cutterOf = (n) => (list?.tools.has(n) ? toolShape(list.tools.get(n)).cutter.map(([r, z]) => [r * mm, z * mm]) : null);
+    let since = performance.now();
+    const pause = async () => {
+      if (this.ended || performance.now() - since < TURN) return;
+      await pageTurn();
+      since = performance.now();
+    };
+    const path = await cutsOf(document.segments, cutterOf, { wear: this.key[3], pause });
+    if (this.ended) return;
+    this.left = path.left;
+    if (path.tools.length && path.by.some((t) => t >= 0)) {
+      this.worker = new Worker(new URL('./carve-worker.js', import.meta.url), { type: 'module' });
+      this.worker.onerror = (e) => this.fail(e.message || 'carve-worker.js did not load');
+      this.worker.onmessage = ({ data }) => this.take(data);
+      this.worker.postMessage({ type: 'start', bodies: this.key[2], path }, [path.tip.buffer, path.axis.buffer, path.by.buffer]);
+      this.to(cursor);
+    }
+    this.say();
+    sayStock();
+  }
+
+  /** Sends the worker to pose `pose`. */
+  to(pose) {
+    if (!this.worker || pose === this.asked) return;
+    if (this.there) this.since = performance.now();
+    this.asked = pose;
+    this.there = false;
+    this.worker.postMessage({ type: 'to', pose });
+  }
+
+  take(m) {
+    if (this.ended) return;
+    if (m.type === 'failed') return this.fail(m.message);
+    if (m.type === 'ready') {
+      this.cell = m.cell;
+      return sayStock();
+    }
+    Object.assign(this, { done: m.done, total: m.total, there: m.there });
+    for (const { id, position, normal, cut, index } of m.chunks) {
+      const old = this.meshes.get(id);
+      old?.geometry.dispose();
+      old?.removeFromParent();
+      this.meshes.delete(id);
+      if (!index.length) continue;
+      const g = new THREE.BufferGeometry();
+      const color = new Float32Array(cut.length * 3);
+      cut.forEach((c, i) => SURFACE[c].toArray(color, i * 3));
+      g.setAttribute('position', new THREE.BufferAttribute(position, 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+      g.setAttribute('color', new THREE.BufferAttribute(color, 3));
+      g.setIndex(new THREE.BufferAttribute(index, 1));
+      const mesh = new THREE.Mesh(g, cutPaint);
+      this.meshes.set(id, mesh);
+      this.group.add(mesh);
+    }
+    if (m.chunks.length) this.attach();
+    this.say();
+  }
+
+  /** Puts the surface on the part, in place of the whole stock. */
+  attach() {
+    if (!model?.part || !this.meshes.size) return;
+    model.part.add(this.group);
+    model.whole.visible = false;
+    redraw();
+  }
+
+  /** Over the picture: how far a long way is, or that nothing cuts. */
+  say() {
+    let text = '';
+    if (this.failed) text = 'Material is not removed, see Stock.';
+    else if (this.left && !this.worker) text = 'Material is not removed: no tool of known size cuts, see Stock.';
+    else if (!this.there && this.total && performance.now() - this.since > PATIENCE) text = `Removing material: ${Math.floor((100 * this.done) / this.total)} % of the program`;
+    ui.hudMaterial.textContent = text;
+  }
+
+  fail(message) {
+    if (this.ended) return;
+    this.failed = message;
+    this.worker?.terminate();
+    this.worker = null;
+    this.say();
+    sayStock();
+  }
+
+  end() {
+    this.ended = true;
+    this.worker?.terminate();
+    this.group.removeFromParent();
+    dispose(this.group);
+    ui.hudMaterial.textContent = '';
+    if (model?.whole) model.whole.visible = true;
+    redraw();
+  }
+}
+
+/** Starts, keeps or ends the removal of material for what is shown now. */
+function syncCarving() {
+  ui.material.disabled = !!lathe();
+  const on = ui.material.checked && !lathe() && !!model?.stock?.length;
+  const key = on ? [doc, toolList, model.stock, ui.wear.checked] : null;
+  if (carver && on && key.every((v, i) => v === carver.key[i] || (i === 2 && JSON.stringify(v) === JSON.stringify(carver.key[2])))) {
+    carver.attach();
+  } else {
+    carver?.end();
+    carver = on ? new Carver(key) : null;
+  }
+  sayStock();
+}
+
 // ---------------------------------------------------------------- playback
 
 function seek(k) {
@@ -917,10 +1274,12 @@ function update() {
   const f = cursor - k;
   const { seg, i } = poses[k];
   const s = doc.segments[seg];
-  const pts = s[coords()];
+  const pts = s.tip;
   const next = i + 1 < pts.length / 3 ? i + 1 : i;
   const r = s.rotary;
   let tip = vec(pts, i).lerp(vec(pts, next), f);
+  drawTrace(k, seg, tip);
+  carver?.to(cursor);
   let axis = vec(s.axis, i).lerp(vec(s.axis, next), f).normalize();
   if (model?.turn) {
     // The table turns the part; the spindle only moves in X Y Z and stays vertical.
@@ -947,7 +1306,6 @@ function update() {
   tool.position.copy(tip);
   tool.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
 
-  paths.played.geometry.setDrawRange(0, 2 * pairsBefore[k]);
   ui.scrub.value = k;
 
   const letters = doc.settings?.machine ? [doc.settings.machine.tilt?.letter, doc.settings.machine.rotary?.letter] : ['tilt', 'rotary'];
@@ -1472,12 +1830,21 @@ ui.scrub.addEventListener('input', () => {
   setPlaying(false);
   seek(Number(ui.scrub.value));
 });
-let choices = 0; // how often the view or the colours were chosen by hand
-for (const el of [ui.color, ui.space]) {
+let choices = 0; // how often the colours or the stock were chosen by hand
+ui.color.addEventListener('change', () => {
+  choices++;
+  // A task running draws its document as chosen now.
+  if (!task && doc) redrawPicture();
+});
+ui.trace.addEventListener('change', update);
+ui.rapids.addEventListener('change', () => {
+  showParts();
+  update();
+});
+for (const el of [ui.material, ui.wear]) {
   el.addEventListener('change', () => {
-    choices++;
-    // A task running draws its document as chosen now.
-    if (!task && doc) redrawPicture();
+    syncCarving();
+    update();
   });
 }
 ui.axes.addEventListener('change', showParts);
@@ -1560,6 +1927,8 @@ class Task {
     this.ended = null; // 'done', 'failed', 'stopped' (by hand) or 'replaced' (by another task)
     this.onEnd = null; // stops what the task waits for
     this.tools = undefined; // the tool list to use from now on, if the task brings one
+    this.stock = undefined; // the same for the stock: null for a guess
+    this.wear = undefined; // and whether G41 and G42 are for wear only
     this.note = ''; // to add to the status line, however the task ends
     this.say(what);
     this.timer = setInterval(() => this.show(), 100);
@@ -1616,9 +1985,10 @@ async function perform(what, work) {
     setStatus(`Stopped after ${((performance.now() - t.started) / 1000).toFixed(1)} s.${doc ? ' The view still shows the result before.' : ''}${t.note}`);
   }
   if (t.ended === 'stopped' || t.ended === 'failed') {
+    if (t.stock !== undefined) stock = t.stock;
     if (t.tools !== undefined) setToolList(t.tools);
     if (t.choices !== choices && doc) await redrawPicture();
-    else [ui.space.value, ui.color.value] = [drawn.space, drawn.color];
+    else ui.color.value = drawn.color;
   }
   return t.ended;
 }
@@ -1706,26 +2076,25 @@ const sayRead = (t) => (message, { done, total }) => {
 /** Draws the document again as chosen now. */
 function redrawPicture() {
   return perform('Drawing', async (t) => {
-    const before = drawn.space;
     putPicture(await pictureOf(t, doc, {}));
-    if (drawn.space !== before) {
-      fitCamera();
-      showStatus();
-    }
+    if (t.stock !== undefined) stock = t.stock;
+    refitCamera();
+    renderStock();
+    syncCarving();
     update();
   });
 }
 
 /**
- * The picture of `d` with the view and colours chosen on the page, or those
- * in `look` unless the user has chosen since the task began.
+ * The picture of `d` with the colours and the stock chosen on the page, or
+ * those the task brings (`look`, `t.stock`) unless the user has chosen since
+ * it began.
  */
 async function pictureOf(t, d, look) {
   for (;;) {
     const by = choices;
-    const wanted = { space: ui.space.value, color: ui.color.value, ...(by === t.choices ? look : {}) };
-    if (wanted.space === 'table' && !hasModel(d)) wanted.space = 'tip';
-    const passes = 3 + !COLORS[wanted.color] + (wanted.space === 'table' && !lathe(d));
+    const wanted = { color: ui.color.value, ...(by === t.choices ? look : {}), stock: t.stock !== undefined ? t.stock : stock };
+    const passes = 3 + !COLORS[wanted.color] + (d.settings?.machine?.type === 'TableTable');
     const picture = await buildPicture(d, wanted, new Turns(t, `Drawing ${count(d.segments.length, 'segment')}`, passes, d.segments.length));
     if (by === choices) return picture;
   }
@@ -1747,6 +2116,8 @@ async function show(t, document, note, { source = null, look = {} } = {}) {
   t.goOn();
   // Everything is ready: from here to the end in one go.
   if (t.tools !== undefined) toolList = t.tools;
+  if (t.stock !== undefined) stock = t.stock;
+  if (t.wear !== undefined) ui.wear.checked = t.wear;
   doc = document;
   docSource = source;
   [facts, ops] = [told, parts];
@@ -1760,6 +2131,8 @@ async function show(t, document, note, { source = null, look = {} } = {}) {
   renderPanels();
   renderTools();
   renderOperations();
+  renderStock();
+  syncCarving();
   update();
   here = null; // its line may be another now
   sayLine();
@@ -1884,7 +2257,7 @@ async function chooseMachine(id) {
   else if (settings.dialect?.builtin === 'fanuc-turn') delete settings.dialect;
   ui.settings.value = JSON.stringify(settings, null, 2);
   ui.settingsName.textContent = `(machine: ${m.short})`;
-  await run(m.machine ? { space: 'table' } : {});
+  await run();
   syncMachine();
 }
 
@@ -1936,9 +2309,9 @@ async function calculate(t, look) {
 }
 
 async function loadExample(name) {
-  // An example may have settings of its own (a lathe does), and asks for the
-  // view and the colours that show it best.
-  const { view, color, ...data } = ui.program.selectedOptions[0]?.dataset ?? {};
+  // An example may have settings of its own (a lathe does), says what stock
+  // it is cut from and asks for the colours that show it best.
+  const { color, stock: from, ...data } = ui.program.selectedOptions[0]?.dataset ?? {};
   const own = 'settings' in data;
   await perform('Loading the example', async (t) => {
     const get = async (url) => {
@@ -1964,7 +2337,10 @@ async function loadExample(name) {
     ui.program.querySelector('option[data-file]')?.remove();
     ui.gcodeName.textContent = ui.settingsName.textContent = '';
     t.tools = tools;
-    const look = { color: color ?? 'kind', ...(view && { space: view }) };
+    t.stock = from ? JSON.parse(from) : null;
+    t.wear = 'wear' in data;
+    byHand = false;
+    const look = { color: color ?? 'kind' };
     if (wasm) {
       await calculate(t, look);
     } else {
@@ -2067,11 +2443,17 @@ async function openFiles(list) {
     if (boms.length) t.note = `\n${names(boms)}: UTF-8 byte order mark at the start removed.`;
     if (outputs.length) {
       const [{ file, doc: output }] = outputs;
+      t.stock = null;
+      t.wear = false;
       await reading(file, () => show(t, output, `${file.name}${/\.ndjson$/i.test(file.name) ? ' (NDJSON)' : ''}`));
       nameProgram(file.name);
       return;
     }
-    if (programs.length) putAside();
+    if (programs.length) {
+      putAside();
+      t.stock = null; // another part
+      t.wear = false;
+    }
     if (settings.length) {
       ui.settings.value = settings[0].text;
       ui.settingsName.textContent = settings[0].file.name;
@@ -2125,6 +2507,13 @@ window.ncpathDemo = {
   }),
   setPlaying,
   playing: () => playing,
+  // The path drawn: lines of each kind, strong and faint.
+  trace: () => Object.fromEntries(['feed', 'rapid'].map((n) => [n, ['solid', 'faint'].map((l) => paths[n][l].geometry.drawRange.count / 2)])),
+  // The removal of material: how far it is, what it does not cut, its surface.
+  material: () => carver && {
+    there: carver.there, done: carver.done, total: carver.total, cell: carver.cell, left: carver.left, failed: carver.failed,
+    triangles: [...carver.meshes.values()].reduce((n, m) => n + m.geometry.index.count / 3, 0),
+  },
   // The task running (what, done, total), or null.
   task: () => (task ? { what: task.what, done: task.done, total: task.total } : null),
   cursor: () => cursor,

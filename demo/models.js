@@ -1,5 +1,5 @@
-// The machines of the demo's machine view: a trunnion table, a fourth axis
-// (headstock and tailstock) and a lathe, each built from the `machine`
+// The machines of the demo: a trunnion table, a fourth axis (a headstock on a
+// machine table) and a lathe, each built from the `machine`
 // settings and sized to the program. The shapes are illustrative; where the
 // axes lie and how they turn are the settings' own, exactly.
 //
@@ -7,6 +7,7 @@
 // so a machine costs a dozen draw calls, however many shapes it has.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { guessStock, outlineOf, profileOf } from './carve.js';
 
 const paint = (color, extra = {}) => {
   const m = new THREE.MeshStandardMaterial({ color, metalness: 0.15, roughness: 0.6, ...extra });
@@ -21,7 +22,6 @@ const MAT = {
   dark: paint(0x333c47),
   mark: paint(0xf59e0b),
   stock: seeThrough(0xf1f3f5, 0.24),
-  bar: seeThrough(0xe2e8f0, 0.32),
   spindle: paint(0x7f8b99, { transparent: true, opacity: 0.45 }), // the path shows through
 };
 
@@ -182,27 +182,63 @@ function surroundsX(points) {
   return gap < Math.PI;
 }
 
-/** The stock around the feed moves, round if they are: on the table's frame. */
-function stockOn(parts, material, m, bottom) {
-  const [cx, cy] = [mean(m.min[0], m.max[0]), mean(m.min[1], m.max[1])];
-  const [hx, hy] = [(m.max[0] - m.min[0]) / 2, (m.max[1] - m.min[1]) / 2];
-  const top = Math.max(0, m.max[2]);
-  let reach = 0;
-  for (let i = 0; i < m.points.length; i += 3) reach = Math.max(reach, Math.hypot(m.points[i] - cx, m.points[i + 1] - cy));
-  const round = reach < Math.max(hx, hy) * 1.12 && Math.abs(hx - hy) < 0.12 * Math.max(hx, hy);
-  const pad = Math.max(hx, hy) * 0.05;
-  if (round) parts.rod(material, 'z', reach + pad, bottom, top, [cx, cy]);
-  else parts.box(material, [cx - hx - pad, cy - hy - pad, bottom], [cx + hx + pad, cy + hy + pad, top]);
-  return { cx, cy, hx, hy, round, reach };
+/** Takes the stock into what the feed moves take up. */
+function withStock(m, stock, frame) {
+  const shift = frame.local(frame.o);
+  const q = new THREE.Vector3();
+  for (const body of stock) {
+    for (const p of outlineOf(body)) {
+      const [x, y, z] = frame.local(q.fromArray(p)).map((v, k) => v - shift[k]);
+      [x, y, z].forEach((v, k) => {
+        m.min[k] = Math.min(m.min[k], v);
+        m.max[k] = Math.max(m.max[k], v);
+      });
+      m.aboutZ = Math.max(m.aboutZ, Math.hypot(x, y));
+      m.aboutX = Math.max(m.aboutX, Math.hypot(y, z));
+    }
+  }
+  return m;
 }
+
+/** The box around a body of the stock in `frame`. */
+function boxIn(frame, body) {
+  const shift = v3(frame.local(frame.o));
+  return new THREE.Box3().setFromPoints(outlineOf(body).map((p) => v3(frame.local(v3(p))).sub(shift)));
+}
+
+/** The stock as it comes, see-through, in the part's coordinates. */
+function wholeStock(stock) {
+  const parts = new Parts();
+  for (const body of stock) {
+    if (body.type === 'box') {
+      parts.box(MAT.stock, body.min, body.max);
+      continue;
+    }
+    // Turned about Z, then Z laid along its axis and X, Y along the other two.
+    const g = new THREE.LatheGeometry(profileOf(body).map(([r, t]) => new THREE.Vector2(r, t)), 64).rotateX(Math.PI / 2);
+    const [w, u, v] = [body.axis, (body.axis + 1) % 3, (body.axis + 2) % 3].map((k) => new THREE.Vector3().setComponent(k, 1));
+    const at = u.clone().multiplyScalar(body.centre[0]).addScaledVector(v, body.centre[1]);
+    parts.add(MAT.stock, g.applyMatrix4(new THREE.Matrix4().makeBasis(u, v, w).setPosition(at)));
+  }
+  const group = new THREE.Group();
+  parts.into(group, new THREE.Matrix4());
+  return group;
+}
+
+/** The axis of the part a direction lies along, or null. */
+const partAxis = (dir) => {
+  const k = v3(dir).normalize().toArray().findIndex((v) => Math.abs(v) > 1 - 1e-9);
+  return k < 0 ? null : k;
+};
 
 /**
  * The table-table machine of the settings: a fourth axis when its tilt axis
  * can turn all the way round and the program does not turn the rotary one,
  * or when the part is cut all around the tilt axis; else a trunnion table.
  * (ncpath takes a tilt axis square to Z and a rotary axis along it.)
+ * `stock` is a list of bodies (carve.js), or null for a guess.
  */
-export function buildTableMachine(machine, segments, size) {
+export function buildTableMachine(machine, segments, size, stock = null) {
   let [low, high] = [Infinity, -Infinity];
   let turnsRotary = false;
   let sum = 0;
@@ -223,8 +259,21 @@ export function buildTableMachine(machine, segments, size) {
   const m = measure(segments, frame);
   const around = !!m && high - low >= 180 && surroundsX(m.points);
   const allRound = machine.tilt_range[1] - machine.tilt_range[0] >= 360;
-  if (m && !turnsRotary && (around || allRound)) return fourthAxis(machine, frame, m, around);
-  return trunnion(machine, segments, size, lean);
+  const axis = around ? partAxis(machine.tilt.dir) : null;
+  const centre = axis == null ? null : [1, 2].map((k) => machine.tilt.centre[(axis + k) % 3]);
+  const bodies = stock ?? guessStock(segments, centre && { axis, centre }) ?? [];
+  const fourth = m && !turnsRotary && (around || allRound);
+  const model = fourth
+    ? fourthAxis(machine, frame, withStock(m, bodies, frame), around, bodies)
+    : trunnion(machine, segments, size, lean, bodies);
+  // The stock as it comes, and what it is; the page hides it to cut it.
+  model.whole = wholeStock(bodies);
+  model.stock = bodies;
+  model.part.add(model.whole);
+  // If the program never turns the table, what carries the part, to look at closer.
+  const still = !turnsRotary && !(Math.max(Math.abs(low), Math.abs(high)) > 1e-9);
+  model.still = still ? (fourth ? model.tilt : model.part) : null;
+  return model;
 }
 
 /** A machine of the settings, as its groups: the part's path goes into `part`. */
@@ -253,9 +302,12 @@ function tableMachine(machine, floor, view) {
  * towers. The towers are as high as the cradle needs to swing through the
  * tilt range of the settings.
  */
-function trunnion(machine, segments, size, lean) {
+function trunnion(machine, segments, size, lean, bodies) {
   const frame = frameOf(machine.tilt, machine.rotary.centre);
-  const m = measure(segments, frame) ?? { min: [0, 0, 0], max: [0, 0, 0], aboutZ: 0, points: [0, 0, 0] };
+  const m = withStock(measure(segments, frame) ?? { min: [0, 0, 0], max: [0, 0, 0], aboutZ: 0, aboutX: 0 }, bodies, frame);
+  const boxes = bodies.map((b) => boxIn(frame, b));
+  // The part stands on its fixture where the stock ends, not where a drill does.
+  if (boxes.length) m.min[2] = Math.min(...boxes.map((b) => b.min.z));
   const [, across, high] = frame.local(v3(machine.tilt.centre).sub(frame.o));
   const R = Math.max(m.aboutZ * 1.12, size * 0.15);
   const { top, disc, deck, under } = heights(m, R);
@@ -310,13 +362,13 @@ function trunnion(machine, segments, size, lean) {
   cradle.turned(MAT.dark, 'z', [[under - R * 0.1, 0], [under - R * 0.1, R * 0.62], [under - R * 0.02, R * 0.72], [deck, R * 0.72], [top - disc, R * 0.72]]);
   cradle.into(model.tilt, frame.matrix);
 
-  tableTop(model.part, frame, m, R);
+  tableTop(model.part, frame, m, R, boxes);
   return model;
 }
 
-/** What turns on the rotary axis: the table with its slots, the fixture, the stock. */
-function tableTop(group, frame, m, R) {
-  const { bottom, top, disc } = heights(m, R);
+/** What turns on the rotary axis: the table with its slots, and a fixture under each body of the stock. */
+function tableTop(group, frame, m, R, boxes) {
+  const { top, disc } = heights(m, R);
   const turning = new Parts();
   const c = R * 0.025;
   turning.rod(MAT.steel, 'z', R, top - disc, top, [0, 0], c);
@@ -327,9 +379,11 @@ function tableTop(group, frame, m, R) {
   }
   turning.rod(MAT.dark, 'z', R * 0.14, top, top + proud * 2);
   turning.box(MAT.mark, [R * 0.9, -R * 0.03, top - disc * 0.8], [R * 1.012, R * 0.03, top + proud * 2]);
-  const stock = stockOn(turning, MAT.stock, m, bottom);
-  if (stock.round) turning.rod(MAT.dark, 'z', stock.reach * 0.55, top, bottom, [stock.cx, stock.cy], c);
-  else turning.box(MAT.dark, [stock.cx - stock.hx * 0.7, stock.cy - stock.hy * 0.7, top], [stock.cx + stock.hx * 0.7, stock.cy + stock.hy * 0.7, bottom]);
+  for (const { min, max } of boxes) {
+    const [x, y] = [mean(min.x, max.x), mean(min.y, max.y)];
+    const [hx, hy] = [(max.x - min.x) * 0.35, (max.y - min.y) * 0.35];
+    turning.box(MAT.dark, [x - hx, y - hy, top], [x + hx, y + hy, min.z]);
+  }
   turning.into(group, frame.matrix);
 }
 
@@ -338,7 +392,7 @@ function tableTop(group, frame, m, R) {
  * thickness, and the drive under it.
  */
 function heights(m, R) {
-  const bottom = Math.min(0, m.min[2]);
+  const bottom = m.min[2];
   const top = bottom - R * 0.2; // a fixture lifts the part off the table
   const disc = R * 0.12;
   const deck = top - disc - R * 0.03;
@@ -346,17 +400,17 @@ function heights(m, R) {
 }
 
 /**
- * A fourth axis on a machine table: a headstock with a chuck and a
- * tailstock. A part cut all around is a bar between them; another is on a
- * plate that turns with the axis.
+ * A fourth axis on a machine table: a headstock with a chuck. A part cut all
+ * around is a bar in it; another is on a plate that turns with the axis.
  */
-function fourthAxis(machine, frame, m, bar) {
-  const R = Math.max(m.aboutX * (bar ? 1.04 : 0.62), (m.max[0] - m.min[0]) * 0.08);
+function fourthAxis(machine, frame, m, bar, bodies) {
+  const boxes = bodies.map((b) => boxIn(frame, b));
+  const R = Math.max(m.aboutX * (bar ? 1 : 0.62), (m.max[0] - m.min[0]) * 0.08);
   const long = m.max[0] - m.min[0];
   const pad = Math.max(R * 0.3, long * 0.03);
   const [x0, x1] = [m.min[0] - pad, m.max[0] + pad];
   const thick = R * 0.22;
-  const plateTop = Math.min(m.min[2], 0) - thick * 0.15;
+  const plateTop = boxes.length ? Math.min(...boxes.map((b) => b.min.z)) : Math.min(m.min[2], 0);
   // The lowest the turning parts come, all the way round.
   const swing = bar ? R * 1.45 : Math.max(R * 1.2, Math.hypot(Math.max(-m.min[1], m.max[1]) * 1.08, plateTop - thick));
   const floor = -Math.max(swing + R * 0.25, R * 1.9);
@@ -376,16 +430,8 @@ function fourthAxis(machine, frame, m, bar) {
   base.rod(MAT.dark, 'x', chuck * 0.72, headBack - R * 0.5, headBack, [0, 0], R * 0.05);
   // The zero mark, over the one on the chuck.
   base.box(MAT.mark, [back - R * 0.4, -R * 0.03, chuck * 1.11], [back - R * 0.06, R * 0.03, chuck * 1.15]);
-  // Tailstock: its body on a slide, the quill and the centre.
-  const tail = x1 + R * 0.75;
-  const tailBack = tail + R * 0.8;
-  base.plate(MAT.casting, [...circle(0, 0, R * 0.52), [-R * 0.75, floor + R * 0.12], [R * 0.75, floor + R * 0.12]], tail, tailBack);
-  base.box(MAT.dark, [tail - R * 0.15, -R * 0.95, floor], [tailBack + R * 0.15, R * 0.95, floor + R * 0.12]);
-  base.rod(MAT.dark, 'x', R * 0.3, tailBack, tailBack + R * 0.2, [0, 0], R * 0.03);
-  if (bar) base.turned(MAT.steel, 'x', [[x1 - R * 0.12, 0], [x1 + R * 0.18, R * 0.2], [x1 + R * 0.3, R * 0.27], [tail, R * 0.27]]);
-  else base.rod(MAT.steel, 'x', R * 0.27, x1 + R * 0.2, tail, [0, 0]);
-  // The machine table under both, with its slots.
-  const [bed0, bed1] = [headBack - R * 0.7, tailBack + R * 0.5];
+  // The machine table under it and the part, with its slots.
+  const [bed0, bed1] = [headBack - R * 0.7, x1 + R * 0.9];
   const wide = Math.max(foot * 1.25, swing * 0.9);
   base.box(MAT.casting, [bed0, -wide, floor - R * 0.28], [bed1, wide, floor]);
   for (const y of [-0.66, 0, 0.66]) base.box(MAT.dark, [bed0 - R * 0.002, y * wide - R * 0.05, floor - R * 0.09], [bed1 + R * 0.002, y * wide + R * 0.05, floor + R * 0.006]);
@@ -403,16 +449,16 @@ function fourthAxis(machine, frame, m, bar) {
       ];
       for (const g of jaw) turning.add(k ? MAT.steel : MAT.mark, g.rotateX((k * 2 * Math.PI) / 3));
     }
-    turning.rod(MAT.bar, 'x', R, face, x1);
-    turning.box(MAT.mark, [face + R * 0.4, -R * 0.02, R * 0.99], [x1, R * 0.02, R * 1.015]);
+    // The end of the bar in the jaws; the rest is the stock.
+    const held = Math.min(x1, ...boxes.map((b) => b.min.x));
+    const r = Math.min(R, ...boxes.map((b) => Math.min(b.max.y, b.max.z)));
+    if (held > face && r > 0) turning.rod(MAT.steel, 'x', r, face, held);
   } else {
-    // A plate between two discs, the part on it.
+    // A plate on a disc, the part on it.
     const w = Math.max(-m.min[1], m.max[1], R * 0.5) * 1.05;
     const disc = Math.max(R * 0.6, Math.min(R, Math.abs(plateTop - thick)));
     turning.box(MAT.steel, [x0 - R * 0.12, -w, plateTop - thick], [x1 + R * 0.02, w, plateTop]);
     turning.rod(MAT.moving, 'x', Math.max(disc, chuck * 0.7), face, x0 - R * 0.12, [0, 0], R * 0.03);
-    turning.rod(MAT.moving, 'x', disc, x1 + R * 0.02, x1 + R * 0.2, [0, 0], R * 0.03);
-    stockOn(turning, MAT.stock, m, plateTop);
   }
   turning.into(model.tilt, frame.matrix);
   return model;

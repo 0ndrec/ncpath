@@ -258,6 +258,15 @@ dd { margin: 0; font-variant-numeric: tabular-nums; }
 .note { margin-top: 6px; margin-bottom: 8px; color: var(--dim); white-space: pre-wrap; }
 .note:empty { display: none; }
 #tools { margin-bottom: 8px; }
+.note.error { color: var(--bad); }
+#stock fieldset { margin: 6px 0 0; padding: 0 0 6px; border: 0; border-bottom: 1px solid var(--line); min-width: 0; }
+#stock .bar { margin-top: 0; }
+#stock select { flex: 1; min-width: 0; }
+#stock .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; margin-top: 6px; }
+#stock label { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+#stock label.all { grid-column: 1 / -1; }
+#stock input { min-width: 0; width: 84px; }
+#stock label.all input { flex: 1; }
 details > button { margin-right: 0; margin-bottom: 8px; }
 .list .block { color: var(--dim); display: block; font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
 
@@ -282,6 +291,9 @@ footer { margin-top: 16px; color: var(--dim); font-size: 12px; }
 }
 #hud-line { font-size: 14px; font-weight: 600; }
 #hud-state { color: #262c33; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+#hud-material { margin-top: 2px; color: #262c33; }
+#hud-material:empty { display: none; }
 
 #legend {
   display: flex;
@@ -360,7 +372,7 @@ body.dragging #view::after {
     box-shadow: none;
   }
   #controls .wide { display: none; }
-  /* Two rows: play, position and speed; then the choices. */
+  /* Rows: play, position and speed; then the choices. */
   #scrub { min-width: 0; flex: 1 1 80px; }
   #speed { width: 64px; }
   #controls select { flex: 1 1 25%; min-width: 0; padding: 4px 6px; }

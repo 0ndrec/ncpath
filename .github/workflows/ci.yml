@@ -48,8 +48,8 @@ jobs:
           cmp native.json wasi.json
           ~/.wasmtime/bin/wasmtime run target/wasm32-wasip1/release/ncpath.wasm - \
             < tests/data/sample.nc | cmp - native.json
-      - name: The demo reads tool lists and works on programs (demo/tools.js, demo/gcode.js)
-        run: node --test demo/test-tools.mjs demo/test-gcode.mjs
+      - name: The demo reads tool lists, works on programs and cuts stock (demo/tools.js, demo/gcode.js, demo/carve.js)
+        run: node --test demo/test-tools.mjs demo/test-gcode.mjs demo/test-carve.mjs
       - name: The demo's worker gives the native output, whole (demo/job.js)
         run: NCPATH_WASM=target/wasm32-wasip1/release/ncpath.wasm node --test demo/test-job.mjs
       - name: Browser WASI host (demo/wasi.js) gives the native output

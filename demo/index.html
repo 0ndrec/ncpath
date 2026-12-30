@@ -24,12 +24,12 @@
     <section>
       <div class="row">
         <select id="program" title="Example program">
-          <option value="impeller" data-view="table">Impeller: 5 axes together, G43.4 TCP</option>
-          <option value="manifold" data-view="table">Hydraulic block: 3+2, G68.2 planes</option>
-          <option value="housing" data-view="tip">Bearing housing: 3 axes, drilling cycles</option>
-          <option value="fixture" data-view="tip" data-color="call">Link plates: 4 vises, G54-G57, M98, G52, macros</option>
-          <option value="camshaft" data-settings data-view="table">Camshaft: 4 axes, A indexed and turning</option>
-          <option value="shaft" data-settings data-view="table">Spindle: two-axis lathe, thread, parting off</option>
+          <option value="impeller" data-stock='[{"type":"turned","axis":2,"centre":[0,0],"profile":[[0,-36],[44,-36],[44,-17.6],[40.6,-16.9],[36,-15],[32,-12.1],[28.8,-8.3],[26.6,-3.9],[25.5,0],[0,0]]}]'>Impeller: 5 axes together, G43.4 TCP</option>
+          <option value="manifold" data-stock='[{"type":"box","min":[-40,-40,-60],"max":[40,40,1]}]'>Hydraulic block: 3+2, G68.2 planes</option>
+          <option value="housing" data-wear data-stock='[{"type":"box","min":[-63,-43,-25.5],"max":[63,43,1.5]}]'>Bearing housing: 3 axes, drilling cycles</option>
+          <option value="fixture" data-color="call" data-stock='[{"type":"box","min":[-53,-28,-12],"max":[53,28,0]},{"type":"box","min":[97,-28,-12],"max":[203,28,0]},{"type":"box","min":[-53,92,-12],"max":[53,148,0]},{"type":"box","min":[97,92,-12],"max":[203,148,0]}]'>Link plates: 4 vises, G54-G57, M98, G52, macros</option>
+          <option value="camshaft" data-settings data-stock='[{"type":"round","axis":0,"centre":[0,0],"diameter":50,"from":0,"to":155}]'>Camshaft: 4 axes, A indexed and turning</option>
+          <option value="shaft" data-settings>Spindle: two-axis lathe, thread, parting off</option>
         </select>
         <button id="open" title="Open a program, settings, a tool list (CSV) or ncpath output (Ctrl+O)">Open</button>
         <button id="run" title="Run ncpath (Ctrl+Enter)">Run</button>
@@ -109,6 +109,15 @@
       <input id="tools-file" type="file" accept=".csv,text/csv" hidden>
     </details>
 
+    <details>
+      <summary>Stock <span id="stock-name" class="count"></span></summary>
+      <div id="stock"></div>
+      <label title="The path is the tool's centre already, the offset only what the cutter has worn" hidden><input id="wear" type="checkbox"> G41, G42 for wear only</label>
+      <div id="stock-note" class="note"></div>
+      <button id="stock-add" title="Another body, for a second part in one program">Add a body</button>
+      <button id="stock-guess" title="Guess the stock from the feed moves">Guess</button>
+    </details>
+
     <details open>
       <summary>Operations <span id="operations-count" class="count"></span></summary>
       <ul id="operations" class="list"></ul>
@@ -147,6 +156,7 @@
     <div id="hud">
       <div id="hud-line" class="mono"></div>
       <div id="hud-state"></div>
+      <div id="hud-material" role="status"></div>
       <div id="legend"></div>
     </div>
     <div id="controls">
@@ -163,11 +173,16 @@
         <option value="shift" data-short="by shift">colour: work shift</option>
         <option value="wcs" data-short="by work system">colour: work system</option>
       </select>
-      <select id="space" title="Coordinates">
-        <option value="tip" data-short="part">part coordinates</option>
-        <option value="machine" data-short="machine">machine coordinates</option>
-        <option value="table" data-short="motion">machine in motion</option>
+      <select id="trace" title="Which part of the path is drawn">
+        <option value="all" data-short="all path">path: all</option>
+        <option value="behind" data-short="behind">path: behind the tool</option>
+        <option value="trail" data-short="trail">path: short trail</option>
+        <option value="ahead" data-short="ahead">path: ahead of the tool</option>
+        <option value="operation" data-short="operation">path: this operation</option>
+        <option value="none" data-short="no path">path: none</option>
       </select>
+      <label title="Draw the rapid moves"><input id="rapids" type="checkbox" checked> rapids</label>
+      <label title="Take away the material each tool cuts from the stock"><input id="material" type="checkbox" checked> material</label>
       <label title="Tool axis"><input id="axes" type="checkbox" checked> <span class="wide">tool </span>axis</label>
       <label><input id="frames" type="checkbox" checked> planes</label>
     </div>

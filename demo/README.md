@@ -76,18 +76,38 @@ access the first time.
 - Colour by motion kind, by mode (Plain, Tilted, Tcp), by **subprogram call**
   (the blocks of one called body share a colour, the main program is grey) or
   by **work shift** or **work system** (with its offset, which a program may
-  change); switch between part coordinates, machine coordinates and
-  **machine in motion**.
-- **Machine in motion** draws the machine of the settings around the path
-  (`models.js`). The shapes are illustrative and sized to the program, not
+  change).
+- Choose which part of the **path** is drawn (`trace.js`): all of it, faint
+  where the tool has not been; only behind the tool; a short trail (half the
+  size of the path long); only ahead of the tool; the operation the tool is in;
+  or none. **rapids**, **tool axis** and **planes** show or hide those.
+- **material** takes away what each tool cuts from the stock, at any tilt, as
+  the program plays, steps or jumps, back too (`carve.js`, in a worker of its
+  own); the surface cut is lighter than the stock's own. It is a picture, not a
+  check:
+  - The cutter is the one of the tool list, as long as its cutting length. A
+    tool whose size is not known cuts nothing, and the page names it. Shank,
+    holder and rapids cut nothing either, and nothing warns when one of them
+    goes through the material.
+  - The surface is as fine as its grid (about 2.5 million points, a part of
+    130 x 90 x 27 mm in cells of 0.5 mm); the *Stock* panel says how fine.
+  - ncpath does not apply `G41`/`G42`. Those blocks cut nothing unless **G41,
+    G42 for wear only** is ticked: then the path is the tool's centre already.
+  - Not on a lathe: `machine.tools` does not say how wide an insert is.
+- **Stock** is what the part is cut from: boxes, round bars and turned
+  profiles, in the part's coordinates. The examples bring theirs
+  (`data-stock` in `index.html`). For another program it is guessed from the
+  feed moves, and the page says so; set the real one here. It changes only the
+  drawing: ncpath is not given it.
+- The picture is the **machine in motion**: the machine of the settings is
+  drawn around the path (`models.js`). The shapes are illustrative and sized to the program, not
   the real machine; where the axes lie and how they turn are the settings'.
   - *Trunnion*: two towers with the bearings, the cradle on the tilt axis and
     the round table on it, with a fixture, the stock and the path. The towers
     are as high as the cradle needs to swing through `tilt_range`.
-  - *Fourth axis*: a headstock and a tailstock on a machine table. A part cut
-    all around the tilt axis (no half-plane through the axis holds the feed
-    moves) is a bar in a three-jaw chuck; another is on a plate between two
-    discs. Drawn when the program never turns the rotary axis and either the
+  - *Fourth axis*: a headstock on a machine table. A part cut all around the
+    tilt axis (no half-plane through the axis holds the feed moves) is a bar in
+    a three-jaw chuck; another is on a plate. Drawn when the program never turns the rotary axis and either the
     part is cut all around or `tilt_range` is a full turn.
   - *Lathe*: headstock, chuck with the bar, bed, and a turret that carries
     the tool in X and Z, with the station of the tool number in use. The
@@ -100,16 +120,14 @@ access the first time.
   the page checks every pose against ncpath's `machine` coordinates and shows
   the largest gap in the status line, with a warning if it is larger than
   rounding.
-- In the other views a **lathe** is shown from the front, Z to the right and
-  X up. In all of them it has the spindle centreline, the profile mirrored
+- A **lathe** is shown from the front, Z to the right and X up. It has the spindle centreline, the profile mirrored
   across it and the stock; the HUD gives X as a diameter. The insert of each
   tool is drawn from `machine.tools`: its corner points the way the tip
   number says, with the nose radius at the programmed point; an offset the
   table lacks is drawn as a plain amber corner.
 - A program that turns A on a machine without it (the default settings are
   a B/C table) has those blocks skipped as `ForeignAxis`; the page then
-  offers **Use an A table**, which picks the A table machine and runs again
-  with the machine in motion. If the program names A or C but the table never turns,
+  offers **Use an A table**, which picks the A table machine and runs again. If the program names A or C but the table never turns,
   the status line says so: an angle set in a work offset is applied only
   where ncpath knows its value (from `initial.work_offsets`, `G10`, or `#`
   variables it can work out).
@@ -191,6 +209,9 @@ its change. Your own programs opened on the page run with the same settings.
 | `wasi.js` | WASI preview1 host: arguments, stdin, stdout/stderr, read-only `/w` directory |
 | `test-wasi.mjs` | runs `wasi.js` in Node and checks its output equals the native binary's |
 | `tools.js` | reads tool lists (CSV) and works out a tool's outline |
+| `trace.js` | which part of the path is drawn |
+| `carve.js`, `carve-worker.js` | the stock and the material each tool takes from it, and the worker it runs in |
+| `test-carve.mjs` | checks `carve.js` and `trace.js` in Node: `node --test demo/test-carve.mjs` |
 | `test-gcode.mjs` | checks `gcode.js` in Node: `node --test demo/test-gcode.mjs` |
 | `test-tools.mjs` | checks `tools.js` in Node: `node --test demo/test-tools.mjs` |
 | `test-job.mjs` | checks `job.js` and `excerpt.js` in Node: `node --test demo/test-job.mjs`; with `NCPATH_WASM=<ncpath.wasm>` also every example against `data/` |
