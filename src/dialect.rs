@@ -63,7 +63,7 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
         for code in codes.filter(|c| !five_axis.iter().any(|f| f.same(*c))) {
             d = register(d, code)?;
         }
-        return Ok(d);
+        return settle_axis_words(d, g, true);
     }
     let turning: Vec<char> = settings
         .gcode
@@ -119,6 +119,50 @@ pub fn dialect(settings: &Settings) -> Result<Dialect, crate::Error> {
     }
     for code in settings.gcode.all_codes() {
         d = register(d, code)?;
+    }
+    settle_axis_words(d, &settings.gcode, false)
+}
+
+/// Tells the dialect what the settings say of the axis words of a `G` code
+/// that it knows without an effect: that they are no move. Otherwise nclex
+/// takes them as one, and its lint measures the arcs after them from there.
+fn settle_axis_words(mut d: Dialect, g: &GCode, lathe: bool) -> Result<Dialect, crate::Error> {
+    let mut lists: Vec<(Effect, &[gcode::Code])> = vec![
+        (Effect::Call, &g.subprogram_call),
+        (Effect::NoMove, &g.dwell),
+        (Effect::NoMove, &g.data_setting),
+        (Effect::ReferenceReturn, &g.machine_coordinates),
+        (Effect::ReferenceReturn, &g.probe),
+    ];
+    if !lathe {
+        // A lathe has presets of its own (`gcode.turning`) and no tilted plane.
+        lists.extend([
+            (Effect::NoMove, &g.shifts.local[..]),
+            (Effect::NoMove, &g.shifts.preset_cancel),
+            (Effect::SetPosition, &g.shifts.preset),
+            (Effect::NoMove, &g.tilted_plane.set),
+            (Effect::NoMove, &g.tilted_plane.incremental),
+        ]);
+    }
+    for rule in &g.transforms {
+        let set = match rule.report_as {
+            gcode::ReportAs::Transform => Effect::NoMove,
+            gcode::ReportAs::Subprogram => Effect::Call,
+        };
+        lists.push((set, &rule.set));
+        if rule.cancel_takes_axes {
+            lists.push((Effect::NoMove, &rule.cancel));
+        }
+    }
+    for (effect, codes) in lists {
+        for code in codes.iter().filter(|c| c.letter == 'G') {
+            let number = format!("{code}")[1..].parse()?;
+            let Some(entry) = d.code('G', number).filter(|e| e.effects().is_empty()) else {
+                continue;
+            };
+            let entry = entry.clone().with_effect(effect)?;
+            d = d.with_code('G', number, entry)?;
+        }
     }
     Ok(d)
 }
@@ -322,7 +366,10 @@ mod tests {
         };
         let problems = unhandled_axis_word_codes(&d, &g, false);
         // A call needs no setting: it is one that cannot be expanded.
-        assert_eq!(dialect_calls(&d, &g, false), [GCode::g(65.0)]);
+        assert_eq!(
+            dialect_calls(&d, &g, false),
+            [GCode::g(65.0), GCode::g(66.0)]
+        );
         assert_eq!(dialect_calls(&d, &Settings::default().gcode, false), []);
         for (code, effect) in [("G4", "no-move"), ("G92", "set-position")] {
             let p = format!("{code} is {effect} in");
@@ -335,6 +382,54 @@ mod tests {
         s.gcode = g;
         let e = dialect(&s).unwrap_err().to_string();
         assert!(e.starts_with("dialect: G"), "{e}");
+    }
+
+    #[test]
+    fn the_dialect_learns_from_the_settings_which_axis_words_are_no_move() {
+        use nclex::program::Program;
+        // A centre, a plane, a mirror's axes and arguments: the arc after
+        // each begins at X5 Y0 all the same, and nclex must not measure it
+        // from X0 Y0.
+        let errors = |s: &Settings, line: &str| {
+            let src = format!("G21G90G17G94G54G0X5.Y0Z5.\n{line}\nG3X0Y5.I-5.J0F100\nM30\n");
+            let d = dialect(s).unwrap();
+            let program = Program::new(&src, d).unwrap();
+            crate::diagnostics::diagnostics(&program, &s.diagnostics, s.x_diameter())
+                .iter()
+                .filter(|x| x.code == "arc-radius-mismatch")
+                .count()
+        };
+        for base in ["fanuc-mill", "haas-mill"] {
+            let mut s = Settings::default();
+            s.dialect = DialectSource::Builtin(base.into());
+            for line in [
+                "G68X0Y0R0",
+                "G51X0Y0P1",
+                "G51.1X0Y0",
+                "G50.1X0Y0",
+                "G92.1X0Y0",
+                "G68.2X0Y0Z0I0J0K0",
+                "G66P9000X0Y0",
+                "G31X0Y0",
+            ] {
+                assert_eq!(errors(&s, line), 0, "{base}: {line}");
+            }
+            // These cancel, and the words beside them are a move.
+            for line in ["G69X0Y0", "G50X0Y0"] {
+                assert_eq!(errors(&s, line), 1, "{base}: {line}");
+            }
+        }
+        // Another control's code, only by the settings.
+        let mut s = Settings::default();
+        assert_eq!(
+            errors(&s, "G7X0Y0"),
+            0,
+            "unknown to the dialect: not a move"
+        );
+        s.gcode.data_setting.push(GCode::g(7.0));
+        assert_eq!(errors(&s, "G7X0Y0"), 0);
+        let d = dialect(&s).unwrap();
+        assert!(d.effects('G', 7).contains(Effect::NoMove));
     }
 
     #[test]

@@ -49,10 +49,10 @@ Built-in dialects: `fanuc-mill`, `fanuc-turn`, `haas-mill`, `siemens-iso`,
 in JSON (format 2), for example one that extends a built-in:
 
 ```json
-{ "format": 2, "name": "shop", "base": "fanuc-mill", "base_revision": 5 }
+{ "format": 2, "name": "shop", "base": "fanuc-mill", "base_revision": 6 }
 ```
 
-`base_revision` must match the nclex release ncpath is built with (5 for fanuc-mill in nclex 0.7); nclex reports
+`base_revision` must match the nclex release ncpath is built with (6 for `fanuc-mill` and `haas-mill` since nclex 0.7.4); nclex reports
 the expected value if it does not. A relative path is resolved against the
 directory of the settings file. Codes named in `gcode` that the dialect does not
 know are added to it.

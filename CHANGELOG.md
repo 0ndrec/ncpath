@@ -68,6 +68,12 @@ Output format version 5: consumers that match exhaustively must be updated.
 
 ### Changed
 
+- nclex 0.7.4. **`fanuc-mill` and `haas-mill` are revision 6: a dialect file
+  based on either is refused until its `base_revision` is 6.** `G54.1` and the
+  Haas offsets `G110`-`G129` are no longer `unknown-code`, and Haas's `G47`,
+  which engraves a text, is a call, no longer drawn as a move. Settings that
+  replace `gcode.transforms` must keep a rule for `G68` and `G51`: both
+  dialects say now that their axis words are not a move.
 - Demo: one view, the machine in motion; the views in part and in machine
   coordinates are gone. The fourth axis is drawn without a tailstock.
 - Demo: ncpath output is opened by itself, not together with a program,
@@ -100,6 +106,8 @@ Output format version 5: consumers that match exhaustively must be updated.
 - Axis words beside a `G` code the dialect does not know were drawn as a move
   of the modal motion (`G1`, then `G100 X0 Y0`), though they may be a centre
   or arguments. They are `AxisWordsUnclear` now, and the axes unknown after it.
+- `arc-radius-mismatch` was reported for a right arc after a block whose axis
+  words are not a move (`G68`, `G51`, `G50.1`, `G92.1`, `G68.2`, `G66`, `G31`).
 - Words after `IF [...] THEN`, `ELSE` or an assignment in the same block were
   dropped without a report, and the blocks after them were drawn as if the
   axes, modes and feed had not changed. Now what they may change is unknown,

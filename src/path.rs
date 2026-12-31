@@ -3749,7 +3749,7 @@ mod tests {
         // Another control's codes: Haas mirrors with G101 and G100.
         let src = src.replace("G50.1", "G100");
         let mut s = Settings::default();
-        s.gcode.transforms = vec![crate::gcode::TransformRule {
+        s.gcode.transforms.push(crate::gcode::TransformRule {
             set: vec![Code::g(101.0)],
             cancel: vec![Code::g(100.0)],
             cancel_takes_axes: true,
@@ -3757,7 +3757,7 @@ mod tests {
             needs_axes: false,
             zero_cancels: false,
             report_as: ReportAs::Transform,
-        }];
+        });
         let tp = run_with(&src, &s);
         assert_eq!(lines(&tp.segments), [1, 3, 7]);
         assert_eq!(tp.skipped[1].reason, unclear("G100"));
@@ -3801,7 +3801,7 @@ mod tests {
         assert_eq!(r("G50.1"), Some((10, unknown("XYZBC"))));
         // By the settings' codes: Haas mirrors with G101 and G100.
         let mut s = Settings::default();
-        s.gcode.transforms = vec![crate::gcode::TransformRule {
+        s.gcode.transforms.push(crate::gcode::TransformRule {
             set: vec![Code::g(101.0)],
             cancel: vec![Code::g(100.0)],
             cancel_takes_axes: true,
@@ -3809,7 +3809,7 @@ mod tests {
             needs_axes: false,
             zero_cancels: false,
             report_as: ReportAs::Transform,
-        }];
+        });
         let tp = run_with(&src.replace("G51.1", "G101").replace("G50.1", "G100"), &s);
         assert_eq!(tp.skipped[1].reason, mirror("G101"));
         assert_eq!(lines(&tp.segments), [1, 7]);
