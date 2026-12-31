@@ -31,6 +31,14 @@ Output format version 5: consumers that match exhaustively must be updated.
 - `summary.untimed`: how many cutting blocks `cutting_time` leaves out because
   their feed is unknown.
 - `gcode.turning.surface_speed`: the units of `S` and the axis word of `G96`.
+- `AxisWordsUnclear`, a new reason in `skipped`: axis words that may not be a
+  move, beside a `G` code the dialect does not know (`G100 X0 Y0`), or with a
+  motion code beside a code that takes axis words of its own (`G50.1 G0 X0`).
+- `cancel_takes_axes` in a rule of `gcode.transforms`: whether the axis words
+  beside its cancelling code belong to it; on by default for `G50.1` only.
+- A code that the dialect says is a `call` is one that cannot be expanded,
+  without a setting: a dialect file with such a code was refused until it was
+  in `gcode.subprogram_call`.
 - Demo: *Summary* says from which line on the order of the lines is not
   followed, and how many blocks the cutting time leaves out; the state line
   shows the revolutions of a lathe.
@@ -64,6 +72,13 @@ Output format version 5: consumers that match exhaustively must be updated.
 
 ### Fixed
 
+- **A move in one block with a code that cancels a transform was lost without a
+  report** (`G69 G0 Z50.`, `G50 G1 X0`, `G67`), and the next move was drawn
+  from the old position; a `G28` or a call in such a block was lost too. The
+  move is built now, or reported as `Transform` where the transform was active.
+- Axis words beside a `G` code the dialect does not know were drawn as a move
+  of the modal motion (`G1`, then `G100 X0 Y0`), though they may be a centre
+  or arguments. They are `AxisWordsUnclear` now, and the axes unknown after it.
 - Words after `IF [...] THEN`, `ELSE` or an assignment in the same block were
   dropped without a report, and the blocks after them were drawn as if the
   axes, modes and feed had not changed. Now what they may change is unknown,

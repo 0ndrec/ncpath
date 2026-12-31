@@ -133,6 +133,11 @@ impl Words {
         self.unread.contains(&address) || self.text_letters.contains(&address)
     }
 
+    /// The numbers of the line's G codes.
+    pub(crate) fn g_codes(&self) -> &[f64] {
+        &self.g
+    }
+
     /// Whether the line has the code.
     pub(crate) fn has(&self, code: Code) -> bool {
         let list = if code.letter == 'M' { &self.m } else { &self.g };

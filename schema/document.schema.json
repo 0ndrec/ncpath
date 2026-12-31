@@ -1208,6 +1208,7 @@
               "cancel": [
                 "G69"
               ],
+              "cancel_takes_axes": false,
               "lost": "Linear",
               "needs_axes": false,
               "report_as": "Transform",
@@ -1220,6 +1221,7 @@
               "cancel": [
                 "G50"
               ],
+              "cancel_takes_axes": false,
               "lost": "Linear",
               "needs_axes": false,
               "report_as": "Transform",
@@ -1232,6 +1234,7 @@
               "cancel": [
                 "G50.1"
               ],
+              "cancel_takes_axes": true,
               "lost": "Linear",
               "needs_axes": false,
               "report_as": "Transform",
@@ -1244,6 +1247,7 @@
               "cancel": [
                 "G13.1"
               ],
+              "cancel_takes_axes": false,
               "lost": "Linear",
               "needs_axes": false,
               "report_as": "Transform",
@@ -1256,6 +1260,7 @@
               "cancel": [
                 "G67"
               ],
+              "cancel_takes_axes": false,
               "lost": "All",
               "needs_axes": false,
               "report_as": "Subprogram",
@@ -2645,6 +2650,7 @@
                 "cancel": [
                   "G69"
                 ],
+                "cancel_takes_axes": false,
                 "lost": "Linear",
                 "needs_axes": false,
                 "report_as": "Transform",
@@ -2657,6 +2663,7 @@
                 "cancel": [
                   "G50"
                 ],
+                "cancel_takes_axes": false,
                 "lost": "Linear",
                 "needs_axes": false,
                 "report_as": "Transform",
@@ -2669,6 +2676,7 @@
                 "cancel": [
                   "G50.1"
                 ],
+                "cancel_takes_axes": true,
                 "lost": "Linear",
                 "needs_axes": false,
                 "report_as": "Transform",
@@ -2681,6 +2689,7 @@
                 "cancel": [
                   "G13.1"
                 ],
+                "cancel_takes_axes": false,
                 "lost": "Linear",
                 "needs_axes": false,
                 "report_as": "Transform",
@@ -2693,6 +2702,7 @@
                 "cancel": [
                   "G67"
                 ],
+                "cancel_takes_axes": false,
                 "lost": "All",
                 "needs_axes": false,
                 "report_as": "Subprogram",
@@ -3270,7 +3280,7 @@
           ]
         },
         {
-          "description": "A coordinate transform the builder does not track is active\n(`G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`), or a shift (`G52`,\n`G92`) with a tilted plane or TCP.",
+          "description": "A coordinate transform the builder does not track is active\n(`G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`), or a shift (`G52`,\n`G92`) with a tilted plane or TCP. Or the block moves and also cancels\na transform or a tilted plane that is, or may be, active (`G69 G0 X0`\nafter `G68`; `code` is the cancelling one).",
           "type": "object",
           "properties": {
             "code": {
@@ -3279,6 +3289,23 @@
             "reason": {
               "type": "string",
               "const": "Transform"
+            }
+          },
+          "required": [
+            "reason",
+            "code"
+          ]
+        },
+        {
+          "description": "The block has axis words and a code that leaves unclear whether they\nare a move: a `G` code the dialect does not know, without a motion code\n(`G100 X0 Y0`), or a motion code beside one with axis words of its own\n(`G50.1 G0 X0`). The block is not built; the axes it names are unknown\nafter it.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "AxisWordsUnclear"
             }
           },
           "required": [
@@ -3937,6 +3964,11 @@
           "items": {
             "$ref": "#/$defs/Code"
           }
+        },
+        "cancel_takes_axes": {
+          "description": "The axis words beside a `cancel` code belong to it (`G50.1 X0`: the\naxes whose mirror it cancels). `false`: they are a move in the same\nblock (`G69 G0 Z50.`).",
+          "type": "boolean",
+          "default": false
         },
         "lost": {
           "$ref": "#/$defs/LostAxes"

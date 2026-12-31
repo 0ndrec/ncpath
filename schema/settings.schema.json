@@ -214,6 +214,7 @@
             "cancel": [
               "G69"
             ],
+            "cancel_takes_axes": false,
             "lost": "Linear",
             "needs_axes": false,
             "report_as": "Transform",
@@ -226,6 +227,7 @@
             "cancel": [
               "G50"
             ],
+            "cancel_takes_axes": false,
             "lost": "Linear",
             "needs_axes": false,
             "report_as": "Transform",
@@ -238,6 +240,7 @@
             "cancel": [
               "G50.1"
             ],
+            "cancel_takes_axes": true,
             "lost": "Linear",
             "needs_axes": false,
             "report_as": "Transform",
@@ -250,6 +253,7 @@
             "cancel": [
               "G13.1"
             ],
+            "cancel_takes_axes": false,
             "lost": "Linear",
             "needs_axes": false,
             "report_as": "Transform",
@@ -262,6 +266,7 @@
             "cancel": [
               "G67"
             ],
+            "cancel_takes_axes": false,
             "lost": "All",
             "needs_axes": false,
             "report_as": "Subprogram",
@@ -1068,6 +1073,7 @@
               "cancel": [
                 "G69"
               ],
+              "cancel_takes_axes": false,
               "lost": "Linear",
               "needs_axes": false,
               "report_as": "Transform",
@@ -1080,6 +1086,7 @@
               "cancel": [
                 "G50"
               ],
+              "cancel_takes_axes": false,
               "lost": "Linear",
               "needs_axes": false,
               "report_as": "Transform",
@@ -1092,6 +1099,7 @@
               "cancel": [
                 "G50.1"
               ],
+              "cancel_takes_axes": true,
               "lost": "Linear",
               "needs_axes": false,
               "report_as": "Transform",
@@ -1104,6 +1112,7 @@
               "cancel": [
                 "G13.1"
               ],
+              "cancel_takes_axes": false,
               "lost": "Linear",
               "needs_axes": false,
               "report_as": "Transform",
@@ -1116,6 +1125,7 @@
               "cancel": [
                 "G67"
               ],
+              "cancel_takes_axes": false,
               "lost": "All",
               "needs_axes": false,
               "report_as": "Subprogram",
@@ -2189,6 +2199,11 @@
           "items": {
             "$ref": "#/$defs/Code"
           }
+        },
+        "cancel_takes_axes": {
+          "description": "The axis words beside a `cancel` code belong to it (`G50.1 X0`: the\naxes whose mirror it cancels). `false`: they are a move in the same\nblock (`G69 G0 Z50.`).",
+          "type": "boolean",
+          "default": false
         },
         "lost": {
           "$ref": "#/$defs/LostAxes"

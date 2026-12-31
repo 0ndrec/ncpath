@@ -27,9 +27,10 @@ move is skipped: the one that brings the axis back to a known place.
 | tilted plane set or cancelled (`G68.2`, `G68.4`, `G69`) | X Y Z |
 | machine coordinate move (`G28`, `G53`, ...) | the axes it mentions, all if none |
 | probing (`G31`) | the axes it mentions |
-| subprogram or macro call that is not expanded (`G65`, an `M98` that cannot be followed) | all |
+| subprogram or macro call that is not expanded (`G65`, an `M98` that cannot be followed, a code that the dialect says is a `call`) | all |
 | canned cycle | Z, and X Y when given incrementally |
-| transform set or cancelled | per rule: X Y Z or all |
+| transform set or cancelled | per rule: X Y Z or all; and the axes of a move in the block that cancels it |
+| axis words that may not be a move (`AxisWordsUnclear`) | the axes the block names, X Y Z in a cycle |
 | tool axis control (`G53.1`) | none: the angles come from inverse kinematics; lost only if there is no solution |
 | a move in other units than the path's (`UnitsChanged`) | the axes it moves |
 | a word whose value is not known, a macro variable or an expression (`ValueNotRead`), text that is no word (`TextNotRead`), or a part of a macro statement (`StatementNotRead`) | the axes it names or may name, X Y Z in a cycle, all for a `G` or `M` code |
@@ -55,7 +56,8 @@ move is skipped: the one that brings the axis back to a known place.
 | `StatementNotRead` | `text` | the block has a macro statement with a part ncpath does not read and the control may run: words after `IF [...] THEN`, `ELSE` or an assignment (`IF [#1 EQ 1] THEN G0 X5.`, `#1=5 G0 X5.`), or a syntax it does not know. `text` are those parts as written. Not reported where the condition is known to be false: nothing is run | put the words in a block of their own. As for `ValueNotRead`, for every letter in `text`; every macro variable is unknown after it |
 | `ControlFlow` | `statement`, `condition` | the control may not go on to the next line here: a jump (`Goto`), the start or end of a loop (`Loop`) or of lines under a condition (`Branch`). The block is drawn if it also moves. See [below](#jumps-and-loops) | check the lines after it by hand, or write the program out without the jump |
 | `ModeNotKnown` | `modes` | the block moves, and `modes` it needs are not known: a `G` word before it was not read and may have changed them, or the program gave none (axis words before the first `G0` or `G1`, or after `G80`). See [below](#modes-after-a-g-code-that-is-not-read) | give the modes in the program (`G90 G21 G17 G0` ...) after such a word, or narrow `gcode.unread_g_code` |
-| `Transform` | `code` | motion while a transform ncpath does not model is active (`G68`, `G51`, `G51.1`, `G12.1`, or a tilted plane given other than by Euler angles), or under a shift (`G52`, `G92`) with a tilted plane or TCP | the path under it is not drawn |
+| `Transform` | `code` | motion while a transform ncpath does not model is active (`G68`, `G51`, `G51.1`, `G12.1`, or a tilted plane given other than by Euler angles), or under a shift (`G52`, `G92`) with a tilted plane or TCP. Also a move in the block that cancels a transform or a tilted plane that is active (`G69 G0 X0` after `G68`; `code` is `G69`): whether the control moves before or after it cancels is not known | the path under it is not drawn; put the cancelling code in a block of its own |
+| `AxisWordsUnclear` | `code` | axis words that may not be a move: beside a `G` code the dialect does not know, with no motion code in the block (`G100 X0 Y0`: a centre, a setting or arguments?), or a motion code beside a code with axis words of its own (`G50.1 G0 X0`) | say what the code does in the [dialect file](settings.md#dialect) or in `gcode`, or put the move in a block of its own. A code that is unknown and has no axis words, or a motion code beside it (`G0 G187 X5.`), changes nothing here |
 | `UnknownShift` | `code`, `axes` | an absolute move along axes whose work coordinate shift is unknown: `code` set it by an incremental address (`G50 U10.`), which controls read differently (see `gcode.shifts` in [Settings](settings.md#gcodeshifts)) | set the shift with an absolute value |
 | `ToolAxisControl` | `angles` | `G53.1` turns the rotary axes to the plane; the turn itself is not drawn | informational: `angles` are the resulting `[tilt, rotary]`, or `null` if unreachable |
 | `OffsetData` | `code` | `G10` / `G11` data setting other than a work offset ncpath follows (`gcode.work_offsets.data`) | tool offsets and parameters written by the program are not applied |
@@ -129,7 +131,7 @@ skipped as `Subprogram` and `why` says what stopped it:
 
 | `why` | the call | what to do |
 |---|---|---|
-| `NotExpandable` | is a macro call (`G65`, whose words are arguments), a call of a program outside the file (`M198`), or motion under a modal macro (`G66`) | ncpath does not run macros |
+| `NotExpandable` | is a macro call (`G65`, whose words are arguments), a code that the dialect says is a `call`, a call of a program outside the file (`M198`), or motion under a modal macro (`G66`) | ncpath does not run macros |
 | `Arguments` | has no number word, a number or repeat count that is not a whole number (or a count below 1), or one given by a macro variable; or the block has text that is no word (`M98 P2?`), or words in a macro statement (`M98 P2 #1=5 X5.`) | |
 | `AxisWords` | has axis words too | |
 | `BlockSkip` | or the return of the body has a block-skip mark (`/`): the operator's switch decides | |

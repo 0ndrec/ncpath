@@ -64,10 +64,13 @@ dialect file only with `gcode.macros` at `true`.
 
 A dialect is refused when ncpath could not follow it: it has incremental
 addresses (`U` moving `X`), or a code whose axis words it says are not a move
-(`call`, `no-move`, `set-position`) is missing from the `gcode` setting that
-handles it: `subprogram_call` for a call; `dwell`, `data_setting` or
-`transforms` for no move; `transforms` for setting the position. The message
-names the code and the setting.
+(`no-move`, `set-position`) is missing from the `gcode` setting that handles
+it: `dwell`, `data_setting`, `shifts` or `transforms`. The message names the
+code and the setting.
+
+A code that the dialect says is a `call`, such as a cycle of the machine's own,
+needs no setting: it is a call that cannot be expanded, reported as
+`Subprogram`, and every position is lost after it.
 
 ## `gcode`
 
@@ -318,13 +321,14 @@ While a transform is active, motion blocks are skipped (reason `Transform` or
 | field | meaning |
 |---|---|
 | `set`, `cancel` | codes that activate and cancel it |
+| `cancel_takes_axes` | the axis words beside a `cancel` code belong to it (`G50.1 X0`: the axis whose mirror it cancels). `false`, the default: they are a move in the same block (`G69 G0 Z50.`), built if the transform is not active and otherwise skipped as `Transform` |
 | `lost` | `Linear` or `All`: which positions are lost when it changes |
 | `needs_axes` | only a block with axis words activates it |
 | `zero_cancels` | a block whose linear axis words are all zero cancels it |
 | `report_as` | `Transform` or `Subprogram` |
 
-Defaults: `G68`/`G69`, `G51`/`G50`, `G51.1`/`G50.1`, `G12.1`/`G13.1`, and
-modal macros `G66`/`G66.1`/`G67`. A code may not be both a shift and a
+Defaults: `G68`/`G69`, `G51`/`G50`, `G51.1`/`G50.1` (with
+`cancel_takes_axes`), `G12.1`/`G13.1`, and modal macros `G66`/`G66.1`/`G67`. A code may not be both a shift and a
 transform.
 
 Validation rejects letters used twice (an axis letter as an arc word, a rotary

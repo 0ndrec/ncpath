@@ -814,6 +814,11 @@ pub struct TransformRule {
     pub set: Vec<Code>,
     #[serde(default)]
     pub cancel: Vec<Code>,
+    /// The axis words beside a `cancel` code belong to it (`G50.1 X0`: the
+    /// axes whose mirror it cancels). `false`: they are a move in the same
+    /// block (`G69 G0 Z50.`).
+    #[serde(default)]
+    pub cancel_takes_axes: bool,
     pub lost: LostAxes,
     /// Only a block with axis words sets it.
     #[serde(default)]
@@ -833,6 +838,7 @@ impl Default for GCode {
             set: codes(set),
             cancel: codes(cancel),
             lost,
+            cancel_takes_axes: false,
             needs_axes: false,
             zero_cancels: false,
             report_as: ReportAs::Transform,
@@ -859,7 +865,10 @@ impl Default for GCode {
             transforms: vec![
                 rule(&[g(68.0)], &[g(69.0)], LostAxes::Linear),
                 rule(&[g(51.0)], &[g(50.0)], LostAxes::Linear),
-                rule(&[g(51.1)], &[g(50.1)], LostAxes::Linear),
+                TransformRule {
+                    cancel_takes_axes: true,
+                    ..rule(&[g(51.1)], &[g(50.1)], LostAxes::Linear)
+                },
                 rule(&[g(12.1)], &[g(13.1)], LostAxes::Linear),
                 TransformRule {
                     report_as: ReportAs::Subprogram,

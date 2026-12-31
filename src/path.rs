@@ -7,6 +7,7 @@
 //! as motion.
 
 use crate::arc::{ArcError, ArcMove, ArcRules};
+use crate::dialect::dialect_calls;
 use crate::gcode::{Code, DrillKind, GCode, LostAxes, ModeGroup, ReportAs, ReturnLevel};
 use crate::geom::{Frame, V3, Z, dist, dot, lerp3, normalize, slerp};
 use crate::kinematics::Kinematics;
@@ -18,6 +19,7 @@ use crate::states::ModalStates;
 use crate::subprogram::{NotExpanded, Role, expand};
 use crate::surface::SurfaceLaw;
 use crate::words::Words;
+use nclex::dialect::Dialect;
 use nclex::lex::TokenKind;
 use nclex::modal::{self, Distance, FeedMode, Motion, Plane, SpeedMode};
 use nclex::program::{Line, Program};
@@ -342,8 +344,16 @@ pub enum SkipReason {
     UnknownShift { code: String, axes: Vec<char> },
     /// A coordinate transform the builder does not track is active
     /// (`G68`, `G51`, `G51.1`, `G12.1`, `G68.2` with `P`), or a shift (`G52`,
-    /// `G92`) with a tilted plane or TCP.
+    /// `G92`) with a tilted plane or TCP. Or the block moves and also cancels
+    /// a transform or a tilted plane that is, or may be, active (`G69 G0 X0`
+    /// after `G68`; `code` is the cancelling one).
     Transform { code: String },
+    /// The block has axis words and a code that leaves unclear whether they
+    /// are a move: a `G` code the dialect does not know, without a motion code
+    /// (`G100 X0 Y0`), or a motion code beside one with axis words of its own
+    /// (`G50.1 G0 X0`). The block is not built; the axes it names are unknown
+    /// after it.
+    AxisWordsUnclear { code: String },
     /// Turning the axes to the tilted plane (`G53.1`). The turn itself is not
     /// built; `angles` are the angles after it by inverse kinematics, `null`
     /// if there are none within the axis limits or the plane is unknown.
@@ -496,12 +506,18 @@ fn rpm(state: &State) -> Option<f64> {
     }
 }
 
+/// The codes that call: those of the settings and those of the dialect.
+fn calls(d: &Dialect, g: &GCode, lathe: bool) -> Vec<Code> {
+    let mut codes = g.subprogram_call.clone();
+    codes.extend(dialect_calls(d, g, lathe));
+    codes
+}
+
 /// Whether the line's words are not axis positions: a subprogram or macro
 /// call (its words are arguments), a dwell (time) or data setting (offsets).
-fn not_axis_words(w: &Words, g: &GCode) -> bool {
-    w.any(&g.subprogram_call).is_some()
-        || w.any(&g.dwell).is_some()
-        || w.any(&g.data_setting).is_some()
+/// `calls` are the codes that call ([`calls`]).
+fn not_axis_words(w: &Words, g: &GCode, calls: &[Code]) -> bool {
+    w.any(calls).is_some() || w.any(&g.dwell).is_some() || w.any(&g.data_setting).is_some()
 }
 
 /// The first word of a lathe-only axis (`gcode.turning_axes`) in a block whose
@@ -511,6 +527,7 @@ pub fn turning_word(program: &Program, g: &GCode) -> Option<(usize, char, String
     if g.turning_axes.is_empty() {
         return None;
     }
+    let calls = calls(program.dialect(), g, false);
     program.lines().find_map(|line| {
         let letter = line.tokens().find_map(|t| match t.kind() {
             TokenKind::Word { address, .. } => {
@@ -519,7 +536,7 @@ pub fn turning_word(program: &Program, g: &GCode) -> Option<(usize, char, String
             }
             _ => None,
         })?;
-        if not_axis_words(&Words::of(&line), g) {
+        if not_axis_words(&Words::of(&line), g, &calls) {
             return None;
         }
         Some((line.index(), letter, line.content().trim().to_string()))
@@ -837,10 +854,11 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
     // arguments, dwell time or offset data; a word with a macro value counts.
     // Turning to the plane sets the angles itself, so the rotary axes count
     // as mentioned too.
+    let calls = calls(d, g, lathe.is_some());
     let mut used = [false; 5];
     for line in program.lines_in(0..walk_end) {
         let w = Words::of(&line);
-        if !not_axis_words(&w, g) {
+        if !not_axis_words(&w, g, &calls) {
             for (k, u) in used.iter_mut().enumerate() {
                 *u |= ax.mentions(&w, k) || ax.names_unread(&w, k);
             }
@@ -902,6 +920,17 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         .filter(|code| code.letter == 'G')
         .chain(turning.into_iter().flatten().copied())
         .collect();
+
+    // A table that is not complete does not tell which codes are unknown.
+    let known_codes = d.has_complete_table('G').then(|| {
+        let mut known: Vec<f64> = d
+            .codes()
+            .filter(|(letter, _, _)| letter.eq_ignore_ascii_case(&'G'))
+            .map(|(_, number, _)| number.to_f64())
+            .collect();
+        known.sort_by(f64::total_cmp);
+        known
+    });
 
     // The codes that give each mode a `G` word not read may change. A mode
     // without codes cannot change.
@@ -990,6 +1019,9 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         foreign,
         numbers,
         motion_codes,
+        calls,
+        known_codes,
+        cancelled: None,
         mode_codes,
         spindle_codes: effects(|e| matches!(e, modal::Effect::Spindle(_))),
         coolant_codes: effects(|e| matches!(e, modal::Effect::Coolant(_))),
@@ -1180,6 +1212,14 @@ struct Builder<'a> {
     numbers: Vec<Number>,
     /// G codes of a motion other than threading.
     motion_codes: Vec<Code>,
+    /// The codes that call, of the settings and of the dialect.
+    calls: Vec<Code>,
+    /// The G codes the dialect knows, in order; `None` where its table is not
+    /// complete.
+    known_codes: Option<Vec<f64>>,
+    /// The code of this block that cancels a transform or a tilted plane
+    /// that is, or may be, active.
+    cancelled: Option<Code>,
     /// The codes that give each mode a `G` word not read may change.
     mode_codes: Vec<(ModeGroup, Vec<Code>)>,
     /// The codes that start or stop the spindle, and the coolant.
@@ -1486,7 +1526,7 @@ impl Builder<'_> {
         {
             self.t.vector_lost = true;
         }
-        if self.set_up(w, units).is_some() || not_axis_words(w, g) {
+        if self.set_up(w, units).is_some() || not_axis_words(w, g, &self.calls) {
             // The words of a shift, a plane, a dwell or data setting are not
             // positions.
             return skip;
@@ -1509,9 +1549,12 @@ impl Builder<'_> {
 
     /// Reads the codes that change how the blocks after them are read: the
     /// work system, TCP, shifts, transforms and the tilted plane. `Some` when
-    /// the block is one of the last three: its axis words are not a move.
+    /// the block's words belong to one of the last three: they are not a move.
+    /// A code that only cancels one leaves them to the block, which may move
+    /// (`G69 G0 Z50.`).
     fn set_up(&mut self, w: &Words, units: Units) -> Option<Outcome> {
         let g = self.g;
+        self.cancelled = None;
         // Work coordinate system.
         if let Some(code) = w.any(&g.work_offsets.extended) {
             self.t.wcs = match w.get(g.work_offsets.number_word) {
@@ -1539,19 +1582,21 @@ impl Builder<'_> {
         }
 
         // Coordinate transforms the builder does not track.
-        let touched = self.update_transforms(w);
+        let transform = self.update_transforms(w);
 
         // Tilted plane.
         let tp = &g.tilted_plane;
-        if w.any(&tp.cancel).is_some() {
+        if let Some(code) = w.any(&tp.cancel) {
             let had = self.t.frame.is_some() || self.t.has(Active::TiltedOther);
+            if had || self.t.maybe.contains(&Active::TiltedOther) {
+                self.cancelled = Some(code);
+            }
             self.t.frame = None;
             self.t.active.retain(|(a, _)| *a != Active::TiltedOther);
             self.t.settle(Active::TiltedOther);
             if had {
                 self.t.forget_linear();
             }
-            return Some(Outcome::Nothing);
         }
         let set = w.any(&tp.set);
         let incremental = w.any(&tp.incremental);
@@ -1596,7 +1641,24 @@ impl Builder<'_> {
         if w.any(&tp.tool_axis_control).is_some() {
             return Some(self.tool_axis_control());
         }
-        touched.then_some(Outcome::Nothing)
+        transform
+    }
+
+    /// Whether the block has a motion code of its own.
+    fn own_motion(&self, w: &Words) -> bool {
+        w.any(&self.motion_codes).is_some()
+            || self.lathe && w.any(&self.g.turning.threading).is_some()
+    }
+
+    /// The first G code of the block that the dialect does not know.
+    fn unknown_code(&self, w: &Words) -> Option<Code> {
+        let known = self.known_codes.as_ref()?;
+        let is_known = |c: f64| {
+            let i = known.partition_point(|&k| k < c - 1e-6);
+            known.get(i).is_some_and(|&k| k <= c + 1e-6)
+        };
+        let code = w.g_codes().iter().copied().find(|&c| !is_known(c))?;
+        Some(Code::g(code))
     }
 
     /// Threading on a lathe, modal until another motion code.
@@ -1808,7 +1870,7 @@ impl Builder<'_> {
         // A block not read as a whole: where it goes is not known.
         // A call is left to the call rules below, which lose every position
         // when they cannot follow it.
-        if !w.is_read() && w.any(&g.subprogram_call).is_none() {
+        if !w.is_read() && w.any(&self.calls).is_none() {
             return self.not_read(state, w, units);
         }
         if let Some(outcome) = self.set_up(w, units) {
@@ -1816,7 +1878,7 @@ impl Builder<'_> {
         }
 
         // Service blocks nclex may treat as motion.
-        if let Some(code) = w.any(&g.subprogram_call) {
+        if let Some(code) = w.any(&self.calls) {
             // An expanded call goes on into its body, positions known.
             let why = match role {
                 Role::Expanded => return Outcome::Nothing,
@@ -1915,6 +1977,38 @@ impl Builder<'_> {
             self.threading(w);
         }
         if goes {
+            // Words beside an unknown code may be a move, a centre or
+            // arguments; one of a motion code of the block is its move.
+            let unclear = if self.own_motion(w) {
+                None
+            } else {
+                self.unknown_code(w)
+            };
+            if let Some(code) = unclear {
+                if matches!(state.motion(), Some(Motion::Cycle(_))) {
+                    self.t.forget_linear();
+                }
+                if self.t.tcp == Tcp::Vector
+                    && g.tcp.vector_words.iter().any(|&a| w.get(a).is_some())
+                {
+                    self.t.vector = vector_start;
+                    self.t.vector_lost = true;
+                }
+                self.t.forget(mentioned);
+                self.lose_to_transforms();
+                return Outcome::Skip(SkipReason::AxisWordsUnclear {
+                    code: code.to_string(),
+                });
+            }
+            // Whether the control moves before or after it cancels is not
+            // known.
+            if let Some(code) = self.cancelled {
+                self.t.forget(mentioned);
+                self.lose_to_transforms();
+                return Outcome::Skip(SkipReason::Transform {
+                    code: code.to_string(),
+                });
+            }
             let modes = self.modes_missing(state, self.t.threading.is_some());
             if !modes.is_empty() {
                 if !self.t.knows(ModeGroup::Motion)
@@ -2802,16 +2896,29 @@ impl Builder<'_> {
         false
     }
 
-    /// Sets and cancels the transforms from `gcode.transforms`. `true`: the
-    /// line touches them, and it is not motion.
-    fn update_transforms(&mut self, w: &Words) -> bool {
-        let mut touched = false;
+    /// Sets and cancels the transforms from `gcode.transforms`. `Some`: the
+    /// axis words of the line, if any, belong to one, and are not motion.
+    fn update_transforms(&mut self, w: &Words) -> Option<Outcome> {
+        let mut outcome = None;
         for (i, rule) in self.g.transforms.iter().enumerate() {
             let me = Active::Rule(i);
             let active = self.t.has(me);
             let cancel = |t: &mut Tracker| t.active.retain(|(a, _)| *a != me);
-            if w.any(&rule.cancel).is_some() {
-                touched = true;
+            if let Some(code) = w.any(&rule.cancel) {
+                if active || self.t.maybe.contains(&me) {
+                    self.cancelled = Some(code);
+                }
+                let named: Vec<usize> = (0..5).filter(|&k| self.ax.may_name(w, k)).collect();
+                if rule.cancel_takes_axes && !named.is_empty() {
+                    outcome = Some(if self.own_motion(w) {
+                        self.t.forget(named);
+                        Outcome::Skip(SkipReason::AxisWordsUnclear {
+                            code: code.to_string(),
+                        })
+                    } else {
+                        Outcome::Nothing
+                    });
+                }
                 self.t.settle(me);
                 if active {
                     cancel(&mut self.t);
@@ -2822,7 +2929,7 @@ impl Builder<'_> {
             let Some(code) = w.any(&rule.set) else {
                 continue;
             };
-            touched = true;
+            outcome = Some(Outcome::Nothing);
             let linear: Vec<f64> = (0..3).filter_map(|k| self.ax.words(w, k).0).collect();
             let any_axis = (0..5).any(|k| self.ax.may_name(w, k));
             if rule.zero_cancels && w.is_read() && linear.iter().all(|&v| v == 0.0) {
@@ -2839,7 +2946,7 @@ impl Builder<'_> {
                 self.lose(rule.lost);
             }
         }
-        touched
+        outcome
     }
 }
 
@@ -3467,6 +3574,139 @@ mod tests {
             ]
         );
         assert_eq!(lines(&run(src)), [1, 6, 15]);
+    }
+
+    fn unclear(code: &str) -> SkipReason {
+        SkipReason::AxisWordsUnclear { code: code.into() }
+    }
+
+    /// Where each segment ends, by line: X, Y, Z.
+    fn tips_at(segs: &[Segment]) -> Vec<(usize, V3)> {
+        let end = |s: &Segment| s.poses.last().unwrap().tip;
+        segs.iter().map(|s| (s.line, end(s))).collect()
+    }
+
+    #[test]
+    fn a_move_beside_a_code_that_cancels_nothing_is_built() {
+        // Once such a move was neither built nor reported, and the next
+        // one began at the old position.
+        for code in ["G69", "G50", "G13.1", "G67"] {
+            let src = format!("G90G0X0Y0Z0\n{code}G0Z50.\nG1X5.F100\n{code}X7.\nM30\n");
+            let tp = run(&src);
+            assert_eq!(
+                tips_at(&tp),
+                [
+                    (1, [0.0, 0.0, 50.0]),
+                    (2, [5.0, 0.0, 50.0]),
+                    (3, [7.0, 0.0, 50.0])
+                ],
+                "{code}"
+            );
+            assert_eq!(reasons(&src), [(0, unknown("XYZ"))], "{code}");
+        }
+    }
+
+    #[test]
+    fn a_move_beside_a_code_that_cancels_a_transform_is_reported() {
+        // Whether the control moves before or after it cancels is not known.
+        let transform = |code: &str| SkipReason::Transform { code: code.into() };
+        for (set, cancel) in [
+            ("G68X0Y0R45.", "G69"),
+            ("G51X0Y0P2.", "G50"),
+            ("G68.2X0Y0Z0I0J0K30.", "G69"),
+            ("G66P9000", "G67"),
+        ] {
+            let src = format!("G90G0X0Y0Z0\n{set}\n{cancel}G0X1.Y1.Z1.\nX2.Y2.Z2.\nX3.\nM30\n");
+            assert_eq!(
+                reasons(&src),
+                [
+                    (0, unknown("XYZ")),
+                    (2, transform(cancel)),
+                    (3, unknown("XYZ"))
+                ],
+                "{set}"
+            );
+            assert_eq!(lines(&run(&src)), [4], "{set}");
+        }
+    }
+
+    #[test]
+    fn a_reference_return_or_a_call_beside_a_cancelling_code_loses_positions() {
+        let src = "G90G0X0Y0Z0\nG69G28Z0\nG0X1.Z1.\nG0X2.\nG69M98P5\nG0X3.\nM30\n";
+        let r = reasons(src);
+        assert_eq!(
+            r[1],
+            (1, SkipReason::MachineCoordinates { code: "G28".into() })
+        );
+        assert_eq!(r[2], (2, unknown("Z")));
+        assert!(matches!(&r[3], (4, SkipReason::Subprogram { code, .. }) if code == "M98"));
+        assert_eq!(r[4], (5, unknown("XYZ")));
+    }
+
+    #[test]
+    fn axis_words_of_a_cancelling_code_are_not_a_move() {
+        // `G50.1 X0` names the axis whose mirror it cancels.
+        let src = "G90G0X0Y0Z0\nG1X5.F100\nG50.1X0\nG1Y1.\nG50.1\nG50.1G0X0\nG0X8.\nG0X9.\nM30\n";
+        assert_eq!(
+            reasons(src),
+            [
+                (0, unknown("XYZ")),
+                (5, unclear("G50.1")),
+                (6, unknown("X"))
+            ]
+        );
+        assert_eq!(
+            tips_at(&run(src)),
+            [
+                (1, [5.0, 0.0, 0.0]),
+                (3, [5.0, 1.0, 0.0]),
+                (7, [9.0, 1.0, 0.0])
+            ]
+        );
+        // Another control's codes: Haas mirrors with G101 and G100.
+        let src = src.replace("G50.1", "G100");
+        let mut s = Settings::default();
+        s.gcode.transforms = vec![crate::gcode::TransformRule {
+            set: vec![Code::g(101.0)],
+            cancel: vec![Code::g(100.0)],
+            cancel_takes_axes: true,
+            lost: LostAxes::Linear,
+            needs_axes: false,
+            zero_cancels: false,
+            report_as: ReportAs::Transform,
+        }];
+        let tp = run_with(&src, &s);
+        assert_eq!(lines(&tp.segments), [1, 3, 7]);
+        assert_eq!(tp.skipped[1].reason, unclear("G100"));
+    }
+
+    #[test]
+    fn axis_words_beside_an_unknown_g_code_are_not_a_move() {
+        // They may be a centre, a setting or arguments.
+        let src = "G90G0X0Y0Z0\nG1X5.F100\nG100X0Y0\nG1X6.\nG1Y1.\nG1X7.Y2.\n\
+                   G187P1\nG1X8.\nG0G187X9.\nM30\n";
+        assert_eq!(
+            reasons(src),
+            [
+                (0, unknown("XYZ")),
+                (2, unclear("G100")),
+                (3, unknown("XY")),
+                (4, unknown("Y")),
+            ]
+        );
+        // Without axis words, or beside a motion code, as before.
+        assert_eq!(lines(&run(src)), [1, 5, 7, 8]);
+    }
+
+    #[test]
+    fn an_unknown_g_code_in_a_cycle_or_an_arc_loses_what_it_may_move() {
+        let r = reasons("G90G0X0Y0Z5.\nG81X1.Y1.Z-1.R1.F100\nG100X2.\nG80G0X3.Z5.\nM30\n");
+        assert_eq!(r[2], (2, unclear("G100")));
+        assert_eq!(r[3].1, unknown("XYZ"));
+        // A full circle ends where it begins: no position is lost.
+        let src = "G90G17G0X5.Y0Z0\nG2I-5.F100\nG100I-5.\nG1X6.\nM30\n";
+        assert_eq!(reasons(src), [(0, unknown("XYZ")), (2, unclear("G100"))]);
+        assert_eq!(lines(&run(src)), [1, 3]);
     }
 
     #[test]

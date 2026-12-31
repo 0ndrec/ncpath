@@ -133,16 +133,45 @@ fn register(d: Dialect, code: gcode::Code) -> Result<Dialect, crate::Error> {
     Ok(d.with_code(code.letter, number, Code::new().with_description(text)?)?)
 }
 
+/// The codes that the dialect says are a `call` (a macro call or a cycle
+/// whose words are arguments and that may move any axis) and that no setting
+/// names. They are calls that cannot be expanded, as those of
+/// `gcode.subprogram_call`; a code there, a transform (the modal macro `G66`)
+/// and, on a lathe (`lathe`), a turning cycle are handled as such.
+pub fn dialect_calls(d: &Dialect, g: &GCode, lathe: bool) -> Vec<gcode::Code> {
+    let t = &g.turning;
+    let cycles = t.cycles.iter().chain(&t.contour_cycles);
+    let named: Vec<gcode::Code> = g
+        .subprogram_call
+        .iter()
+        .chain(
+            g.transforms
+                .iter()
+                .flat_map(|r| r.set.iter().chain(&r.cancel)),
+        )
+        .chain(cycles.filter(|_| lathe))
+        .copied()
+        .collect();
+    d.codes()
+        .filter(|(_, _, code)| code.effects().contains(Effect::Call))
+        .map(|(letter, number, _)| gcode::Code {
+            letter: letter.to_ascii_uppercase(),
+            number: number.to_f64(),
+        })
+        .filter(|c| !named.iter().any(|n| n.same(*c)))
+        .collect()
+}
+
 /// The codes whose axis words the dialect says are not a move, with the
 /// `gcode` settings that do not handle them. ncpath tracks positions from the
 /// axis words itself, so it must skip such a block as the dialect reads it:
-/// - `call` (a macro call, whose words are arguments): `subprogram_call`;
 /// - `no-move` (a dwell time, offset data, a local coordinate system):
 ///   `dwell`, `data_setting`, or a transform in `transforms`;
 /// - `set-position` (the words become the current position): a transform.
 ///
 /// On a lathe (`lathe`) the codes of `gcode.turning` handle them too: cycles
-/// a call or a no-move, presets a set-position.
+/// a no-move, presets a set-position. A `call` needs no setting, see
+/// [`dialect_calls`].
 pub fn unhandled_axis_word_codes(d: &Dialect, g: &GCode, lathe: bool) -> Vec<String> {
     let t = &g.turning;
     let cycles: Vec<gcode::Code> = if lathe {
@@ -167,13 +196,7 @@ pub fn unhandled_axis_word_codes(d: &Dialect, g: &GCode, lathe: bool) -> Vec<Str
             number: number.to_f64(),
         };
         let effects = code.effects();
-        let (effect, handled, settings) = if effects.contains(Effect::Call) {
-            (
-                "call",
-                listed(&g.subprogram_call, c) || listed(&cycles, c),
-                "gcode.subprogram_call",
-            )
-        } else if effects.contains(Effect::NoMove) {
+        let (effect, handled, settings) = if effects.contains(Effect::NoMove) {
             let ok = listed(&g.dwell, c)
                 || listed(&g.data_setting, c)
                 || listed(&transforms, c)
@@ -298,7 +321,10 @@ mod tests {
             preset_cancel: Vec::new(),
         };
         let problems = unhandled_axis_word_codes(&d, &g, false);
-        for (code, effect) in [("G65", "call"), ("G4", "no-move"), ("G92", "set-position")] {
+        // A call needs no setting: it is one that cannot be expanded.
+        assert_eq!(dialect_calls(&d, &g, false), [GCode::g(65.0)]);
+        assert_eq!(dialect_calls(&d, &Settings::default().gcode, false), []);
+        for (code, effect) in [("G4", "no-move"), ("G92", "set-position")] {
             let p = format!("{code} is {effect} in");
             assert!(
                 problems.iter().any(|e| e.starts_with(&p)),
@@ -309,6 +335,38 @@ mod tests {
         s.gcode = g;
         let e = dialect(&s).unwrap_err().to_string();
         assert!(e.starts_with("dialect: G"), "{e}");
+    }
+
+    #[test]
+    fn a_call_of_the_dialect_is_a_call_not_expanded() {
+        use crate::path::SkipReason;
+        // A machine's own cycle: its words are arguments, `U` too, and it may
+        // move any axis.
+        let dir = std::env::temp_dir().join(format!("ncpath-call-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.json");
+        let rev = Dialect::built_in_revision("fanuc-mill").unwrap();
+        let text = format!(
+            r#"{{"format":2,"name":"shop","base":"fanuc-mill","base_revision":{rev},
+               "add":{{"G":{{"801":{{"effects":["call"]}}}}}}}}"#
+        );
+        std::fs::write(&path, text).unwrap();
+        let mut s = Settings::default();
+        s.dialect = DialectSource::File(path);
+        let src = "G90G0X0Y0Z0\nG1X5.F100\nG801X0Y0U3.\nG1X6.\nG1X7.Y0Z0\nG1X8.\nM30\n";
+        let tp = crate::testutil::run_with(src, &s);
+        std::fs::remove_dir_all(dir).ok();
+        let skipped: Vec<_> = tp.skipped.iter().map(|s| (s.line, &s.reason)).collect();
+        assert!(
+            matches!(skipped[1], (2, SkipReason::Subprogram { code, .. }) if code == "G801"),
+            "{skipped:?}"
+        );
+        assert!(matches!(
+            skipped[2],
+            (3, SkipReason::UnknownPosition { axes }) if *axes == ['X', 'Y', 'Z']
+        ));
+        let lines: Vec<usize> = tp.segments.iter().map(|s| s.line).collect();
+        assert_eq!(lines, [1, 5]);
     }
 
     #[test]
