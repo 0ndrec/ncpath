@@ -33,7 +33,7 @@ equal the program X Y Z.
 {
   "format": "ncpath",
   "version": 5,
-  "generator": "ncpath 0.4.0",
+  "generator": "ncpath 0.5.0",
   "stride": { "tip": 3, "axis": 3, "machine": 3, "rotary": 2 },
   "settings": { /* the complete effective settings */ },
   "summary": { ... },

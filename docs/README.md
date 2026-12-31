@@ -1,7 +1,7 @@
 # ncpath documentation
 
 ncpath is in an **experimental stage**: the output format is versioned
-(`version: 1`) but may still change before 1.0. See the
+(`version: 5`) but may still change before 1.0. See the
 [roadmap](../ROADMAP.md).
 
 | document | read it to |

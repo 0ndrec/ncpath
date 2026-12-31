@@ -14,7 +14,7 @@ not dates. Every item in every milestone follows the same rules:
 - what it cannot build exactly stays skipped, with its reason;
 - nothing that was exact before changes its output.
 
-## Where we are: 0.4 (experimental)
+## Where we are: 0.5 (experimental)
 
 - Command-line pipeline tool for Windows, Linux and WASI; one JSON document or
   NDJSON; JSON Schemas checked by tests.
@@ -22,14 +22,15 @@ not dates. Every item in every milestone follows the same rules:
   Euler angles), 5-axis TCP (G43.4 angles, G43.5 vector).
 - Table-table kinematics with a property-test suite; dogleg rapids.
 - Two-axis lathe (FANUC G code system A): X as a diameter, `U`/`W`, feed per
-  revolution, `G50`, tool and offset from `T`, a tool table for the insert.
+  revolution, the revolutions under `G96`, `G50`, tool and offset from `T`, a
+  tool table for the insert.
 - Subprograms in the same file (`M98`, `M97`) expanded; work coordinate
   shifts (`G52`, `G92`, `G92.1`) followed exactly; nclex's lint diagnostics
   beside the path.
 - Macro variables and expressions evaluated in program order, work offsets
   from the settings, `G10 L2` and macro writes, and milling drilling cycles
   as their moves (opt-in).
-- Own position tracking with 22 explicit skip reasons; a mode that is not known
+- Own position tracking with 25 explicit skip reasons; a mode that is not known
   is reported, not assumed.
 - Every code, letter and threshold configurable; nclex dialect selectable or
   loaded from a file.
@@ -143,7 +144,7 @@ was met the next day. The corpus goes on as 0.3.x work, and a finding of
 later fuzzing is fixed in a patch release. 0.4 depends on the corpus:
 its exit criteria are measured on it.
 
-## 0.4: Fewer gaps
+## 0.4 and 0.5: Fewer gaps
 
 Goal: build what is skipped today, where it can be built exactly. A construct
 that is not yet tested against a control or a simulator stays skipped.
@@ -198,8 +199,18 @@ steps of macro variables and work offsets below (docs/macros.md,
 criteria are not met: they need programs from real controls. The rest goes on
 as 0.4.x work or, where the output format changes, a later minor version.
 Open there: `#14001` as another number of `#7001`, and Haas's `#10100` of
-`#100`. A jump, a loop and words in a macro statement are reported since then
-(output format 5); following them is not planned yet.
+`#100`.
+
+0.5.0 (2026-12-31) goes on with this milestone, with a new output format, 5:
+lathe speeds; a jump, a loop and words in a macro statement reported (following
+them is not planned yet); a mirror cancelled axis by axis; arcs that cannot be
+known reported, and the rest checked against a calculation of their own. The
+milestones after it moved by one number. Next:
+
+- **Exact arcs in the output:** centre, plane, radius and sweep of each arc
+  beside its poses, for a consumer that draws or cuts arcs as arcs.
+
+The macro variables and work offsets of 0.4.0, step by step:
 
 - **Macro variables** (FANUC Custom Macro B), evaluated by ncpath: nclex
   lexes macros and does not run them, by its goals. Steps, each with its
@@ -260,7 +271,7 @@ Exit criteria: every new construct has golden tests from real controls;
 `summary.skipped` on the corpus drops measurably; nothing previously exact
 changes output.
 
-## 0.5: More machines
+## 0.6: More machines
 
 Goal: the common five-axis layouts.
 
@@ -284,7 +295,7 @@ Goal: the common five-axis layouts.
 Exit criteria: each kinematics passes `check` and matches documentation
 numbers for at least two real machines; presets load without warnings.
 
-## 0.6: Simulation-grade output
+## 0.7: Simulation-grade output
 
 Goal: what a simulator needs beyond geometry.
 

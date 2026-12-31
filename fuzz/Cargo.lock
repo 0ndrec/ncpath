@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "ncpath"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "nclex",
  "schemars",

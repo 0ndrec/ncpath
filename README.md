@@ -16,7 +16,7 @@ everything a simulator needs. One binary for **Windows**, **Linux** and **WASI**
 - **5 axes**: TCP by angles (`G43.4`) and by vector (`G43.5`); without TCP, the
   machine's forward kinematics (table-table; Doosan DVF 5000 by default).
 - **Two-axis lathe** (FANUC G code system A): X as a diameter, `U`/`W`
-  increments, feed per revolution, `G50` presets, `T0303` as tool and
+  increments, feed per revolution, the revolutions under `G96`, `G50` presets, `T0303` as tool and
   offset, a tool table with tip number and nose radius for the simulator;
   turning cycles and threading are reported, not guessed.
 - **Macro variables** (FANUC Custom Macro B): assignments and expressions in
@@ -26,6 +26,9 @@ everything a simulator needs. One binary for **Windows**, **Linux** and **WASI**
   macro writes, drawn in `G54`'s coordinates where the difference is known.
 - **Drilling cycles** of a mill (`G81`-`G83`, `G73`, `G85`, `G86`, `G89`) as
   their moves, off by default: not yet checked against a control.
+- **Doubtful moves are reported, not drawn**: an arc whose end is off its
+  circle, a move under a mirror or a rotation. After a jump or a loop the
+  lines are built as they come, and the jump is reported.
 - **G0** as a straight line or as a dogleg along the machine axes.
 - **Analysis**: axis limits, pole passes, angle jumps, plane mismatch, dither,
   axis speeds, cutting time.

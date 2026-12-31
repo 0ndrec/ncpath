@@ -4,9 +4,17 @@ All notable changes, including every change of the output and settings
 formats. ncpath is at an experimental stage: until 1.0, minor versions may
 change the formats (see [docs/output-format.md](docs/output-format.md)).
 
-## Unreleased
+## 0.5.0 (2026-12-31)
 
 Output format version 5: consumers that match exhaustively must be updated.
+Before updating:
+
+- a dialect file based on `fanuc-mill` or `haas-mill` needs
+  `"base_revision": 6`;
+- settings that replace `gcode.transforms` need a rule for `G68` and `G51`, and
+  `"cancel_takes_axes": true` in the rule of `G50.1`;
+- some arcs that were drawn are in `skipped` now, because where the control
+  goes is not known or the program is wrong; see *Fixed*.
 
 ### Added
 
@@ -55,7 +63,6 @@ Output format version 5: consumers that match exhaustively must be updated.
   and going through the path block by block.
 - Demo: the state of the calculation under **Run**: what the page is doing, for
   how long, how much is done where that is known, and **Stop**.
-
 - Demo: the material each tool takes away from the stock, at any tilt, forwards
   and back; it can be switched off. The *Stock* panel sets what the part is cut
   from, and says when it is only guessed. Not on a lathe.
