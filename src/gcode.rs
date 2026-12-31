@@ -159,6 +159,9 @@ pub struct GCode {
     pub arc_centre: [char; 3],
     /// Arc radius letter.
     pub arc_radius: char,
+    /// Words that change an arc on some controls: the number of its turns, or
+    /// a radius that grows. An arc with one is not built.
+    pub arc_other_words: Vec<char>,
     pub tcp: TcpCodes,
     pub tilted_plane: TiltedPlaneCodes,
     pub work_offsets: WorkOffsetCodes,
@@ -847,6 +850,7 @@ impl Default for GCode {
             linear_axes: ['X', 'Y', 'Z'],
             arc_centre: ['I', 'J', 'K'],
             arc_radius: 'R',
+            arc_other_words: vec!['L', 'P', 'Q'],
             tcp: TcpCodes::default(),
             tilted_plane: TiltedPlaneCodes::default(),
             work_offsets: WorkOffsetCodes::default(),
@@ -1024,9 +1028,10 @@ impl GCode {
                 ));
             }
         }
-        let words: [(&str, &[char]); 5] = [
+        let words: [(&str, &[char]); 6] = [
             ("arc_centre", &self.arc_centre),
             ("arc_radius", std::slice::from_ref(&self.arc_radius)),
+            ("arc_other_words", &self.arc_other_words),
             ("tcp.vector_words", &self.tcp.vector_words),
             ("tilted_plane.angle_words", &self.tilted_plane.angle_words),
             (

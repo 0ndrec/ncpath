@@ -57,6 +57,11 @@
           "J",
           "K"
         ],
+        "arc_other_words": [
+          "L",
+          "P",
+          "Q"
+        ],
         "arc_radius": "R",
         "data_setting": [
           "G10",
@@ -804,6 +809,20 @@
           },
           "maxItems": 3,
           "minItems": 3
+        },
+        "arc_other_words": {
+          "description": "Words that change an arc on some controls: the number of its turns, or\na radius that grows. An arc with one is not built.",
+          "type": "array",
+          "default": [
+            "L",
+            "P",
+            "Q"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
+          }
         },
         "arc_radius": {
           "description": "Arc radius letter.",

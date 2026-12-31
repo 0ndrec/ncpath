@@ -18,7 +18,7 @@ use crate::settings::{Rapid, Settings};
 use crate::states::ModalStates;
 use crate::subprogram::{NotExpanded, Role, expand};
 use crate::surface::SurfaceLaw;
-use crate::words::Words;
+use crate::words::{Words, xyz};
 use nclex::dialect::Dialect;
 use nclex::lex::TokenKind;
 use nclex::modal::{self, Distance, FeedMode, Motion, Plane, SpeedMode};
@@ -283,8 +283,17 @@ pub enum SkipReason {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         word: Option<char>,
     },
-    /// An arc with neither a radius nor a centre in its plane.
+    /// An arc with neither a radius nor a centre in its plane, or, under a
+    /// dialect with absolute centres, only one of the centre's two words.
     ArcWithoutCentre,
+    /// The end of the arc is not on the circle through its start: the radii
+    /// there differ by more than the dialect's `radius_tolerance`. The
+    /// control would raise an alarm or cut a spiral.
+    ArcRadiusMismatch { start: f64, end: f64 },
+    /// The arc has words that change it on some controls, such as a number
+    /// of turns (`gcode.arc_other_words`: `L`, `P`, `Q`), or a centre word
+    /// across its plane that is not 0 (`K` in `G17`).
+    ArcWords { words: Vec<char> },
     /// The radius is less than half the chord by more than
     /// `arc_radius_tolerance`; the control would raise an alarm.
     ArcRadiusTooSmall,
@@ -608,6 +617,9 @@ struct Tracker {
     /// Transforms such a word may have set or cancelled; not empty while
     /// `unknown` has `Transforms`.
     maybe: Vec<Active>,
+    /// For each rule of `gcode.transforms` whose cancelling code names axes
+    /// (`cancel_takes_axes`): the axes it is, or may be, active for.
+    held: Vec<BTreeSet<char>>,
     /// The feed was last given while the units were not known.
     feed_unsure: bool,
     /// `S` was last given while what it is was not known (`G96`, `G97`).
@@ -1011,6 +1023,7 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             absolute_centres: program.dialect().absolute_arc_centres(),
             tol: settings.tol,
             radius_tolerance: settings.arc_radius_tolerance,
+            end_tolerance: 0.0, // set for the units of each arc
             min_move: settings.min_move,
             max_points: settings.max_poses_per_segment,
         },
@@ -1022,6 +1035,8 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
         calls,
         known_codes,
         cancelled: None,
+        end_tolerance: [modal::Units::Millimetre, modal::Units::Inch]
+            .map(|u| d.radius_tolerance(u).to_f64()),
         mode_codes,
         spindle_codes: effects(|e| matches!(e, modal::Effect::Spindle(_))),
         coolant_codes: effects(|e| matches!(e, modal::Effect::Coolant(_))),
@@ -1052,6 +1067,7 @@ pub fn toolpath(original: &Program, settings: &Settings) -> Result<Toolpath, Str
             cycle: None,
             unknown: BTreeSet::new(),
             maybe: Vec::new(),
+            held: vec![BTreeSet::new(); g.transforms.len()],
             feed_unsure: false,
             speed_unsure: false,
             limit: ProgramLimit::NotGiven,
@@ -1220,6 +1236,9 @@ struct Builder<'a> {
     /// The code of this block that cancels a transform or a tilted plane
     /// that is, or may be, active.
     cancelled: Option<Code>,
+    /// How much the radii at both ends of an arc may differ, in millimetres
+    /// and in inches: the dialect's.
+    end_tolerance: [f64; 2],
     /// The codes that give each mode a `G` word not read may change.
     mode_codes: Vec<(ModeGroup, Vec<Code>)>,
     /// The codes that start or stop the spindle, and the coolant.
@@ -1443,6 +1462,8 @@ impl Builder<'_> {
                 }
                 ModeGroup::Transforms => {
                     self.t.maybe = (0..self.g.transforms.len()).map(Active::Rule).collect();
+                    let all: BTreeSet<char> = self.ax.letters.iter().flatten().copied().collect();
+                    self.t.held.fill(all);
                     if !self.lathe && !self.g.tilted_plane.set.is_empty() {
                         self.t.maybe.push(Active::TiltedOther);
                     }
@@ -1849,6 +1870,7 @@ impl Builder<'_> {
     ) -> Outcome {
         let g = self.g;
         let units = Units::of(state);
+        self.arc.end_tolerance = self.end_tolerance[usize::from(units == Units::Inch)];
         self.modes(w);
         if self.feed_letter.is_some_and(|f| w.get(f).is_some()) {
             self.t.feed_units = Some(units);
@@ -2218,6 +2240,17 @@ impl Builder<'_> {
                 Err(reason) => return Outcome::Skip(reason),
             },
             Some(Motion::ArcClockwise) | Some(Motion::ArcCounterClockwise) => {
+                // An arc leaves the start along both axes of its plane, also
+                // where the block names one: `G17` on a lathe without Y.
+                let [u, v, _] = state.plane().axes().map(xyz);
+                let axes: Vec<char> = [u, v]
+                    .into_iter()
+                    .filter(|&k| self.ax.letters[k].is_none())
+                    .map(|k| g.linear_axes[k])
+                    .collect();
+                if !axes.is_empty() {
+                    return Outcome::Skip(SkipReason::ForeignAxis { axes });
+                }
                 // Centre words given absolutely are shifted like the ends.
                 let centre_shift = match [shift[0], shift[1], shift[2]] {
                     [Some(x), Some(y), Some(z)] => [x, y, z],
@@ -2240,9 +2273,27 @@ impl Builder<'_> {
                     end: e3,
                     centre_shift,
                 };
-                match arc.points(w, &self.arc) {
+                let normal = self.arc.centre[xyz(state.plane().axes()[2])];
+                let words: Vec<char> = w
+                    .letters()
+                    .filter(|a| {
+                        g.arc_other_words.contains(a)
+                            || *a == normal && !self.arc.absolute_centres && w.get(*a) != Some(0.0)
+                    })
+                    .collect();
+                if !words.is_empty() {
+                    return Outcome::Skip(SkipReason::ArcWords { words });
+                }
+                let mut turns = (b1 - b0).abs().max((c1 - c0).abs());
+                if let Some((v0, v1)) = view.vectors {
+                    turns = turns.max(dot(v0, v1).clamp(-1.0, 1.0).acos().to_degrees());
+                }
+                match arc.points(w, &self.arc, self.pieces(turns)) {
                     Ok(local) => (Kind::Arc, self.along(&pose, &local, [b0, b1, c0, c1])),
                     Err(ArcError::NoCentre) => return Outcome::Skip(SkipReason::ArcWithoutCentre),
+                    Err(ArcError::RadiusMismatch { start, end }) => {
+                        return Outcome::Skip(SkipReason::ArcRadiusMismatch { start, end });
+                    }
                     Err(ArcError::RadiusTooSmall) => {
                         return Outcome::Skip(SkipReason::ArcRadiusTooSmall);
                     }
@@ -2896,6 +2947,16 @@ impl Builder<'_> {
         false
     }
 
+    /// The letters of the axes for whose address, or incremental address,
+    /// `has` holds; those the machine does not have too.
+    fn axes_with(&self, has: impl Fn(char) -> bool) -> BTreeSet<char> {
+        let own = (0..5).filter_map(|k| Some((self.ax.letters[k]?, self.ax.incremental[k])));
+        own.chain(self.foreign.iter().copied())
+            .filter(|&(a, inc)| has(a) || inc.is_some_and(&has))
+            .map(|(a, _)| a)
+            .collect()
+    }
+
     /// Sets and cancels the transforms from `gcode.transforms`. `Some`: the
     /// axis words of the line, if any, belong to one, and are not motion.
     fn update_transforms(&mut self, w: &Words) -> Option<Outcome> {
@@ -2905,20 +2966,34 @@ impl Builder<'_> {
             let active = self.t.has(me);
             let cancel = |t: &mut Tracker| t.active.retain(|(a, _)| *a != me);
             if let Some(code) = w.any(&rule.cancel) {
-                if active || self.t.maybe.contains(&me) {
+                let on = active || self.t.maybe.contains(&me);
+                let named = self.axes_with(|a| w.get(a).is_some() || w.may_have(a));
+                if rule.cancel_takes_axes && !named.is_empty() {
+                    if active {
+                        self.lose(rule.lost);
+                    }
+                    if self.own_motion(w) {
+                        // Which axes it cancels is as unclear as the move.
+                        let axes: Vec<usize> = (0..5).filter(|&k| self.ax.may_name(w, k)).collect();
+                        self.t.forget(axes);
+                        outcome = Some(Outcome::Skip(SkipReason::AxisWordsUnclear {
+                            code: code.to_string(),
+                        }));
+                        continue;
+                    }
+                    outcome = Some(Outcome::Nothing);
+                    // For the axes named only; the others stay as they are,
+                    // and so does one whose value is not read.
+                    let unread = self.axes_with(|a| w.may_have(a));
+                    let held = &mut self.t.held[i];
+                    held.retain(|a| !named.contains(a) || unread.contains(a));
+                    if on && !held.is_empty() {
+                        continue;
+                    }
+                } else if on {
                     self.cancelled = Some(code);
                 }
-                let named: Vec<usize> = (0..5).filter(|&k| self.ax.may_name(w, k)).collect();
-                if rule.cancel_takes_axes && !named.is_empty() {
-                    outcome = Some(if self.own_motion(w) {
-                        self.t.forget(named);
-                        Outcome::Skip(SkipReason::AxisWordsUnclear {
-                            code: code.to_string(),
-                        })
-                    } else {
-                        Outcome::Nothing
-                    });
-                }
+                self.t.held[i].clear();
                 self.t.settle(me);
                 if active {
                     cancel(&mut self.t);
@@ -2934,12 +3009,20 @@ impl Builder<'_> {
             let any_axis = (0..5).any(|k| self.ax.may_name(w, k));
             if rule.zero_cancels && w.is_read() && linear.iter().all(|&v| v == 0.0) {
                 self.t.settle(me);
+                self.t.held[i].clear();
                 if active {
                     cancel(&mut self.t);
                     self.lose(rule.lost);
                 }
             } else if !rule.needs_axes || any_axis {
                 self.t.settle(me);
+                let named = self.axes_with(|a| w.get(a).is_some() || w.may_have(a));
+                let letters = self.ax.letters.iter().flatten().copied();
+                match named.is_empty() {
+                    // For which axes, it does not say.
+                    true => self.t.held[i].extend(letters),
+                    false => self.t.held[i].extend(named),
+                }
                 if !active {
                     self.t.active.push((me, code.to_string()));
                 }
@@ -3681,6 +3764,146 @@ mod tests {
     }
 
     #[test]
+    fn a_mirror_is_cancelled_for_the_axes_named_only() {
+        let src = "G90G0X0Y0Z0\nG1X5.F100\nG51.1X0Y0\nG50.1X0\nX1.Y1.Z1.\nG50.1Y0\n\
+                   X2.Y2.Z2.\nX3.\nM30\n";
+        let mirror = |code: &str| SkipReason::Transform { code: code.into() };
+        // Y stays mirrored on line 4; built again from line 7.
+        assert_eq!(
+            reasons(src)[1..],
+            [(4, mirror("G51.1")), (6, unknown("XYZ"))]
+        );
+        assert_eq!(lines(&run(src)), [1, 7]);
+        // Without axes it ends for all of them.
+        let all = src.replace("G50.1X0", "G50.1");
+        assert_eq!(reasons(&all)[1..], [(4, unknown("XYZ"))]);
+        // What does not say that Y is cancelled leaves it: another axis, a
+        // value not read, a block that may also be a move.
+        for block in ["G50.1Z0", "G50.1A0", "G50.1Y#500", "G50.1G0Y0"] {
+            let r = reasons(&src.replace("G50.1Y0", block));
+            assert!(r.contains(&(6, mirror("G51.1"))), "{block}: {r:?}");
+            assert!(r.contains(&(7, mirror("G51.1"))), "{block}: {r:?}");
+        }
+        // A second mirror adds its axis to the first.
+        let two = src.replace("G51.1X0Y0", "G51.1X0\nG51.1Y0");
+        assert_eq!(reasons(&two)[1], (5, mirror("G51.1")));
+        // After a word not read any axis may be mirrored.
+        let r = |cancel: &str| {
+            reasons(&format!(
+                "{BEGIN}G#500\nG0G90G21G54G49\nG69\nG50\n{cancel}\nG13.1\nG67\n\
+                 X5.Y5.Z5.B0C0\nX6.\nM30\n"
+            ))
+            .last()
+            .cloned()
+        };
+        let modes = vec![ModeGroup::Transforms];
+        assert_eq!(r("G50.1X0"), Some((11, SkipReason::ModeNotKnown { modes })));
+        assert_eq!(r("G50.1"), Some((10, unknown("XYZBC"))));
+        // By the settings' codes: Haas mirrors with G101 and G100.
+        let mut s = Settings::default();
+        s.gcode.transforms = vec![crate::gcode::TransformRule {
+            set: vec![Code::g(101.0)],
+            cancel: vec![Code::g(100.0)],
+            cancel_takes_axes: true,
+            lost: LostAxes::Linear,
+            needs_axes: false,
+            zero_cancels: false,
+            report_as: ReportAs::Transform,
+        }];
+        let tp = run_with(&src.replace("G51.1", "G101").replace("G50.1", "G100"), &s);
+        assert_eq!(tp.skipped[1].reason, mirror("G101"));
+        assert_eq!(lines(&tp.segments), [1, 7]);
+    }
+
+    #[test]
+    fn an_arc_whose_end_is_off_its_circle_is_not_drawn() {
+        let r = |start: f64, end: f64| SkipReason::ArcRadiusMismatch { start, end };
+        let src = "G90G0X0Y0Z0\nG1X10.F100\nG3X0Y11.I-10.\nG1X5.\nM30\n";
+        assert_eq!(reasons(src)[1..], [(2, r(10.0, 11.0))]);
+        // The end is known all the same.
+        let tips = tips_at(&run(src));
+        assert_eq!(tips.last(), Some(&(3, [5.0, 11.0, 0.0])));
+        // A centre in the start point has no circle.
+        assert_eq!(
+            reasons("G90G0X0Y0Z0\nG1X10.F100\nG3X0Y10.I0J0\nM30\n")[1..],
+            [(2, r(0.0, 14.142135623730951))]
+        );
+        // Within the dialect's tolerance, for the units of the program.
+        let end = |units: &str, y: &str| {
+            let src = format!("{units}G90G0X0Y0Z0\nG1X10.F100\nG3X0Y{y}I-10.\nM30\n");
+            reasons(&src).len() == 1
+        };
+        assert!(end("G21", "10.003") && !end("G21", "10.004"));
+        assert!(end("G20", "10.0003") && !end("G20", "10.0004"));
+    }
+
+    #[test]
+    fn an_arc_with_words_that_may_change_it_is_not_drawn() {
+        let arc = |words: &str, gcode: serde_json::Value| {
+            let tp = run_gcode(
+                &format!("G90G0X0Y0Z0\nG1X10.F100\nG3X10.Y0Z-3.I-10.{words}\nM30\n"),
+                gcode,
+            );
+            tp.skipped.get(1).map(|k| k.reason.clone())
+        };
+        let default = || serde_json::json!({});
+        let skip = |words: &str| {
+            Some(SkipReason::ArcWords {
+                words: words.chars().collect(),
+            })
+        };
+        assert_eq!(arc("", default()), None);
+        // Three turns on some controls, and a pitch across the plane.
+        assert_eq!(arc("P3", default()), skip("P"));
+        assert_eq!(arc("L3", default()), skip("L"));
+        assert_eq!(arc("K1.", default()), skip("K"));
+        assert_eq!(arc("K0", default()), None);
+        // Which words is a setting.
+        let other = serde_json::json!({ "arc_other_words": ["E"] });
+        assert_eq!(arc("P3", other.clone()), None);
+        assert_eq!(arc("E3", other), skip("E"));
+        // In a block that is no arc they mean something else.
+        let r = reasons("G90G0X0Y0Z0\nG1X10.F100\nG3X0Y10.R10.\nG4P500\nM98P2L1\nM30\nO2\nM99\n");
+        assert_eq!(r, [(0, unknown("XYZ"))]);
+    }
+
+    #[test]
+    fn an_arc_has_enough_poses_to_show_its_way_and_its_rotation() {
+        let poses = |arc: &str| {
+            let segs = run(&format!("{BEGIN}G1X1.Y0F100\nG1X2.\n{arc}\nM30\n"));
+            let last = segs.last().unwrap();
+            assert_eq!(last.kind, Kind::Arc, "{arc}");
+            last.poses.clone()
+        };
+        // Within `tol` one chord would do, and a full circle be no move.
+        assert_eq!(poses("G2I0.004").len(), 5);
+        // A quarter turn with 90 degrees of C: `angle_step` holds here too.
+        let p = poses("G3X1.Y1.I-1.C90.");
+        assert_eq!(p.len(), 91);
+        assert!(
+            p.windows(2)
+                .all(|w| w[1].rotary[1] - w[0].rotary[1] < 1.0 + 1e-9)
+        );
+    }
+
+    #[test]
+    fn a_circle_closes_after_sums_of_binary_numbers() {
+        // 0.1 + 0.1 + 0.1 is not 0.3: a full circle all the same, not a
+        // sliver of one.
+        for code in ["G2", "G3"] {
+            let segs = run(&format!(
+                "{BEGIN}G1X0Y0F100\nG91X0.1\nX0.1\nX0.1\nG90{code}X0.3Y0I-5.\nM30\n"
+            ));
+            let s = segs.last().unwrap();
+            let length: f64 = s.poses.windows(2).map(|w| dist(w[1].tip, w[0].tip)).sum();
+            assert!(
+                (length - 10.0 * std::f64::consts::PI).abs() < 0.05,
+                "{length}"
+            );
+        }
+    }
+
+    #[test]
     fn axis_words_beside_an_unknown_g_code_are_not_a_move() {
         // They may be a centre, a setting or arguments.
         let src = "G90G0X0Y0Z0\nG1X5.F100\nG100X0Y0\nG1X6.\nG1Y1.\nG1X7.Y2.\n\
@@ -4025,6 +4248,10 @@ mod tests {
             [(1, foreign('C')), (2, foreign('C')), (3, foreign('Y'))]
         );
         assert_eq!(xz(&tp), [(0, [10.0, 2.0]), (4, [15.0, 2.0])]);
+        // An arc in XY or YZ moves Y without naming it.
+        let tp = lathe("G0X20.Z2.\nG17G3X10.I-5.F0.1\nG19G2Z5.K1.\nG18G3X20.Z10.R20.\nM30\n");
+        assert_eq!(skips(&tp), [(1, foreign('Y')), (2, foreign('Y'))]);
+        assert_eq!(xz(&tp), [(0, [10.0, 2.0]), (3, [10.0, 10.0])]);
         // Constant surface speed without a limit: nothing says where the
         // revolutions stop near the centre.
         let tp = lathe("G0X20.Z2.\nG96S150M3\nG1Z0F0.1\nM30\n");
@@ -4091,7 +4318,7 @@ mod tests {
         ] {
             // After a word not read the modes are given again.
             let again = if block.starts_with("G#") {
-                "\nG0G18G21G99G97S500\nG69\nG50\nG50.1X0\nG13.1\nG67\nG96S100\nG54\nG0X100.Z0"
+                "\nG0G18G21G99G97S500\nG69\nG50\nG50.1X0Z0\nG13.1\nG67\nG96S100\nG54\nG0X100.Z0"
             } else {
                 ""
             };
@@ -4104,7 +4331,7 @@ mod tests {
         let first = "G50S2000\nG20G96S100M3\nG21\nG0X100.Z0\n";
         assert!(last(first).is_empty());
         assert_eq!(last(&format!("{first}G96S100\n")), [318.0]);
-        let again = "G0G18G21G99G54\nG69\nG50\nG50.1X0\nG13.1\nG67\nG50S2000\nG0X100.Z0\n";
+        let again = "G0G18G21G99G54\nG69\nG50\nG50.1X0Z0\nG13.1\nG67\nG50S2000\nG0X100.Z0\n";
         let unsure = format!("{KNOWN}G#500\nG21S200\nG96\n{again}");
         assert!(last(&unsure).is_empty());
         assert_eq!(last(&format!("{unsure}S200\n")), [637.0]);
@@ -4197,7 +4424,7 @@ mod tests {
     #[test]
     fn a_limit_does_not_make_a_speed_known() {
         // After `G#1`, `G97` gives the mode again but not the speed.
-        let again = "G0G18G21G99G97G54\nG69\nG50\nG50.1X0\nG13.1\nG67\n";
+        let again = "G0G18G21G99G97G54\nG69\nG50\nG50.1X0Z0\nG13.1\nG67\n";
         let src = format!(
             "G0X100.Z0S500M3\nG#1\n{again}G50S3000\nG0X100.Z0\nG1Z-5.F0.1\nG1Z-6.S400\nM30\n"
         );
@@ -5213,7 +5440,7 @@ mod tests {
         // Each code gives its own mode; a block is built when none is missing.
         let r = reasons(&format!(
             "{BEGIN}G#500\nX5.Y5.Z5.\nG0X5.Y5.Z5.\nG90X5.Y5.Z5.\nG21X5.Y5.Z5.\nG54X5.Y5.Z5.\n\
-             G49X5.Y5.Z5.\nG69\nG50\nG50.1X0\nG13.1\nG67\nX5.Y5.Z5.B0C0\nX6.\nM30\n"
+             G49X5.Y5.Z5.\nG69\nG50\nG50.1X0Y0Z0B0C0\nG13.1\nG67\nX5.Y5.Z5.B0C0\nX6.\nM30\n"
         ));
         let skipped: Vec<_> = r.iter().filter(|(l, _)| *l > 3).cloned().collect();
         let all = [Motion, Distance, Units, WorkSystem, Tcp, Transforms];
@@ -5232,7 +5459,7 @@ mod tests {
         };
         assert_eq!(skipped[6..], [(15, lost)]);
         let segs = run(&format!(
-            "{BEGIN}G#500\nG0G90G21G54G49\nG69\nG50\nG50.1X0\nG13.1\nG67\n\
+            "{BEGIN}G#500\nG0G90G21G54G49\nG69\nG50\nG50.1X0Y0Z0B0C0\nG13.1\nG67\n\
              X5.Y5.Z5.B0C0\nX6.\nM30\n"
         ));
         assert_eq!(segs.last().map(|s| s.line), Some(11));

@@ -34,6 +34,9 @@ Output format version 5: consumers that match exhaustively must be updated.
 - `AxisWordsUnclear`, a new reason in `skipped`: axis words that may not be a
   move, beside a `G` code the dialect does not know (`G100 X0 Y0`), or with a
   motion code beside a code that takes axis words of its own (`G50.1 G0 X0`).
+- `ArcRadiusMismatch` and `ArcWords`, new reasons in `skipped`; see *Fixed*.
+- `gcode.arc_other_words`: the words that make an arc `ArcWords`; `L`, `P` and
+  `Q` by default.
 - `cancel_takes_axes` in a rule of `gcode.transforms`: whether the axis words
   beside its cancelling code belong to it; on by default for `G50.1` only.
 - A code that the dialect says is a `call` is one that cannot be expanded,
@@ -76,6 +79,24 @@ Output format version 5: consumers that match exhaustively must be updated.
   report** (`G69 G0 Z50.`, `G50 G1 X0`, `G67`), and the next move was drawn
   from the old position; a `G28` or a call in such a block was lost too. The
   move is built now, or reported as `Transform` where the transform was active.
+- `G50.1 X0` ended the mirror of every axis, though it names X only: after
+  `G51.1 X0 Y0` the moves were drawn as if Y were not mirrored. The transform
+  stays active now until each axis is cancelled.
+- **An arc whose end is not on its circle was drawn** with a straight jump to
+  the end, up to the whole difference of the radii, and only a diagnostic said
+  so. It is `ArcRadiusMismatch` now, and so is an arc about its own start
+  point, which was drawn as a line. The tolerance is the dialect's.
+- On a lathe an arc in `G17` or `G19` was drawn off to the side, along a Y
+  axis the lathe does not have. It is `ForeignAxis` now.
+- An arc with a number of turns (`P3`, `L3`) was drawn as one turn, and a
+  pitch across the plane (`K` in `G17`) ignored. They are `ArcWords` now.
+- A full circle with a radius below half of `tol` was lost without a report,
+  and other small arcs were drawn with two or three chords. A chord spans a
+  quarter turn at most now.
+- An arc with a rotary move beside it (`G3 X0 Y10. I-10. C90.`) did not keep
+  to `angle_step`.
+- With absolute arc centres, a missing centre word was taken as the start
+  point's; the arc is `ArcWithoutCentre` now.
 - Axis words beside a `G` code the dialect does not know were drawn as a move
   of the modal motion (`G1`, then `G100 X0 Y0`), though they may be a centre
   or arguments. They are `AxisWordsUnclear` now, and the axes unknown after it.

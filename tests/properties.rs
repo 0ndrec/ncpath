@@ -74,6 +74,8 @@ fn check_arc(
             },
             "step {step}"
         );
+        // Enough poses to show the way it goes.
+        assert!(step.abs() <= PI / 2.0 + 1e-6, "step {step}");
         // The chord stays within `tol` of the arc.
         let sagitta = r * (1.0 - (step / 2.0).cos());
         assert!(sagitta <= tol + 1e-9, "chord {sagitta} beyond {tol}");
@@ -107,7 +109,7 @@ proptest! {
     ) {
         let (code, axes) = PLANES[plane];
         let [u, v, nrm] = axes;
-        prop_assume!(offset.0.abs() + offset.1.abs() > 100);
+        prop_assume!(offset.0.abs() + offset.1.abs() > 20);
         let s = start.map(|m| f64::from(m) / 1000.0);
         let (iu, iv) = (f64::from(offset.0) / 1000.0, f64::from(offset.1) / 1000.0);
         let centre = (s[u] + iu, s[v] + iv);

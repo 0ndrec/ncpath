@@ -27,7 +27,7 @@ field and works for editor completion.
 | `dialect` | `{"builtin": "fanuc-mill"}` | how nclex parses the program |
 | `gcode` | Fanuc milling | which codes mean what, which letters carry which words |
 | `initial` | see below | machine state before the first line |
-| `tol` | `0.01` | largest chord deviation from an arc, program units |
+| `tol` | `0.01` | largest chord deviation from an arc, program units; a chord spans a quarter turn at most |
 | `angle_step` | `1.0` | degrees of rotary motion per pose |
 | `arc_radius_tolerance` | `0.0005` | how much R may be below half the chord before the arc is rejected |
 | `min_move` | `1e-9` | movements below this count as zero |
@@ -80,6 +80,7 @@ Codes are strings: `"G43.4"`, `"M98"`. Letters are single uppercase characters.
 |---|---|---|
 | `linear_axes` | `["X","Y","Z"]` | linear axis letters |
 | `arc_centre`, `arc_radius` | `["I","J","K"]`, `"R"` | arc words |
+| `arc_other_words` | `["L","P","Q"]` | words that change an arc on some controls (a number of turns, a radius that grows): an arc with one is skipped as `ArcWords`. Empty: they are ignored |
 | `tcp.angles` | `["G43.4"]` | TCP, axis from rotary angles |
 | `tcp.vector` | `["G43.5"]` | TCP, axis from a vector |
 | `tcp.cancel` | `["G49","G43","G44"]` | leaves TCP |
@@ -321,7 +322,7 @@ While a transform is active, motion blocks are skipped (reason `Transform` or
 | field | meaning |
 |---|---|
 | `set`, `cancel` | codes that activate and cancel it |
-| `cancel_takes_axes` | the axis words beside a `cancel` code belong to it (`G50.1 X0`: the axis whose mirror it cancels). `false`, the default: they are a move in the same block (`G69 G0 Z50.`), built if the transform is not active and otherwise skipped as `Transform` |
+| `cancel_takes_axes` | the axis words beside a `cancel` code belong to it (`G50.1 X0`: the axis whose mirror it cancels). The transform is active until every axis its `set` codes named is cancelled, or a `cancel` code comes without axis words, which cancels all of them; after a `G` word that is not read, every axis of the machine counts. `false`, the default: they are a move in the same block (`G69 G0 Z50.`), built if the transform is not active and otherwise skipped as `Transform` |
 | `lost` | `Linear` or `All`: which positions are lost when it changes |
 | `needs_axes` | only a block with axis words activates it |
 | `zero_cancels` | a block whose linear axis words are all zero cancels it |

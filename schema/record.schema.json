@@ -991,6 +991,20 @@
           "maxItems": 3,
           "minItems": 3
         },
+        "arc_other_words": {
+          "description": "Words that change an arc on some controls: the number of its turns, or\na radius that grows. An arc with one is not built.",
+          "type": "array",
+          "default": [
+            "L",
+            "P",
+            "Q"
+          ],
+          "items": {
+            "type": "string",
+            "maxLength": 1,
+            "minLength": 1
+          }
+        },
         "arc_radius": {
           "description": "Arc radius letter.",
           "type": "string",
@@ -2578,6 +2592,11 @@
               "J",
               "K"
             ],
+            "arc_other_words": [
+              "L",
+              "P",
+              "Q"
+            ],
             "arc_radius": "R",
             "data_setting": [
               "G10",
@@ -3130,7 +3149,7 @@
           ]
         },
         {
-          "description": "An arc with neither a radius nor a centre in its plane.",
+          "description": "An arc with neither a radius nor a centre in its plane, or, under a\ndialect with absolute centres, only one of the centre's two words.",
           "type": "object",
           "properties": {
             "reason": {
@@ -3140,6 +3159,51 @@
           },
           "required": [
             "reason"
+          ]
+        },
+        {
+          "description": "The end of the arc is not on the circle through its start: the radii\nthere differ by more than the dialect's `radius_tolerance`. The\ncontrol would raise an alarm or cut a spiral.",
+          "type": "object",
+          "properties": {
+            "end": {
+              "type": "number",
+              "format": "double"
+            },
+            "reason": {
+              "type": "string",
+              "const": "ArcRadiusMismatch"
+            },
+            "start": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "reason",
+            "start",
+            "end"
+          ]
+        },
+        {
+          "description": "The arc has words that change it on some controls, such as a number\nof turns (`gcode.arc_other_words`: `L`, `P`, `Q`), or a centre word\nacross its plane that is not 0 (`K` in `G17`).",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "ArcWords"
+            },
+            "words": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 1,
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "reason",
+            "words"
           ]
         },
         {

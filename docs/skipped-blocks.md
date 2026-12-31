@@ -45,7 +45,9 @@ move is skipped: the one that brings the axis back to a known place.
 | `Threading` | `code` | threading (`G32`) on a lathe, modal | the thread is not drawn; the tool ends where the block says |
 | `UnitsChanged` | `units` | a move in other units (`Mm`, `Inch`) than the path's, which are those of its first move or shift: ncpath does not convert (see [Units](settings.md#units)) | keep one unit in a program; the axes moved are unknown after it |
 | `AbsoluteAndIncremental` | `axes` | a block gives an axis both absolutely and by its incremental address (`X` and `U`): controls differ in which they take | fix the block; the axis is unknown after it |
-| `ArcWithoutCentre` | | an arc with neither R nor a centre word in its plane | the program is wrong for the active plane |
+| `ArcWithoutCentre` | | an arc with neither R nor a centre word in its plane; under a dialect with absolute centres, one with only one of the two words, too | the program is wrong for the active plane |
+| `ArcRadiusMismatch` | `start`, `end` | the end of the arc is not on the circle through its start: the radii at both, in the units of the program, differ by more than the dialect's `radius_tolerance_mm` or `radius_tolerance_inch`. A control stops with an alarm, or cuts a spiral | check the program; if the control takes it, raise the tolerance in a [dialect file](settings.md) |
+| `ArcWords` | `words` | the arc has words that change it on some controls: `L`, `P` or `Q` (a number of turns, a radius that grows; `gcode.arc_other_words`), or a centre word across its plane that is not 0 (`K` in `G17`) | if the control ignores the word, take it out of `gcode.arc_other_words` |
 | `ArcRadiusTooSmall` | | R is below half the chord by more than `arc_radius_tolerance` | the control would alarm; check the program |
 | `TooManyPoses` | `needed`, `limit` | the block needs more poses than `max_poses_per_segment` | raise the limit, or `tol` / `angle_step` |
 | `MachineCoordinates` | `code` | a move in machine coordinates or via the reference point | expected; the next move is skipped too (`UnknownPosition`) |
@@ -62,7 +64,7 @@ move is skipped: the one that brings the axis back to a known place.
 | `ToolAxisControl` | `angles` | `G53.1` turns the rotary axes to the plane; the turn itself is not drawn | informational: `angles` are the resulting `[tilt, rotary]`, or `null` if unreachable |
 | `OffsetData` | `code` | `G10` / `G11` data setting other than a work offset ncpath follows (`gcode.work_offsets.data`) | tool offsets and parameters written by the program are not applied |
 | `SystemVariable` | `variables` | the block writes these variables of the control (`#2001=…`, `#3000=1`; `gcode.system_variables`), or may write them under a condition not known; work offsets ncpath follows are not reported. The block may be drawn too, if it also moves | what the write does on the control (a tool offset, a parameter, an alarm) is not applied; no position is lost. Correct `gcode.system_variables` if your control has common variables there |
-| `ForeignAxis` | `axes` | a move of an axis of the dialect the machine model does not have (`A` on a B/C table) | the block is not drawn; the other axes in it end where it says, later blocks are built as if these axes had not moved. Use a machine model with these axes, or accept the gap |
+| `ForeignAxis` | `axes` | a move of an axis of the dialect the machine model does not have (`A` on a B/C table), or an arc in a plane with such an axis (`G17` on a lathe without Y) | the block is not drawn; the other axes in it end where it says, later blocks are built as if these axes had not moved. Use a machine model with these axes, or accept the gap |
 
 ## Modes after a `G` code that is not read
 
